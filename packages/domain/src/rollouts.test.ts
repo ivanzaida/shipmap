@@ -20,6 +20,7 @@ describe('rollout state machine', () => {
   it('cancels only active rollouts; terminal states stay terminal', () => {
     expect(checkCancel('running')).toBeNull();
     expect(checkCancel('paused')).toBeNull();
+    expect(checkCancel('scheduled')).toBeNull();
     for (const status of ['completed', 'cancelled', 'revoked'] as const) {
       expect(checkCancel(status)).toBe('rollout_not_active');
       expect(checkPause(status)).toBe('rollout_not_running');

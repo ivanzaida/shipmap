@@ -11,6 +11,7 @@ import { OrganizationEntity } from './organization.entity';
 import { OutboxEntity } from './outbox.entity';
 import { RefreshTokenEntity } from './refresh-token.entity';
 import { ReleaseEntity } from './release.entity';
+import { RolloutDecisionEntity } from './rollout-decision.entity';
 import { RolloutEntity } from './rollout.entity';
 import { SigningKeyEntity } from './signing-key.entity';
 import { UpdateAttemptEntity } from './update-attempt.entity';
@@ -18,6 +19,7 @@ import { SystemBootstrapEntity } from './system-bootstrap.entity';
 import { UserEntity } from './user.entity';
 
 export {
+  RolloutDecisionEntity,
   UpdateAttemptEntity,
   InstallationEntity,
   RolloutEntity,
@@ -44,9 +46,11 @@ export type { ArtifactStatus } from './artifact.entity';
 export type { CreatorType, ReleaseStatusValue } from './release.entity';
 export type { SigningKeyStatus } from './signing-key.entity';
 export type { RolloutStatusValue } from './rollout.entity';
+export type { RolloutDecisionKind } from './rollout-decision.entity';
 export type { ChannelVisibility } from './channel.entity';
 
 export const ENTITIES = [
+  RolloutDecisionEntity,
   UpdateAttemptEntity,
   InstallationEntity,
   RolloutEntity,

@@ -4,11 +4,53 @@ Last updated: 2026-12-15
 
 ## Current milestone
 
-**M5 — Update telemetry, dashboard and release metrics: complete.**
+**M6 — Automatic rollout and hardening: complete. All MVP milestones (M0–M6)
+are implemented.**
 
-M0–M5 are implemented and pass against real PostgreSQL and RustFS. The
-dashboard has sign-in and read-only views and was checked in a real browser.
-M6 (automatic rollouts and hardening) has not been started.
+Everything passes against real PostgreSQL and RustFS; the automatic rollout
+path was additionally exercised end to end with the real worker and checked
+in a browser. Remaining gaps are listed under "Not verified / known gaps".
+
+## Completed in M6
+
+- **Domain (`policy.ts`):** strict rollout policy parsing and validation
+  (HANDOVER §8: increasing stages ending at 10000 bps, per-stage minimum
+  durations, optional health gates with `hold` / `pause`, optional
+  `maxOverduePendingAttempts` coverage requirement) and a pure
+  `evaluateRollout`: wait until the stage's minimum dwell time; with gates,
+  hold on insufficient data (low traffic never auto-passes), hold on stale
+  data, pause when the failure rate exceeds the threshold, hold when coverage
+  is not met; otherwise advance exactly one stage, completing at 10000 bps.
+  Health is measured only within the current stage. A `scheduled` state now
+  occupies the channel slot without offering anything.
+- **Schema (migration `AddAutomaticRollouts1797724800000`):** policy (immutable),
+  policy version, current stage, stage entry time, next evaluation time,
+  scheduled start and last decision on `rollouts`; the `rollout_decisions`
+  history; the partial unique index covers `scheduled`; the guard trigger
+  allows `scheduled → running|cancelled|revoked`, forbids stage regressions and
+  policy changes; indexes for due rollouts and per-rollout telemetry.
+- **Scheduler (`runDueRollouts`, shared by the worker):** evaluates each due
+  rollout in its own transaction, locking channel (`FOR UPDATE SKIP LOCKED`),
+  release (`FOR SHARE`) and rollout in the same order as every API path,
+  re-checking state, due time and release status under the locks; writes the
+  transition, decision history and audit record atomically; holds are recorded
+  once per stage and reason. The worker runs it every
+  `SCHEDULER_INTERVAL_SECONDS` without overlapping runs.
+- **API:** `POST /v1/channels/:id/rollouts` accepts a policy and optional
+  future `startsAt`; manual advance of an automatic rollout requires a reason,
+  must target a later stage and is recorded as a gate bypass; resume restarts
+  the stage's dwell; `GET /v1/rollouts/:id/decisions`; rollouts expose policy,
+  stage, timing and last decision; global revocation stops scheduled, running
+  and paused rollouts and records it. Manual transitions now lock the channel
+  first (consistent lock order).
+- **Dashboard:** per-channel rollout panel with the stage timeline, next
+  evaluation, health-gate alert (with the failure rate and denominators that
+  triggered it), hold notice, decision history, auto-refresh, and pause /
+  resume / cancel with confirmation dialogs.
+- **Operations:** [docs/operations.md](operations.md) (components,
+  deploy/upgrade, monitoring signals, runbooks for bad releases, gate pauses,
+  key compromise, secret rotation and outages, backup/restore) and
+  `scripts/ops/backup-restore-check.mjs`, a backup/restore drill.
 
 ## Completed in M5
 
@@ -309,6 +351,20 @@ by `shipmap-sdk::cohort` in Rust. Domain tests prove exact 0/10000 behavior,
   manages releases, channels and rollouts. The CLI is an optional post-build
   release-operations client, not a build tool.
 
+## M6 verification performed
+
+| Check                                                                                  | Result                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run lint`, `format:check`, `typecheck`                                            | Passed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `npm test` with `TEST_DATABASE_URL`, `TEST_S3_*`, `TEST_RUST_E2E=1`                    | Passed: 352 tests (contracts 9, domain 186, database 37, API 113 incl. 6 M6, 12 M5 and 4 M4 end-to-end, worker 7)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `cargo fmt` / `clippy -D warnings` / `cargo test`                                      | Passed: 38 Rust tests                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `npm run build` (with `TMP`/`TEMP` in `target/tmp`)                                    | Passed, including the web dashboard                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Scheduler suite (`rollout-scheduler.integration.test.ts`, test clock, real PostgreSQL) | 10 tests: dwell boundary to the second; one stage per evaluation after 500 h of downtime with the next stage's dwell starting at entry; hold on insufficient data recorded once, then advance when data arrives; hold on stale data; telemetry from before the stage ignored; pause on threshold breach and no further action; 5 concurrent runs plus a "restarted" worker with a new connection advance exactly once; 10 iterations of revocation racing a completing evaluation never complete after revocation; scheduled start; DB triggers reject stage regression, policy changes and a second active rollout |
+| M6 HTTP suite (`m6.integration.test.ts`)                                               | 6 tests: strict policy validation; stage progression observed by real clients with exact cohort sets per stage; pause from real failure reports through the client API and dwell restart on resume; gate bypass requires a reason and is recorded; scheduled rollout holds the slot, offers nothing and is revoked with its release; tenant isolation of rollout and decision routes                                                                                                                                                                                                                                |
+| Mutation checks                                                                        | Not restarting the dwell on stage entry failed 3 scheduler tests. Removing the due-time re-check under lock was **not** detected: it is redundant with the candidate filter, `SKIP LOCKED` and the restarted dwell, which each still prevent a double advance                                                                                                                                                                                                                                                                                                                                                       |
+| Backup/restore drill                                                                   | `node scripts/ops/backup-restore-check.mjs shipmap_test shipmap-test`: 21 tables / 726 rows and migrations identical after `pg_restore`, 5 guard triggers restored, 7 finalized artifacts verified by size and SHA-256 in the restored bucket                                                                                                                                                                                                                                                                                                                                                                       |
+| Real worker + browser                                                                  | Built API and worker (`SCHEDULER_INTERVAL_SECONDS=5`) on `shipmap_test`: the worker advanced a time-only rollout from 5 % to 30 % and paused a gated rollout after 2 of 4 real failure reports (50 % > 20 %); the dashboard showed the alert with its numbers, the stage timeline and history; resume (via the confirmation dialog) restarted the dwell, after which the worker held for insufficient data instead of re-using pre-resume failures; cancel removed the Beta rollout                                                                                                                                 |
+
 ## M5 verification performed
 
 | Check                                                               | Result                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -500,8 +556,13 @@ database, Redis and storage all `ok`.
   install are M4; there is no TUF-style metadata freshness (ADR 0004).
 - Adding a member by email reveals whether that email already has an account
   on the instance (no activation token is returned for existing accounts).
-- M5 gaps: the dashboard is read-only (no release, rollout, member or key
-  management UI) and the permission-denied state was verified through the API
+- M6 gaps: the scheduler polls (default 60 s) rather than using BullMQ
+  delayed jobs, which is sufficient at MVP scale; alerts are shown in the
+  dashboard only (no e-mail/webhook notifications); policies cannot be edited
+  after start (cancel and start a new rollout instead); the backup drill runs
+  against the local Compose stack, not a production backup system.
+- M5 gaps: the dashboard has no release, member or key management UI
+  (rollout pause/resume/cancel were added in M6) and the permission-denied state was verified through the API
   tests, not visually; the server does not yet record `update.check.completed`
   / `update.offered` itself; telemetry per-application quotas beyond the
   per-installation rate limit are not implemented; metrics are computed on
@@ -561,11 +622,12 @@ None. In this development environment, builds that spawn native tools need
 
 ## Next tasks
 
-1. M6: persisted rollout stages and policies, a worker scheduler with health
-   gates on update metrics (hold on insufficient or stale data, pause on
-   threshold breaches, idempotent transitions under retries and restarts),
-   dashboard rollout timeline and controls, revocation races, and backup /
-   restore and operational documentation.
+1. Post-MVP candidates (none started): dashboard management screens
+   (releases, members, keys, rollout start with a policy); macOS and Linux
+   updater adapters; OS credential storage in the SDK; notifications for
+   health-gate pauses; per-application telemetry quotas; enabling the Rust
+   end-to-end suite and the RustFS service in GitHub Actions; evaluating TUF
+   for metadata freshness.
 2. Follow-ups: dashboard sign-in and management screens; password change and
    user disabling; `RedisRateLimiter` integration test; garbage collection of
    orphaned staging/artifact objects; moving large-artifact hashing to the

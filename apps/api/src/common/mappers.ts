@@ -8,6 +8,7 @@ import {
   type ChannelRelease,
   type Installation,
   type Rollout,
+  type RolloutDecision,
   type Release,
   type SigningKey,
   type Application,
@@ -23,6 +24,7 @@ import type {
   ArtifactEntity,
   ChannelReleaseEntity,
   InstallationEntity,
+  RolloutDecisionEntity,
   RolloutEntity,
   ReleaseEntity,
   SigningKeyEntity,
@@ -32,7 +34,7 @@ import type {
   OrganizationEntity,
   UserEntity,
 } from '@shipmap/database';
-import { API_KEY_SCOPES, isOfferable, type ApiKeyScope } from '@shipmap/domain';
+import { API_KEY_SCOPES, isOfferable, parsePolicy, type ApiKeyScope } from '@shipmap/domain';
 
 export function toOrganization(entity: OrganizationEntity, role: RoleName): Organization {
   return {
@@ -188,6 +190,7 @@ export function toChannelRelease(
 }
 
 export function toRollout(entity: RolloutEntity, version: string): Rollout {
+  const policy = entity.policy === null ? null : parsePolicy(entity.policy);
   return {
     id: entity.id,
     applicationId: entity.applicationId,
@@ -202,6 +205,30 @@ export function toRollout(entity: RolloutEntity, version: string): Rollout {
     completedAt: entity.completedAt?.toISOString() ?? null,
     endedAt: entity.endedAt?.toISOString() ?? null,
     endReason: entity.endReason,
+    policy,
+    currentStage: entity.currentStage,
+    stageEnteredAt: entity.stageEnteredAt?.toISOString() ?? null,
+    nextEvaluationAt: entity.nextEvaluationAt?.toISOString() ?? null,
+    startsAt: entity.startsAt?.toISOString() ?? null,
+    lastDecision: entity.lastDecision,
+    lastDecisionAt: entity.lastDecisionAt?.toISOString() ?? null,
+  };
+}
+
+export function toRolloutDecision(entity: RolloutDecisionEntity): RolloutDecision {
+  return {
+    id: entity.id,
+    rolloutId: entity.rolloutId,
+    decidedAt: entity.decidedAt.toISOString(),
+    actorType: entity.actorType,
+    actorId: entity.actorId,
+    decision: entity.decision,
+    reason: entity.reason,
+    fromStage: entity.fromStage,
+    toStage: entity.toStage,
+    fromBps: entity.fromBps,
+    toBps: entity.toBps,
+    details: entity.details,
   };
 }
 

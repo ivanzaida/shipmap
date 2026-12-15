@@ -17,6 +17,7 @@ describe('parseWorkerEnv', () => {
       TELEMETRY_RAW_RETENTION_DAYS: 90,
       UPDATE_ATTEMPT_RETENTION_DAYS: 365,
       RETENTION_INTERVAL_MINUTES: 60,
+      SCHEDULER_INTERVAL_SECONDS: 60,
     });
   });
 

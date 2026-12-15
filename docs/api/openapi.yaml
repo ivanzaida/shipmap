@@ -9,7 +9,9 @@ info:
     artifact uploads, signed publishing, promotion and revocation; M3 adds
     installation registration, the client update protocol under /v1/client
     (installation credentials `smi_...`) and manual rollouts; M5 adds
-    idempotent update-attempt reporting and release metrics. Every /v1
+    idempotent update-attempt reporting and release metrics; M6 adds
+    automatic staged rollouts with health gates, scheduled starts and decision
+    history. Every /v1
     route except /v1/auth/* requires `Authorization: Bearer <token>`, where the
     token is a user access token or, on release routes only, a CI API key
     (`shm_...`) scoped to that application.
@@ -803,6 +805,22 @@ paths:
               schema: { $ref: '#/components/schemas/Rollout' }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+  /v1/rollouts/{rolloutId}/decisions:
+    parameters: [{ $ref: '#/components/parameters/RolloutId' }]
+    get:
+      operationId: listRolloutDecisions
+      summary: Rollout decision history, newest first (releases.read)
+      description: Starts, stage changes, holds (recorded once per stage and reason), health-gate pauses, manual overrides with their reasons, resumes, cancellations and revocations, by the scheduler or a person.
+      parameters:
+        [{ $ref: '#/components/parameters/Limit' }, { $ref: '#/components/parameters/Cursor' }]
+      responses:
+        '200':
+          description: Page of decisions.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RolloutDecisionPage' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
   /v1/rollouts/{rolloutId}/pause:
     parameters: [{ $ref: '#/components/parameters/RolloutId' }]
     post:
@@ -1320,6 +1338,13 @@ components:
           completedAt,
           endedAt,
           endReason,
+          policy,
+          currentStage,
+          stageEnteredAt,
+          nextEvaluationAt,
+          startsAt,
+          lastDecision,
+          lastDecisionAt,
         ]
       properties:
         id: { type: string, format: uuid }
@@ -1328,24 +1353,136 @@ components:
         releaseId: { type: string, format: uuid }
         version: { type: string }
         baselineReleaseId: { type: [string, 'null'], format: uuid }
-        status: { type: string, enum: [running, paused, completed, cancelled, revoked] }
+        status: { type: string, enum: [scheduled, running, paused, completed, cancelled, revoked] }
         percentageBps: { type: integer, minimum: 0, maximum: 10000 }
         createdAt: { $ref: '#/components/schemas/Timestamp' }
         pausedAt: { type: [string, 'null'], format: date-time }
         completedAt: { type: [string, 'null'], format: date-time }
         endedAt: { type: [string, 'null'], format: date-time }
         endReason: { type: [string, 'null'] }
+        policy: { oneOf: [{ $ref: '#/components/schemas/RolloutPolicy' }, { type: 'null' }] }
+        currentStage: { type: [integer, 'null'] }
+        stageEnteredAt: { type: [string, 'null'], format: date-time }
+        nextEvaluationAt: { type: [string, 'null'], format: date-time }
+        startsAt: { type: [string, 'null'], format: date-time }
+        lastDecision: { type: [string, 'null'] }
+        lastDecisionAt: { type: [string, 'null'], format: date-time }
     StartRolloutRequest:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [releaseId, percentageBps]
+          properties:
+            releaseId: { type: string, format: uuid }
+            percentageBps: { type: integer, minimum: 0, maximum: 10000 }
+        - type: object
+          additionalProperties: false
+          required: [releaseId, policy]
+          properties:
+            releaseId: { type: string, format: uuid }
+            policy: { $ref: '#/components/schemas/RolloutPolicy' }
+            startsAt:
+              {
+                type: string,
+                format: date-time,
+                description: Future start; the rollout is scheduled until then.,
+              }
+    RolloutPolicy:
       type: object
-      required: [releaseId, percentageBps]
+      additionalProperties: false
+      required: [stages]
+      description: Automatic rollout policy (HANDOVER §8). Stage targets strictly increase and the last is 10000; durations are per-stage minimum dwell times. Without healthGates the rollout is time-only.
       properties:
-        releaseId: { type: string, format: uuid }
-        percentageBps: { type: integer, minimum: 0, maximum: 10000 }
+        stages:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: false
+            required: [targetBps, minimumDurationSeconds]
+            properties:
+              targetBps: { type: integer, minimum: 0, maximum: 10000 }
+              minimumDurationSeconds: { type: integer, minimum: 0 }
+        healthGates:
+          type: object
+          additionalProperties: false
+          required:
+            [
+              windowSeconds,
+              minimumCompletedAttempts,
+              maxFailureRateBps,
+              onInsufficientData,
+              onThresholdExceeded,
+            ]
+          properties:
+            windowSeconds: { type: integer, minimum: 60 }
+            minimumCompletedAttempts: { type: integer, minimum: 1 }
+            maxFailureRateBps: { type: integer, minimum: 0, maximum: 10000 }
+            maxOverduePendingAttempts: { type: integer, minimum: 0 }
+            onInsufficientData: { type: string, const: hold }
+            onThresholdExceeded: { type: string, const: pause }
+    RolloutDecision:
+      type: object
+      required:
+        [
+          id,
+          rolloutId,
+          decidedAt,
+          actorType,
+          actorId,
+          decision,
+          reason,
+          fromStage,
+          toStage,
+          fromBps,
+          toBps,
+          details,
+        ]
+      properties:
+        id: { type: string, format: uuid }
+        rolloutId: { type: string, format: uuid }
+        decidedAt: { type: string, format: date-time }
+        actorType: { type: string, enum: [scheduler, user, api_key] }
+        actorId: { type: [string, 'null'], format: uuid }
+        decision:
+          {
+            type: string,
+            enum:
+              [
+                started,
+                stage_advanced,
+                completed,
+                held,
+                paused,
+                resumed,
+                manual_advance,
+                cancelled,
+                revoked,
+              ],
+          }
+        reason: { type: [string, 'null'] }
+        fromStage: { type: [integer, 'null'] }
+        toStage: { type: [integer, 'null'] }
+        fromBps: { type: integer }
+        toBps: { type: integer }
+        details: { type: object, additionalProperties: true }
+    RolloutDecisionPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/RolloutDecision' } }
+        nextCursor: { type: [string, 'null'] }
     AdvanceRolloutRequest:
       type: object
       required: [percentageBps]
       properties:
         percentageBps: { type: integer, minimum: 0, maximum: 10000 }
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Required for automatic rollouts, where a manual advance bypasses the health gates; percentageBps must then equal a later stage's target.
     EndRolloutRequest:
       type: object
       properties:

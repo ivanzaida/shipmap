@@ -58,6 +58,23 @@ export class DistributionService {
     return query.getOne();
   }
 
+  /** The rollout occupying the channel's single slot: scheduled, running or paused. */
+  async slotHolder(
+    manager: EntityManager,
+    channelId: string,
+    lock = false,
+  ): Promise<RolloutEntity | null> {
+    const query = manager
+      .getRepository(RolloutEntity)
+      .createQueryBuilder('ro')
+      .where('ro.channel_id = :channelId', { channelId })
+      .andWhere("ro.status IN ('scheduled', 'running', 'paused')");
+    if (lock) {
+      query.setLock('pessimistic_write');
+    }
+    return query.getOne();
+  }
+
   async snapshot(manager: EntityManager, channelId: string): Promise<ChannelSnapshot> {
     const [baseline, rollout] = await Promise.all([
       this.baseline(manager, channelId),

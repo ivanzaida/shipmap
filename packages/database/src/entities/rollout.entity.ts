@@ -7,7 +7,8 @@ import {
 } from 'typeorm';
 import type { CreatorType } from './release.entity';
 
-export type RolloutStatusValue = 'running' | 'paused' | 'completed' | 'cancelled' | 'revoked';
+export type RolloutStatusValue =
+  'scheduled' | 'running' | 'paused' | 'completed' | 'cancelled' | 'revoked';
 
 /** Progressive exposure of one release in one channel (HANDOVER §8). */
 @Entity({ name: 'rollouts' })
@@ -60,4 +61,30 @@ export class RolloutEntity {
 
   @Column({ name: 'end_reason', type: 'varchar', length: 500, nullable: true })
   endReason!: string | null;
+
+  /** Automatic rollout policy (HANDOVER §8); null for manual rollouts. Immutable. */
+  @Column({ type: 'jsonb', nullable: true })
+  policy!: unknown;
+
+  @Column({ name: 'policy_version', type: 'integer', default: 1 })
+  policyVersion!: number;
+
+  @Column({ name: 'current_stage', type: 'integer', nullable: true })
+  currentStage!: number | null;
+
+  /** Start of the current stage's dwell (reset on resume). */
+  @Column({ name: 'stage_entered_at', type: 'timestamptz', nullable: true })
+  stageEnteredAt!: Date | null;
+
+  @Column({ name: 'next_evaluation_at', type: 'timestamptz', nullable: true })
+  nextEvaluationAt!: Date | null;
+
+  @Column({ name: 'starts_at', type: 'timestamptz', nullable: true })
+  startsAt!: Date | null;
+
+  @Column({ name: 'last_decision', type: 'varchar', length: 32, nullable: true })
+  lastDecision!: string | null;
+
+  @Column({ name: 'last_decision_at', type: 'timestamptz', nullable: true })
+  lastDecisionAt!: Date | null;
 }

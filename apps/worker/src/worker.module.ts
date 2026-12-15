@@ -4,6 +4,7 @@ import Redis from 'ioredis';
 import { parseWorkerEnv, type WorkerEnv } from './config/env';
 import { DATA_SOURCE, REDIS, WORKER_CONFIG } from './providers';
 import { RetentionJob } from './retention.job';
+import { RolloutSchedulerJob } from './rollout-scheduler.job';
 import { WorkerRuntime } from './worker-runtime.service';
 
 @Module({
@@ -29,6 +30,7 @@ import { WorkerRuntime } from './worker-runtime.service';
     },
     WorkerRuntime,
     RetentionJob,
+    RolloutSchedulerJob,
   ],
 })
 export class WorkerModule {}

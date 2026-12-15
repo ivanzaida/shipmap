@@ -72,22 +72,30 @@ export class ApiClient {
     return this.request(path, schema, signal, true);
   }
 
+  async post<T extends z.ZodType>(path: string, body: object, schema: T): Promise<z.infer<T>> {
+    return this.request(path, schema, undefined, true, body);
+  }
+
   private async request<T extends z.ZodType>(
     path: string,
     schema: T,
     signal: AbortSignal | undefined,
     retry: boolean,
+    body?: object,
   ): Promise<z.infer<T>> {
     const response = await fetch(path, {
       signal,
       cache: 'no-store',
+      method: body ? 'POST' : 'GET',
       headers: {
         Accept: 'application/json',
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
         ...(this.accessToken ? { Authorization: `Bearer ${this.accessToken}` } : {}),
       },
+      body: body ? JSON.stringify(body) : undefined,
     });
     if (response.status === 401 && retry && (await this.refresh())) {
-      return this.request(path, schema, signal, false);
+      return this.request(path, schema, signal, false, body);
     }
     return this.parse(response, schema);
   }

@@ -20,10 +20,11 @@ releases, channels and rollouts. Shipmap does not build, package or modify
 artifacts or configure CI (see
 [ADR 0007](docs/adr/0007-outside-build-pipeline.md)).
 
-> **Status:** M0–M5 are implemented: the API (identity and tenancy, releases
-> and artifacts, client protocol, manual rollouts, update telemetry and release
-> metrics), the Rust SDK, updater (Windows MSI adapter) and CLI, and a
-> read-only dashboard. Automatic rollouts and hardening arrive in M6. See [docs/implementation-status.md](docs/implementation-status.md)
+> **Status:** all MVP milestones (M0–M6) are implemented: the API (identity and
+> tenancy, releases and artifacts, client protocol, manual and automatic
+> rollouts with health gates, update telemetry and release metrics), the Rust
+> SDK, updater (Windows MSI adapter) and CLI, the dashboard, and operations
+> documentation. See [docs/operations.md](docs/operations.md) to run it. See [docs/implementation-status.md](docs/implementation-status.md)
 > for what exists, what was verified, and what is next.
 
 Product intent lives in [HANDOVER.md](HANDOVER.md); binding architecture
@@ -141,6 +142,39 @@ API and by database triggers.
   verify the manifest with a pinned key and the artifact's SHA-256 before
   installing anything.
 
+## Automatic rollouts (M6)
+
+Start a staged rollout with a policy instead of a fixed percentage:
+
+```json
+POST /v1/channels/:channelId/rollouts
+{
+  "releaseId": "<id>",
+  "policy": {
+    "stages": [
+      { "targetBps": 500, "minimumDurationSeconds": 7200 },
+      { "targetBps": 3000, "minimumDurationSeconds": 21600 },
+      { "targetBps": 10000, "minimumDurationSeconds": 0 }
+    ],
+    "healthGates": {
+      "windowSeconds": 7200,
+      "minimumCompletedAttempts": 100,
+      "maxFailureRateBps": 500,
+      "onInsufficientData": "hold",
+      "onThresholdExceeded": "pause"
+    }
+  },
+  "startsAt": "2026-12-16T09:00:00Z"
+}
+```
+
+The worker advances one stage at a time once the stage's minimum duration has
+passed and its health gate passes, holds when data is insufficient or stale,
+and pauses when the failure rate exceeds the threshold. Every decision is in
+`GET /v1/rollouts/:id/decisions` and on the dashboard's Channels tab, where
+rollouts can be paused, resumed and cancelled. Omit `healthGates` for a
+time-only rollout.
+
 ## Dashboard and metrics (M5)
 
 `npm run dev` serves the dashboard at <http://localhost:5173>; sign in with a
@@ -240,3 +274,4 @@ and S3 test variables.
 - [docs/adr](docs/adr) — architecture decision records
 - [docs/api/openapi.yaml](docs/api/openapi.yaml) — HTTP contract
 - [docs/threat-model.md](docs/threat-model.md) — assets, boundaries and threats
+- [docs/operations.md](docs/operations.md) — deployment, monitoring, runbooks, backup/restore

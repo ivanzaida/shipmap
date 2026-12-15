@@ -1,4 +1,4 @@
-import { Card, CardContent, Chip, LinearProgress, Stack, Typography } from '@mui/material';
+import { Card, CardContent, Chip, Stack, Typography } from '@mui/material';
 import {
   ChannelDistributionSchema,
   ChannelSchema,
@@ -7,13 +7,16 @@ import {
 } from '@shipmap/contracts';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
-import { QueryState, formatBps, formatDate } from '../components/status';
+import { QueryState } from '../components/status';
+import { RolloutPanel } from './RolloutPanel';
 
 const ChannelPage = pageSchema(ChannelSchema);
 
 function ChannelCard({ channel }: { channel: Channel }) {
   const distribution = useQuery({
     queryKey: ['distribution', channel.id],
+    // Scheduler decisions happen in the background; keep the view current.
+    refetchInterval: 15_000,
     queryFn: ({ signal }) =>
       api.get(`/v1/channels/${channel.id}/distribution`, ChannelDistributionSchema, signal),
   });
@@ -39,22 +42,7 @@ function ChannelCard({ channel }: { channel: Channel }) {
                   : 'none (no update for installs outside a rollout)'}
               </Typography>
               {data.activeRollout ? (
-                <Stack spacing={0.5}>
-                  <Typography variant="body2">
-                    Rollout of {data.activeRollout.version}: {data.activeRollout.status} ·{' '}
-                    {formatBps(data.activeRollout.percentageBps)} of installations eligible ·
-                    started {formatDate(data.activeRollout.createdAt)}
-                  </Typography>
-                  <LinearProgress
-                    variant="determinate"
-                    value={data.activeRollout.percentageBps / 100}
-                    color={data.activeRollout.status === 'paused' ? 'warning' : 'primary'}
-                    aria-label="Rollout eligibility"
-                  />
-                  <Typography variant="caption" color="text.secondary">
-                    Eligibility is not adoption: see Overview for installed versions.
-                  </Typography>
-                </Stack>
+                <RolloutPanel rollout={data.activeRollout} />
               ) : (
                 <Typography variant="body2" color="text.secondary">
                   No active rollout.

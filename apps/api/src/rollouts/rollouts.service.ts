@@ -7,15 +7,19 @@ import type {
   Page,
   PageQuery,
   Rollout,
+  RolloutDecision,
   StartRolloutRequest,
 } from '@shipmap/contracts';
 import {
   ChannelEntity,
   ChannelReleaseEntity,
   ReleaseEntity,
+  RolloutDecisionEntity,
   RolloutEntity,
+  type RolloutDecisionKind,
 } from '@shipmap/database';
 import {
+  MAX_BPS,
   checkAdvance,
   checkCancel,
   checkPause,
@@ -23,7 +27,11 @@ import {
   checkStartPercentage,
   compareVersions,
   completesRollout,
+  parsePolicy,
+  stageEvaluationAt,
+  validatePolicy,
   type RolloutDenial,
+  type RolloutPolicy,
 } from '@shipmap/domain';
 import type { DataSource, EntityManager } from 'typeorm';
 import { AccessService } from '../access/access.service';
@@ -32,7 +40,7 @@ import { AuditService } from '../audit/audit.service';
 import type { Caller } from '../auth/current.decorator';
 import { ApiError } from '../common/api-error';
 import { uniqueViolation } from '../common/db-errors';
-import { toRollout } from '../common/mappers';
+import { toRollout, toRolloutDecision } from '../common/mappers';
 import { decodeCursor, toPage } from '../common/pagination';
 import { DistributionService } from '../distribution/distribution.service';
 import { CLOCK, DATA_SOURCE, type Clock } from '../providers';
@@ -53,10 +61,22 @@ function denial(code: RolloutDenial): ApiError {
 
 type RolloutAction = 'pause' | 'resume' | 'cancel' | 'advance';
 
+interface DecisionChange {
+  fromStage: number | null;
+  fromBps: number;
+  reason?: string | null;
+  details?: Record<string, unknown>;
+}
+
 /**
- * Manual rollouts (M3). One active rollout per channel, enforced by locking
- * the channel row and by a partial unique index. Reaching 100% completes the
- * rollout and approves the release as a channel baseline.
+ * Manual and automatic rollouts (M3, M6). One rollout per channel occupies the
+ * active slot (scheduled, running or paused), enforced by locking the channel
+ * row and by a partial unique index. Every path locks the channel before the
+ * rollout, like the scheduler, so they serialize instead of deadlocking.
+ * Reaching 100% completes the rollout and approves the release as baseline.
+ * Automatic stages are advanced by the worker (`runDueRollouts`); a manual
+ * advance of an automatic rollout bypasses its health gates and therefore
+ * requires a recorded reason.
  */
 @Injectable()
 export class RolloutsService {
@@ -69,11 +89,28 @@ export class RolloutsService {
   ) {}
 
   async start(caller: Caller, channelId: string, input: StartRolloutRequest): Promise<Rollout> {
-    const startDenial = checkStartPercentage(input.percentageBps);
-    if (startDenial) {
-      throw denial(startDenial);
-    }
     const now = this.clock.now();
+    let policy: RolloutPolicy | null = null;
+    let startsAt: Date | null = null;
+    if ('policy' in input) {
+      const problem = validatePolicy(input.policy);
+      policy = parsePolicy(input.policy);
+      if (problem || !policy) {
+        throw ApiError.validation([{ path: 'policy', message: problem ?? 'invalid policy' }]);
+      }
+      if (input.startsAt) {
+        startsAt = new Date(input.startsAt);
+        if (startsAt.getTime() <= now.getTime()) {
+          startsAt = null;
+        }
+      }
+    } else {
+      const startDenial = checkStartPercentage(input.percentageBps);
+      if (startDenial) {
+        throw denial(startDenial);
+      }
+    }
+
     try {
       return await this.dataSource.transaction(async (manager) => {
         const { channel, application } = await this.access.requireChannel(
@@ -82,14 +119,8 @@ export class RolloutsService {
           'releases.publish',
           manager,
         );
-        // Serialize rollout starts and promotions per channel.
-        await manager
-          .getRepository(ChannelEntity)
-          .createQueryBuilder('c')
-          .setLock('pessimistic_write')
-          .where('c.id = :id', { id: channel.id })
-          .getOneOrFail();
-        if (await this.distribution.activeRollout(manager, channel.id)) {
+        await this.lockChannel(manager, channel.id);
+        if (await this.distribution.slotHolder(manager, channel.id)) {
           throw ApiError.conflict('rollout_active', 'The channel already has an active rollout');
         }
 
@@ -127,10 +158,7 @@ export class RolloutsService {
           );
         }
 
-        const creator =
-          caller.principal.kind === 'user'
-            ? { type: 'user' as const, id: caller.principal.userId }
-            : { type: 'api_key' as const, id: caller.principal.apiKeyId };
+        const creator = this.creator(caller);
         if (!entry) {
           await manager.save(
             manager.create(ChannelReleaseEntity, {
@@ -144,14 +172,23 @@ export class RolloutsService {
             }),
           );
         }
+
+        const firstStage = policy?.stages[0];
+        const enteredAt = startsAt ?? now;
+        const percentageBps =
+          'percentageBps' in input
+            ? input.percentageBps
+            : startsAt
+              ? 0
+              : (firstStage?.targetBps ?? 0);
         let rollout = await manager.save(
           manager.create(RolloutEntity, {
             applicationId: application.id,
             channelId: channel.id,
             releaseId: release.id,
             baselineReleaseId: baseline?.id ?? null,
-            status: 'running',
-            percentageBps: input.percentageBps,
+            status: startsAt ? 'scheduled' : 'running',
+            percentageBps,
             cohortSalt: randomBytes(16).toString('base64url'),
             createdByType: creator.type,
             createdById: creator.id,
@@ -159,12 +196,26 @@ export class RolloutsService {
             completedAt: null,
             endedAt: null,
             endReason: null,
+            policy,
+            policyVersion: 1,
+            currentStage: policy ? 0 : null,
+            stageEnteredAt: policy ? enteredAt : null,
+            nextEvaluationAt: policy ? (startsAt ?? stageEvaluationAt(policy, 0, now)) : null,
+            startsAt,
+            lastDecision: startsAt ? null : 'started',
+            lastDecisionAt: startsAt ? null : now,
           }),
         );
+        if (!startsAt) {
+          await this.recordDecision(manager, rollout, caller, 'started', now, {
+            fromStage: null,
+            fromBps: 0,
+          });
+        }
         await this.audit.record(manager, {
           organizationId: application.organizationId,
           actor: auditActor(caller.principal),
-          action: 'rollout.started',
+          action: startsAt ? 'rollout.scheduled' : 'rollout.started',
           resourceType: 'rollout',
           resourceId: rollout.id,
           requestId: caller.requestId,
@@ -173,10 +224,12 @@ export class RolloutsService {
             releaseId: release.id,
             version: release.version,
             baselineReleaseId: baseline?.id ?? null,
-            percentageBps: input.percentageBps,
+            percentageBps,
+            automatic: policy !== null,
+            startsAt: startsAt?.toISOString() ?? null,
           },
         });
-        if (completesRollout(input.percentageBps)) {
+        if (!startsAt && completesRollout(percentageBps)) {
           rollout = await this.complete(manager, rollout, caller, application.organizationId, now);
         }
         return toRollout(rollout, release.version);
@@ -215,6 +268,32 @@ export class RolloutsService {
     return toRollout(rollout, versions.get(rollout.releaseId) ?? '');
   }
 
+  /** Decision history, newest first. */
+  async decisions(
+    caller: Caller,
+    rolloutId: string,
+    query: PageQuery,
+  ): Promise<Page<RolloutDecision>> {
+    const { rollout } = await this.requireRollout(caller, rolloutId, 'releases.read');
+    const cursor = decodeCursor(query.cursor);
+    const builder = this.dataSource
+      .getRepository(RolloutDecisionEntity)
+      .createQueryBuilder('d')
+      .where('d.rollout_id = :rolloutId', { rolloutId: rollout.id })
+      .orderBy('d.decided_at', 'DESC')
+      .addOrderBy('d.id', 'DESC')
+      .limit(query.limit + 1);
+    if (cursor) {
+      builder.andWhere('(d.decided_at, d.id) < (:t, :i)', { t: cursor.createdAt, i: cursor.id });
+    }
+    const rows = await builder.getMany();
+    return toPage(
+      rows.map((row) => Object.assign(row, { createdAt: row.decidedAt })),
+      query.limit,
+      toRolloutDecision,
+    );
+  }
+
   async distributionOf(caller: Caller, channelId: string): Promise<ChannelDistribution> {
     const { channel } = await this.access.requireChannel(
       caller.principal,
@@ -222,16 +301,17 @@ export class RolloutsService {
       'releases.read',
     );
     return this.dataSource.transaction('REPEATABLE READ', async (manager) => {
-      const snapshot = await this.distribution.snapshot(manager, channel.id);
+      const [snapshot, slot] = await Promise.all([
+        this.distribution.snapshot(manager, channel.id),
+        this.distribution.slotHolder(manager, channel.id),
+      ]);
+      const versions = await this.versions(manager, slot ? [slot] : []);
       return {
         channelId: channel.id,
         baseline: snapshot.baseline
           ? { releaseId: snapshot.baseline.id, version: snapshot.baseline.version }
           : null,
-        activeRollout:
-          snapshot.rollout && snapshot.rolloutRelease
-            ? toRollout(snapshot.rollout, snapshot.rolloutRelease.version)
-            : null,
+        activeRollout: slot ? toRollout(slot, versions.get(slot.releaseId) ?? '') : null,
       };
     });
   }
@@ -249,13 +329,16 @@ export class RolloutsService {
   }
 
   advance(caller: Caller, rolloutId: string, input: AdvanceRolloutRequest): Promise<Rollout> {
-    return this.transition(caller, rolloutId, 'advance', { percentageBps: input.percentageBps });
+    return this.transition(caller, rolloutId, 'advance', {
+      percentageBps: input.percentageBps,
+      reason: input.reason,
+    });
   }
 
   /**
    * Stop distribution in one channel without revoking the release globally.
-   * Cancels the release's active rollout there; the channel baseline falls
-   * back to the previous approved release if this one was the baseline.
+   * Cancels the release's rollout there; the channel baseline falls back to
+   * the previous approved release if this one was the baseline.
    */
   async withdraw(caller: Caller, channelId: string, releaseId: string): Promise<void> {
     const now = this.clock.now();
@@ -266,12 +349,7 @@ export class RolloutsService {
         'releases.publish',
         manager,
       );
-      await manager
-        .getRepository(ChannelEntity)
-        .createQueryBuilder('c')
-        .setLock('pessimistic_write')
-        .where('c.id = :id', { id: channel.id })
-        .getOneOrFail();
+      await this.lockChannel(manager, channel.id);
       const entry = await manager.findOneBy(ChannelReleaseEntity, {
         channelId: channel.id,
         releaseId,
@@ -283,18 +361,21 @@ export class RolloutsService {
         return;
       }
       await manager.update(ChannelReleaseEntity, { id: entry.id }, { withdrawnAt: now });
-      const active = await this.distribution.activeRollout(manager, channel.id, true);
-      if (active?.releaseId === releaseId) {
-        await manager.update(
-          RolloutEntity,
-          { id: active.id },
-          {
-            status: 'cancelled',
-            pausedAt: null,
-            endedAt: now,
-            endReason: 'withdrawn from channel',
-          },
-        );
+      const active = await this.distribution.slotHolder(manager, channel.id, true);
+      const cancelled = active?.releaseId === releaseId ? active : null;
+      if (cancelled) {
+        const fromBps = cancelled.percentageBps;
+        cancelled.status = 'cancelled';
+        cancelled.pausedAt = null;
+        cancelled.endedAt = now;
+        cancelled.endReason = 'withdrawn from channel';
+        cancelled.nextEvaluationAt = null;
+        await manager.save(cancelled);
+        await this.recordDecision(manager, cancelled, caller, 'cancelled', now, {
+          fromStage: cancelled.currentStage,
+          fromBps,
+          reason: 'withdrawn from channel',
+        });
       }
       await this.audit.record(manager, {
         organizationId: application.organizationId,
@@ -303,11 +384,7 @@ export class RolloutsService {
         resourceType: 'channel_release',
         resourceId: entry.id,
         requestId: caller.requestId,
-        details: {
-          channelId: channel.id,
-          releaseId,
-          cancelledRolloutId: active?.releaseId === releaseId ? active.id : null,
-        },
+        details: { channelId: channel.id, releaseId, cancelledRolloutId: cancelled?.id ?? null },
       });
     });
   }
@@ -320,24 +397,50 @@ export class RolloutsService {
   ): Promise<Rollout> {
     const now = this.clock.now();
     return this.dataSource.transaction(async (manager) => {
+      const located = await manager.findOneBy(RolloutEntity, { id: rolloutId });
+      if (!located) {
+        throw ApiError.notFound('Rollout');
+      }
+      // Authorize before taking any lock, then lock in the same order as
+      // start, withdraw and the scheduler: channel first, then the rollout.
+      await this.access.requireApplication(
+        caller.principal,
+        located.applicationId,
+        'releases.publish',
+        manager,
+        'Rollout',
+      );
+      await this.lockChannel(manager, located.channelId);
       const { rollout, organizationId } = await this.requireRollout(
         caller,
         rolloutId,
         'releases.publish',
         manager,
       );
+      const policy = rollout.policy === null ? null : parsePolicy(rollout.policy);
       const before = { status: rollout.status, percentageBps: rollout.percentageBps };
+      const fromStage = rollout.currentStage;
       let check: RolloutDenial | null;
+      let decision: RolloutDecisionKind;
+      let details: Record<string, unknown> = {};
       switch (action) {
         case 'pause':
           check = checkPause(rollout.status);
           rollout.status = 'paused';
           rollout.pausedAt = now;
+          rollout.nextEvaluationAt = null;
+          decision = 'paused';
           break;
         case 'resume':
           check = checkResume(rollout.status);
           rollout.status = 'running';
           rollout.pausedAt = null;
+          if (policy && rollout.currentStage !== null) {
+            // Resuming restarts the stage's dwell measurement (HANDOVER §8).
+            rollout.stageEnteredAt = now;
+            rollout.nextEvaluationAt = stageEvaluationAt(policy, rollout.currentStage, now);
+          }
+          decision = 'resumed';
           break;
         case 'cancel':
           check = checkCancel(rollout.status);
@@ -345,16 +448,50 @@ export class RolloutsService {
           rollout.pausedAt = null;
           rollout.endedAt = now;
           rollout.endReason = options.reason ?? null;
+          rollout.nextEvaluationAt = null;
+          decision = 'cancelled';
           break;
-        case 'advance':
-          check = checkAdvance(rollout.status, rollout.percentageBps, options.percentageBps ?? -1);
-          rollout.percentageBps = options.percentageBps ?? rollout.percentageBps;
+        case 'advance': {
+          const target = options.percentageBps ?? -1;
+          check = checkAdvance(rollout.status, rollout.percentageBps, target);
+          decision = 'manual_advance';
+          if (!check && policy && rollout.currentStage !== null) {
+            if (!options.reason) {
+              throw ApiError.validation([
+                {
+                  path: 'reason',
+                  message:
+                    'a reason is required to bypass the health gates of an automatic rollout',
+                },
+              ]);
+            }
+            const stage = policy.stages.findIndex((s) => s.targetBps === target);
+            if (stage <= rollout.currentStage) {
+              throw ApiError.validation([
+                { path: 'percentageBps', message: 'must equal the target of a later policy stage' },
+              ]);
+            }
+            rollout.currentStage = stage;
+            rollout.stageEnteredAt = now;
+            rollout.nextEvaluationAt = stageEvaluationAt(policy, stage, now);
+            details = { gatesBypassed: true };
+          }
+          rollout.percentageBps = target;
           break;
+        }
       }
       if (check) {
         throw denial(check);
       }
+      rollout.lastDecision = decision;
+      rollout.lastDecisionAt = now;
       let saved = await manager.save(rollout);
+      await this.recordDecision(manager, saved, caller, decision, now, {
+        fromStage,
+        fromBps: before.percentageBps,
+        reason: options.reason ?? null,
+        details,
+      });
       await this.audit.record(manager, {
         organizationId,
         actor: auditActor(caller.principal),
@@ -366,6 +503,7 @@ export class RolloutsService {
           before,
           after: { status: saved.status, percentageBps: saved.percentageBps },
           ...(options.reason ? { reason: options.reason } : {}),
+          ...details,
         },
       });
       if (action === 'advance' && completesRollout(saved.percentageBps)) {
@@ -384,14 +522,27 @@ export class RolloutsService {
     organizationId: string,
     now: Date,
   ): Promise<RolloutEntity> {
+    const fromStage = rollout.currentStage;
     rollout.status = 'completed';
+    rollout.percentageBps = MAX_BPS;
     rollout.completedAt = now;
+    rollout.nextEvaluationAt = null;
+    rollout.lastDecision = 'completed';
+    rollout.lastDecisionAt = now;
+    if (rollout.policy !== null) {
+      const policy = parsePolicy(rollout.policy);
+      rollout.currentStage = policy ? policy.stages.length - 1 : rollout.currentStage;
+    }
     const saved = await manager.save(rollout);
     await manager.update(
       ChannelReleaseEntity,
       { channelId: rollout.channelId, releaseId: rollout.releaseId },
       { approvedAt: now },
     );
+    await this.recordDecision(manager, saved, caller, 'completed', now, {
+      fromStage,
+      fromBps: MAX_BPS,
+    });
     await this.audit.record(manager, {
       organizationId,
       actor: auditActor(caller.principal),
@@ -402,6 +553,48 @@ export class RolloutsService {
       details: { channelId: rollout.channelId, releaseId: rollout.releaseId },
     });
     return saved;
+  }
+
+  private async recordDecision(
+    manager: EntityManager,
+    rollout: RolloutEntity,
+    caller: Caller,
+    decision: RolloutDecisionKind,
+    now: Date,
+    change: DecisionChange,
+  ): Promise<void> {
+    const actor = this.creator(caller);
+    const entry = manager.create(RolloutDecisionEntity, {
+      rolloutId: rollout.id,
+      applicationId: rollout.applicationId,
+      decidedAt: now,
+      actorType: actor.type,
+      actorId: actor.id,
+      decision,
+      reason: change.reason ?? null,
+      fromStage: change.fromStage,
+      toStage: rollout.currentStage,
+      fromBps: change.fromBps,
+      toBps: rollout.percentageBps,
+      policyVersion: rollout.policyVersion,
+    });
+    entry.details = change.details ?? {};
+    await manager.save(entry);
+  }
+
+  private creator(caller: Caller): { type: 'user' | 'api_key'; id: string } {
+    return caller.principal.kind === 'user'
+      ? { type: 'user', id: caller.principal.userId }
+      : { type: 'api_key', id: caller.principal.apiKeyId };
+  }
+
+  private async lockChannel(manager: EntityManager, channelId: string): Promise<void> {
+    await manager
+      .getRepository(ChannelEntity)
+      .createQueryBuilder('c')
+      .setLock('pessimistic_write')
+      .where('c.id = :id', { id: channelId })
+      .getOne();
   }
 
   private async requireRollout(

@@ -1,16 +1,30 @@
 import { MAX_BPS, isValidBps } from './cohort';
 
-export const ROLLOUT_STATUSES = ['running', 'paused', 'completed', 'cancelled', 'revoked'] as const;
+export const ROLLOUT_STATUSES = [
+  'scheduled',
+  'running',
+  'paused',
+  'completed',
+  'cancelled',
+  'revoked',
+] as const;
 export type RolloutStatus = (typeof ROLLOUT_STATUSES)[number];
 
 /** A channel has at most one rollout in these states. */
 export const ACTIVE_ROLLOUT_STATUSES = [
+  'scheduled',
   'running',
   'paused',
 ] as const satisfies readonly RolloutStatus[];
 
+/** Offers come only from running or paused rollouts; scheduled ones offer nothing yet. */
 export function isActiveRollout(status: RolloutStatus): boolean {
   return status === 'running' || status === 'paused';
+}
+
+/** Occupies the channel's single active-rollout slot. */
+export function holdsChannelSlot(status: RolloutStatus): boolean {
+  return status === 'scheduled' || isActiveRollout(status);
 }
 
 export type RolloutDenial =
@@ -21,8 +35,9 @@ export type RolloutDenial =
   | 'percentage_not_increasing';
 
 /**
- * Manual rollout state machine (HANDOVER §8):
- * running ⇄ paused; running|paused → completed|cancelled|revoked (terminal).
+ * Rollout state machine (HANDOVER §8):
+ * scheduled → running ⇄ paused; running → completed;
+ * scheduled|running|paused → cancelled|revoked (terminal).
  * A paused rollout keeps its percentage and does not advance until resumed.
  */
 export function checkPause(status: RolloutStatus): RolloutDenial | null {
@@ -34,7 +49,7 @@ export function checkResume(status: RolloutStatus): RolloutDenial | null {
 }
 
 export function checkCancel(status: RolloutStatus): RolloutDenial | null {
-  return isActiveRollout(status) ? null : 'rollout_not_active';
+  return holdsChannelSlot(status) ? null : 'rollout_not_active';
 }
 
 export function checkStartPercentage(percentageBps: number): RolloutDenial | null {

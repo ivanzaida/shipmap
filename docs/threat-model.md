@@ -43,7 +43,7 @@ publish, promote, revoke), manual rollouts and the public client protocol
 | Object replacement                    | Immutable object keys, digest-verified finalize, no overwrites of published versions                                                                           | M2: implemented and tested |
 | Malicious installer paths             | Defensive path handling, size bounds, symlink/race protections in updater; OS code signing                                                                     | M4: implemented (ADR 0010) |
 | Denial of service                     | Request/batch limits, per-installation and per-app quotas/rate limits, bounded timeouts, connection pools                                                      | M1/M5                      |
-| Queue/worker abuse and duplicate jobs | DB-authoritative state, idempotency keys, row locks, transactional outbox                                                                                      | M3/M6                      |
+| Queue/worker abuse and duplicate jobs | DB-authoritative state, idempotency keys, row locks, transactional outbox                                                                                      | M6: implemented and tested |
 
 ## M1 controls and residual risks
 
@@ -136,6 +136,23 @@ publish, promote, revoke), manual rollouts and the public client protocol
 - The dashboard keeps the refresh token in `sessionStorage`, readable by
   script in the dashboard origin; an XSS in the dashboard could steal it. The
   dashboard renders only API data through React (no raw HTML).
+
+## M6 controls and residual risks
+
+- Automatic rollouts change only through `runDueRollouts`, under row locks
+  with re-checked state; concurrent workers, retries and restarts cannot
+  advance a rollout twice, and revocation serializes with evaluation through
+  the release lock.
+- Health gates use update telemetry, which clients can falsify. A malicious or
+  buggy client fleet can hold a rollout (no data) or pause it (fake failures),
+  and many fake successes could let a bad release advance. Gates are
+  operational guardrails, never authorization; keep minimum durations and
+  human review for high-risk releases.
+- A manual advance past the gates is possible for publishers and CI keys with
+  `releases.publish`, but always requires a reason and is recorded in the
+  decision history and audit log.
+- Backups contain password hashes, hashed credentials and update telemetry;
+  protect them like the database.
 
 ## Residual risks (known from the handover)
 

@@ -7,6 +7,7 @@ import {
   type ChannelDistribution,
   type Page,
   type Rollout,
+  type RolloutDecision,
 } from '@shipmap/contracts';
 import { CurrentCaller, type Caller } from '../auth/current.decorator';
 import { uuidParam } from '../common/uuid.pipe';
@@ -60,6 +61,15 @@ export class RolloutsController {
     @Param('rolloutId', uuidParam('rolloutId')) rolloutId: string,
   ): Promise<Rollout> {
     return this.rollouts.get(caller, rolloutId);
+  }
+
+  @Get('rollouts/:rolloutId/decisions')
+  decisions(
+    @CurrentCaller() caller: Caller,
+    @Param('rolloutId', uuidParam('rolloutId')) rolloutId: string,
+    @Query() query: unknown,
+  ): Promise<Page<RolloutDecision>> {
+    return this.rollouts.decisions(caller, rolloutId, parseInput(PageQuerySchema, query));
   }
 
   @Post('rollouts/:rolloutId/pause')

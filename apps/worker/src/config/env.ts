@@ -9,6 +9,8 @@ export const WorkerEnvSchema = z.object({
   /** Update-attempt projections are kept this many days after their last report. */
   UPDATE_ATTEMPT_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(365),
   RETENTION_INTERVAL_MINUTES: z.coerce.number().int().min(1).max(1440).default(60),
+  /** How often due automatic rollouts are evaluated (HANDOVER §8). */
+  SCHEDULER_INTERVAL_SECONDS: z.coerce.number().int().min(5).max(3600).default(60),
 });
 
 export type WorkerEnv = z.infer<typeof WorkerEnvSchema>;

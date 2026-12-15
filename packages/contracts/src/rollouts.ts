@@ -3,12 +3,42 @@ import { ArchSchema, PackageTypeSchema, PlatformSchema } from './releases';
 
 export const BpsSchema = z.number().int().min(0).max(10000);
 export const RolloutStatusSchema = z.enum([
+  'scheduled',
   'running',
   'paused',
   'completed',
   'cancelled',
   'revoked',
 ]);
+
+/** Automatic rollout policy (HANDOVER §8); validated again by the domain. */
+export const RolloutPolicySchema = z
+  .object({
+    stages: z
+      .array(
+        z
+          .object({
+            targetBps: BpsSchema,
+            minimumDurationSeconds: z.number().int().min(0),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(20),
+    healthGates: z
+      .object({
+        windowSeconds: z.number().int().min(60),
+        minimumCompletedAttempts: z.number().int().min(1),
+        maxFailureRateBps: BpsSchema,
+        maxOverduePendingAttempts: z.number().int().min(0).optional(),
+        onInsufficientData: z.literal('hold'),
+        onThresholdExceeded: z.literal('pause'),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+export type RolloutPolicyInput = z.infer<typeof RolloutPolicySchema>;
 
 export const RolloutSchema = z.object({
   id: z.uuid(),
@@ -24,17 +54,35 @@ export const RolloutSchema = z.object({
   completedAt: z.iso.datetime().nullable(),
   endedAt: z.iso.datetime().nullable(),
   endReason: z.string().nullable(),
+  /** Null for manual rollouts. */
+  policy: RolloutPolicySchema.nullable(),
+  currentStage: z.number().int().nullable(),
+  stageEnteredAt: z.iso.datetime().nullable(),
+  nextEvaluationAt: z.iso.datetime().nullable(),
+  startsAt: z.iso.datetime().nullable(),
+  lastDecision: z.string().nullable(),
+  lastDecisionAt: z.iso.datetime().nullable(),
 });
 export type Rollout = z.infer<typeof RolloutSchema>;
 
-export const StartRolloutRequestSchema = z.object({
-  releaseId: z.uuid(),
-  percentageBps: BpsSchema,
-});
+/** Manual rollout at a fixed percentage, or an automatic staged rollout. */
+export const StartRolloutRequestSchema = z.union([
+  z.object({ releaseId: z.uuid(), percentageBps: BpsSchema }).strict(),
+  z
+    .object({
+      releaseId: z.uuid(),
+      policy: RolloutPolicySchema,
+      /** Future start; omitted starts now. */
+      startsAt: z.iso.datetime().optional(),
+    })
+    .strict(),
+]);
 export type StartRolloutRequest = z.infer<typeof StartRolloutRequestSchema>;
 
 export const AdvanceRolloutRequestSchema = z.object({
   percentageBps: BpsSchema,
+  /** Required for automatic rollouts: a manual advance bypasses health gates. */
+  reason: z.string().trim().min(1).max(500).optional(),
 });
 export type AdvanceRolloutRequest = z.infer<typeof AdvanceRolloutRequestSchema>;
 
@@ -70,3 +118,29 @@ export const AssignInstallationChannelRequestSchema = z.object({
 export type AssignInstallationChannelRequest = z.infer<
   typeof AssignInstallationChannelRequestSchema
 >;
+
+export const RolloutDecisionSchema = z.object({
+  id: z.uuid(),
+  rolloutId: z.uuid(),
+  decidedAt: z.iso.datetime(),
+  actorType: z.enum(['scheduler', 'user', 'api_key']),
+  actorId: z.uuid().nullable(),
+  decision: z.enum([
+    'started',
+    'stage_advanced',
+    'completed',
+    'held',
+    'paused',
+    'resumed',
+    'manual_advance',
+    'cancelled',
+    'revoked',
+  ]),
+  reason: z.string().nullable(),
+  fromStage: z.number().int().nullable(),
+  toStage: z.number().int().nullable(),
+  fromBps: z.number().int(),
+  toBps: z.number().int(),
+  details: z.record(z.string(), z.unknown()),
+});
+export type RolloutDecision = z.infer<typeof RolloutDecisionSchema>;

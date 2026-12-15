@@ -1,0 +1,142 @@
+# Shipmap operations
+
+This is the operator guide for a self-hosted Shipmap deployment: what runs,
+how to deploy and upgrade it, what to monitor, and how to recover. Product
+intent is in [HANDOVER.md](../HANDOVER.md); security assumptions are in the
+[threat model](threat-model.md).
+
+## Components
+
+| Component              | Role                                                                                                    | State                               |
+| ---------------------- | ------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| API (`apps/api`)       | All HTTP routes: administration, release intake, client protocol, metrics. Owns authorization.          | Stateless                           |
+| Worker (`apps/worker`) | Evaluates due automatic rollouts every `SCHEDULER_INTERVAL_SECONDS`; purges expired update telemetry.   | Stateless (all state in PostgreSQL) |
+| Dashboard (`apps/web`) | Static single-page app served behind the same origin as `/v1`.                                          | Stateless                           |
+| PostgreSQL             | Authoritative store for everything except artifact bytes.                                               | **Back up**                         |
+| S3-compatible storage  | Immutable artifact objects (`artifacts/…`) and short-lived staging uploads (`staging/…`).               | **Back up** `artifacts/`            |
+| Redis                  | Login, registration and report rate limits only. Losing it resets counters; nothing else depends on it. | Disposable                          |
+
+Several API and worker instances may run at once. Workers coordinate through
+row locks (`FOR UPDATE SKIP LOCKED`), never through Redis.
+
+## Deploy and upgrade
+
+1. Build images or artifacts from a tagged commit (`npm ci`, `npm run build`).
+2. Run migrations **once**, as a separate job, before starting new API and
+   worker versions: `npm run migration:run:prod -w @shipmap/database` with
+   `DATABASE_URL` set. Migrations are transactional; a failure leaves the
+   previous schema.
+3. Start API and worker instances. Both validate their environment at startup
+   and refuse to start on invalid or placeholder values (for example
+   `JWT_ACCESS_SECRET`).
+4. Readiness: `GET /readyz` returns 200 only when PostgreSQL, Redis and the
+   artifact bucket are reachable. Use `GET /healthz` for liveness.
+5. First install only: create the initial owner with
+   `SHIPMAP_BOOTSTRAP_PASSWORD=… npm run bootstrap:owner -w @shipmap/api -- …`.
+   It works once per database.
+
+Production requirements: TLS in front of the API and dashboard, the API
+configured to see real client IPs behind the proxy (rate limits are per IP),
+`CORS_ORIGINS` limited to the dashboard origin, `S3_PUBLIC_ENDPOINT` set when
+clients reach storage at a different address, and a bucket that does not allow
+public listing or anonymous writes (all access is through presigned URLs).
+
+## Configuration reference
+
+See [`.env.example`](../.env.example). Secrets (`POSTGRES_PASSWORD`,
+`S3_SECRET_ACCESS_KEY`, `JWT_ACCESS_SECRET`) must come from a secret store,
+never from committed files. Telemetry retention is set on the worker with
+`TELEMETRY_RAW_RETENTION_DAYS` (default 90) and
+`UPDATE_ATTEMPT_RETENTION_DAYS` (default 365).
+
+## Monitoring
+
+| Signal                    | How to observe                                                                                                                                         | Act when                                   |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------ |
+| Scheduler lag             | `SELECT count(*), min(next_evaluation_at) FROM rollouts WHERE status IN ('scheduled','running') AND next_evaluation_at < now() - interval '5 minutes'` | Any rows: the worker is down or failing    |
+| Held / paused rollouts    | Dashboard → Channels (alerts); `rollout_decisions` with `decision IN ('held','paused')`                                                                | A health-gate pause needs a human decision |
+| Rollout evaluation errors | Worker log lines `Rollout evaluation failed`                                                                                                           | Repeated failures                          |
+| Update-report rejections  | API responses with `rejected` entries or HTTP 400/429 on `/v1/client/update-attempts`                                                                  | Sudden increase (bad SDK release or abuse) |
+| Update health             | Dashboard → Overview, `GET /v1/applications/:appId/metrics/updates`                                                                                    | Failure rate rising, many overdue attempts |
+| Database growth           | Size of `update_attempt_reports`, `update_attempts`, `audit_logs`                                                                                      | Growth beyond the retention model          |
+| API latency and errors    | Reverse-proxy metrics; API logs carry `requestId` for every 5xx                                                                                        | p95 latency or 5xx rate above your SLO     |
+
+## Runbooks
+
+### A release is bad
+
+1. **Stop expansion:** pause its rollout (`POST /v1/rollouts/:id/pause`, the
+   dashboard or `shipmap rollout pause`). Already-eligible installations can
+   still receive it.
+2. **Stop new offers in one channel:**
+   `POST /v1/channels/:channelId/releases/:releaseId/withdraw`. The channel
+   falls back to its previous approved release.
+3. **Stop it everywhere:** `POST /v1/releases/:releaseId/revoke` with a reason
+   (`shipmap release revoke`). This is terminal; active and scheduled rollouts
+   of the release are revoked, and installations running it are told
+   `current_release_revoked`.
+4. **Recover:** publish a higher version with the fix and roll it out.
+   Shipmap never offers downgrades; download URLs already issued stay valid
+   until `DOWNLOAD_URL_TTL_SECONDS`.
+
+### A health gate paused a rollout
+
+The dashboard shows the failure rate and denominators that triggered the
+pause; `GET /v1/rollouts/:id/decisions` has the same data. Investigate the top
+error codes (`GET /v1/applications/:appId/metrics/updates?rolloutId=…`). Then
+resume (the stage's minimum duration restarts), cancel, or revoke the release.
+A manual advance past the gates requires a written reason and is recorded.
+
+### A signing key is compromised
+
+1. Revoke the key (`POST /v1/signing-keys/:id/revoke`) so it can no longer
+   publish.
+2. Revoke every release signed with it that you did not publish.
+3. Generate a new key, register it, and ship an application release (signed
+   with a key the installed clients still trust) that pins the new key.
+   Clients never trust keys sent by the server (ADR 0004/0010).
+
+### `JWT_ACCESS_SECRET` leaked
+
+Rotate it and restart all API instances. All access tokens become invalid;
+clients refresh with their refresh tokens. Revoke sessions of affected users
+by disabling them if needed.
+
+### API or worker outage
+
+Clients keep working (the SDK never blocks startup) and retry with backoff;
+queued update reports are sent later. Automatic rollouts resume from their
+stored state; a rollout overdue for evaluation advances by at most one stage
+per evaluation and every stage still observes its minimum duration from the
+time it is entered.
+
+## Backup and restore
+
+**What to back up:** the PostgreSQL database and the `artifacts/` prefix of
+the artifact bucket. `staging/` objects and Redis are disposable.
+
+**PostgreSQL:** take regular `pg_dump -Fc` dumps (or continuous archiving /
+managed snapshots) and keep them off-site. Restore with
+`pg_restore --no-owner -d <new database>` and point `DATABASE_URL` at it.
+
+**Artifacts:** artifact objects are written once and never modified, so object
+replication or versioned backups are straightforward (bucket replication,
+`rc mirror`, provider snapshots). Restore the objects before the database, so
+every finalized artifact the database references exists.
+
+**Ordering and consistency:** take the database backup first and the bucket
+copy after it; objects referenced by a database snapshot always exist in a
+later bucket copy because objects are never deleted outside explicit
+garbage collection.
+
+**Caveat:** restoring a database snapshot taken before the initial owner was
+bootstrapped re-enables the bootstrap command.
+
+**Drill:** `node scripts/ops/backup-restore-check.mjs <database> <bucket>`
+backs up a local database with `pg_dump`, restores it into
+`<database>_restore_check`, compares row counts of every table and the applied
+migrations, copies the bucket's `artifacts/` objects through a backup bucket
+into a restore bucket, and verifies every finalized artifact in the restored
+database by size and SHA-256 against the restored objects. It only reads the
+source. Run it after schema changes and before relying on a new backup
+procedure.

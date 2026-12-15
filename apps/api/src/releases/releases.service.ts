@@ -11,7 +11,13 @@ import {
   type RevokeReleaseRequest,
   type UpdateReleaseRequest,
 } from '@shipmap/contracts';
-import { ArtifactEntity, ReleaseEntity, RolloutEntity, SigningKeyEntity } from '@shipmap/database';
+import {
+  ArtifactEntity,
+  ReleaseEntity,
+  RolloutDecisionEntity,
+  RolloutEntity,
+  SigningKeyEntity,
+} from '@shipmap/database';
 import {
   checkManifestAgainstRelease,
   checkPublish,
@@ -25,7 +31,7 @@ import {
   verifyManifestSignature,
   type ManifestArtifact,
 } from '@shipmap/domain';
-import type { DataSource, EntityManager } from 'typeorm';
+import { In, type DataSource, type EntityManager } from 'typeorm';
 import { AccessService } from '../access/access.service';
 import { auditActor } from '../audit/actor';
 import { AuditService } from '../audit/audit.service';
@@ -307,14 +313,39 @@ export class ReleasesService {
       await manager.save(release);
       // Stop every rollout of the release; channel baselines fall back to the
       // previous approved release automatically (DistributionService).
-      const stopped = await manager
-        .createQueryBuilder()
-        .update(RolloutEntity)
-        .set({ status: 'revoked', pausedAt: null, endedAt: now, endReason: 'release revoked' })
-        .where('release_id = :releaseId', { releaseId: release.id })
-        .andWhere("status IN ('running', 'paused')")
-        .returning('id')
-        .execute();
+      // Stop every rollout of the release (lock order: release, then rollouts,
+      // as in the scheduler). Channel baselines fall back automatically.
+      const toStop = await manager.find(RolloutEntity, {
+        where: { releaseId: release.id, status: In(['scheduled', 'running', 'paused']) },
+        lock: { mode: 'pessimistic_write' },
+      });
+      for (const rollout of toStop) {
+        rollout.status = 'revoked';
+        rollout.pausedAt = null;
+        rollout.endedAt = now;
+        rollout.endReason = 'release revoked';
+        rollout.nextEvaluationAt = null;
+        rollout.lastDecision = 'revoked';
+        rollout.lastDecisionAt = now;
+        await manager.save(rollout);
+        const decision = manager.create(RolloutDecisionEntity, {
+          rolloutId: rollout.id,
+          applicationId: rollout.applicationId,
+          decidedAt: now,
+          actorType: caller.principal.kind === 'user' ? 'user' : 'api_key',
+          actorId:
+            caller.principal.kind === 'user' ? caller.principal.userId : caller.principal.apiKeyId,
+          decision: 'revoked',
+          reason: input.reason,
+          fromStage: rollout.currentStage,
+          toStage: rollout.currentStage,
+          fromBps: rollout.percentageBps,
+          toBps: rollout.percentageBps,
+          policyVersion: rollout.policyVersion,
+        });
+        decision.details = {};
+        await manager.save(decision);
+      }
       await this.audit.record(manager, {
         organizationId: application.organizationId,
         actor: auditActor(caller.principal),
@@ -326,7 +357,7 @@ export class ReleasesService {
           applicationId: application.id,
           version: release.version,
           reason: input.reason,
-          revokedRollouts: stopped.affected ?? 0,
+          revokedRollouts: toStop.length,
         },
       });
       const views = await this.views(manager, [release]);

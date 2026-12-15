@@ -14,10 +14,14 @@ Instructions for AI agents working in this repository.
 
 ## Current phase
 
-M0–M5 are complete: identity and tenancy, releases and artifacts, the client
-protocol and manual rollouts, the Rust SDK, updater (Windows MSI adapter) and
-CLI, update-attempt telemetry with release metrics, and a read-only
-dashboard. M6 (automatic rollouts and hardening) is next. Attempt projection
+All MVP milestones M0–M6 are complete: identity and tenancy, releases and
+artifacts, the client protocol, manual and automatic rollouts with health
+gates, the Rust SDK, updater (Windows MSI adapter) and CLI, update-attempt
+telemetry with release metrics, the dashboard and operations docs
+([docs/operations.md](docs/operations.md)). Rollout decisions live in the pure
+`evaluateRollout` domain function and are applied only by `runDueRollouts`
+under row locks; keep the lock order channel → release → rollout in every
+path that changes rollouts. Attempt projection
 lives in the pure `mergeAttempt` domain function; never count raw reports. Client-side trust rules are fixed
 by ADR 0010: never let anything but `VerifiedArtifact` reach an installer. Every new resource
 route must resolve its owning tenant through `AccessService` and be added to a
