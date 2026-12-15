@@ -1,0 +1,40 @@
+# Dependencies
+node_modules/
+.pnp/
+.pnp.js
+
+# Build output
+dist/
+build/
+out/
+*.tsbuildinfo
+
+# Test output
+coverage/
+.nyc_output/
+
+# Rust
+target/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Logs and caches
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.tmp/
+.cache/
+
+# Local DSH tooling bundles (not part of the Shipmap product)
+.dsh-bundles/
+
+# Editors / OS
+.vscode/
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
