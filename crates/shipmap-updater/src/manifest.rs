@@ -94,6 +94,75 @@ fn within_value_domain(value: &serde_json::Value) -> bool {
     }
 }
 
+/// Manifest v1 schema identifier (ADR 0009).
+pub const MANIFEST_SCHEMA_V1: &str = "shipmap.manifest.v1";
+
+/// One artifact target in a signed manifest.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ManifestArtifact {
+    pub platform: String,
+    pub arch: String,
+    pub package_type: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+/// Signed release manifest v1 (ADR 0009).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ManifestV1 {
+    pub schema: String,
+    pub application_id: String,
+    pub release_id: String,
+    pub version: String,
+    pub issued_at: String,
+    pub artifacts: Vec<ManifestArtifact>,
+}
+
+/// Parses canonical manifest bytes into the typed v1 manifest. Call only after
+/// [`verify_manifest`] succeeded; this does not check the signature.
+pub fn parse_manifest(manifest: &[u8]) -> Result<ManifestV1, ManifestError> {
+    check_canonical(manifest)?;
+    let parsed: ManifestV1 =
+        serde_json::from_slice(manifest).map_err(|_| ManifestError::InvalidManifest)?;
+    if parsed.schema != MANIFEST_SCHEMA_V1 || parsed.artifacts.is_empty() {
+        return Err(ManifestError::InvalidManifest);
+    }
+    let sorted = parsed.artifacts.windows(2).all(|pair| {
+        let key =
+            |a: &ManifestArtifact| (a.platform.clone(), a.arch.clone(), a.package_type.clone());
+        key(&pair[0]) < key(&pair[1])
+    });
+    let digests_ok = parsed.artifacts.iter().all(|artifact| {
+        artifact.size > 0
+            && artifact.sha256.len() == 64
+            && artifact
+                .sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    });
+    if !sorted || !digests_ok {
+        return Err(ManifestError::InvalidManifest);
+    }
+    Ok(parsed)
+}
+
+/// Serializes a manifest to its canonical v1 bytes (sorted keys, no
+/// whitespace). Fails if a value is outside the v1 value domain.
+pub fn canonical_manifest_bytes(manifest: &ManifestV1) -> Result<Vec<u8>, ManifestError> {
+    let mut sorted = manifest.clone();
+    sorted.artifacts.sort_by(|a, b| {
+        (&a.platform, &a.arch, &a.package_type).cmp(&(&b.platform, &b.arch, &b.package_type))
+    });
+    let value = serde_json::to_value(&sorted).map_err(|_| ManifestError::InvalidManifest)?;
+    if !within_value_domain(&value) {
+        return Err(ManifestError::InvalidManifest);
+    }
+    let text = serde_json::to_string(&value).map_err(|_| ManifestError::InvalidManifest)?;
+    Ok(text.into_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,6 +233,15 @@ mod tests {
                 text(case, "/name")
             );
         }
+    }
+
+    #[test]
+    fn typed_manifest_round_trips_to_the_canonical_vector_bytes() {
+        let v = vectors();
+        let bytes = manifest_bytes(text(&v, "/valid/canonical"));
+        let manifest = parse_manifest(&bytes).expect("valid manifest parses");
+        assert_eq!(manifest.version, "1.4.0-beta.2");
+        assert_eq!(canonical_manifest_bytes(&manifest), Ok(bytes));
     }
 
     #[test]

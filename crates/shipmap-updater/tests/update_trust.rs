@@ -1,0 +1,347 @@
+//! Negative-path tests: unverified or mismatching bytes never become a
+//! `VerifiedArtifact`, and a tampered file is caught before install.
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use ed25519_dalek::{Signer, SigningKey};
+use semver::Version;
+use sha2::{Digest, Sha256};
+use shipmap_updater::manifest::{canonical_manifest_bytes, ManifestArtifact, ManifestV1};
+use shipmap_updater::{
+    download_verified, verify_offer, InstallError, MsiUi, PlatformAdapter, Target, TrustedKey,
+    UntrustedOffer, UpdateError, VerificationPolicy, WindowsMsiAdapter,
+};
+use std::path::Path;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const APP: &str = "6f1c2a3e-8b4d-4c5e-9f60-718293a4b5c6";
+const RELEASE: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+
+fn signing_key(seed: u8) -> SigningKey {
+    SigningKey::from_bytes(&[seed; 32])
+}
+
+fn trusted(key: &SigningKey) -> TrustedKey {
+    TrustedKey::from_bytes(key.verifying_key().to_bytes())
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn target() -> Target {
+    Target {
+        platform: "windows".into(),
+        arch: "x86_64".into(),
+        package_type: "msi".into(),
+    }
+}
+
+fn manifest(version: &str, artifact: &[u8]) -> ManifestV1 {
+    ManifestV1 {
+        schema: "shipmap.manifest.v1".into(),
+        application_id: APP.into(),
+        release_id: RELEASE.into(),
+        version: version.into(),
+        issued_at: "2026-12-15T10:00:00Z".into(),
+        artifacts: vec![ManifestArtifact {
+            platform: "windows".into(),
+            arch: "x86_64".into(),
+            package_type: "msi".into(),
+            size: artifact.len() as u64,
+            sha256: sha256_hex(artifact),
+        }],
+    }
+}
+
+fn offer(key: &SigningKey, manifest: &ManifestV1) -> UntrustedOffer {
+    let bytes = canonical_manifest_bytes(manifest).expect("canonical manifest");
+    let signature = URL_SAFE_NO_PAD.encode(key.sign(&bytes).to_bytes());
+    UntrustedOffer {
+        release_id: manifest.release_id.clone(),
+        version: manifest.version.clone(),
+        manifest: bytes,
+        signature,
+        key_id: trusted(key).key_id().to_owned(),
+    }
+}
+
+fn policy<'a>(
+    keys: &'a [TrustedKey],
+    target: &'a Target,
+    installed: &'a Version,
+) -> VerificationPolicy<'a> {
+    VerificationPolicy {
+        application_id: APP,
+        target,
+        trusted_keys: keys,
+        installed_version: installed,
+        max_artifact_size: 1024 * 1024,
+    }
+}
+
+const ARTIFACT: &[u8] = b"genuine installer bytes for version 2.0.0";
+
+#[test]
+fn accepts_a_correctly_signed_newer_offer_for_this_target() {
+    let key = signing_key(1);
+    let keys = [trusted(&key)];
+    let (t, installed) = (target(), Version::new(1, 0, 0));
+    let verified = verify_offer(
+        &offer(&key, &manifest("2.0.0", ARTIFACT)),
+        &policy(&keys, &t, &installed),
+    )
+    .expect("valid offer");
+    assert_eq!(verified.version(), &Version::new(2, 0, 0));
+    assert_eq!(verified.artifact().sha256, sha256_hex(ARTIFACT));
+}
+
+#[test]
+fn rejects_keys_that_are_not_pinned_even_if_the_signature_is_valid() {
+    let attacker = signing_key(9);
+    let keys = [trusted(&signing_key(1))];
+    let (t, installed) = (target(), Version::new(1, 0, 0));
+    let result = verify_offer(
+        &offer(&attacker, &manifest("2.0.0", ARTIFACT)),
+        &policy(&keys, &t, &installed),
+    );
+    assert!(matches!(result, Err(UpdateError::UntrustedKey)));
+
+    // Claiming a pinned key id does not help an attacker's signature.
+    let mut forged = offer(&attacker, &manifest("2.0.0", ARTIFACT));
+    forged.key_id = keys[0].key_id().to_owned();
+    assert!(matches!(
+        verify_offer(&forged, &policy(&keys, &t, &installed)),
+        Err(UpdateError::Manifest(_))
+    ));
+}
+
+#[test]
+fn rejects_tampered_manifest_bytes() {
+    let key = signing_key(1);
+    let keys = [trusted(&key)];
+    let (t, installed) = (target(), Version::new(1, 0, 0));
+    let mut tampered = offer(&key, &manifest("2.0.0", ARTIFACT));
+    let evil = canonical_manifest_bytes(&manifest("2.0.0", b"malware")).expect("canonical");
+    tampered.manifest = evil;
+    assert!(matches!(
+        verify_offer(&tampered, &policy(&keys, &t, &installed)),
+        Err(UpdateError::Manifest(_))
+    ));
+}
+
+#[test]
+fn rejects_other_applications_mismatched_offers_downgrades_and_missing_targets() {
+    let key = signing_key(1);
+    let keys = [trusted(&key)];
+    let t = target();
+    let installed = Version::new(2, 0, 0);
+
+    let mut other_app = manifest("3.0.0", ARTIFACT);
+    other_app.application_id = "00000000-0000-4000-8000-000000000000".into();
+    assert!(matches!(
+        verify_offer(&offer(&key, &other_app), &policy(&keys, &t, &installed)),
+        Err(UpdateError::WrongApplication)
+    ));
+
+    let mut mismatched = offer(&key, &manifest("3.0.0", ARTIFACT));
+    mismatched.version = "4.0.0".into();
+    assert!(matches!(
+        verify_offer(&mismatched, &policy(&keys, &t, &installed)),
+        Err(UpdateError::OfferMismatch)
+    ));
+
+    for version in ["2.0.0", "2.0.0+other", "1.9.9", "2.0.0-rc.1"] {
+        assert!(matches!(
+            verify_offer(
+                &offer(&key, &manifest(version, ARTIFACT)),
+                &policy(&keys, &t, &installed)
+            ),
+            Err(UpdateError::NotNewer)
+        ));
+    }
+
+    let mac = Target {
+        platform: "macos".into(),
+        arch: "aarch64".into(),
+        package_type: "dmg".into(),
+    };
+    assert!(matches!(
+        verify_offer(
+            &offer(&key, &manifest("3.0.0", ARTIFACT)),
+            &policy(&keys, &mac, &Version::new(1, 0, 0))
+        ),
+        Err(UpdateError::TargetMissing)
+    ));
+}
+
+#[test]
+fn rejects_artifacts_larger_than_the_local_maximum() {
+    let key = signing_key(1);
+    let keys = [trusted(&key)];
+    let (t, installed) = (target(), Version::new(1, 0, 0));
+    let mut strict = policy(&keys, &t, &installed);
+    strict.max_artifact_size = 4;
+    assert!(matches!(
+        verify_offer(&offer(&key, &manifest("2.0.0", ARTIFACT)), &strict),
+        Err(UpdateError::TooLarge)
+    ));
+}
+
+async fn serve(body: Vec<u8>, status: u16) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/artifact"))
+        .respond_with(ResponseTemplate::new(status).set_body_bytes(body))
+        .mount(&server)
+        .await;
+    server
+}
+
+fn verified_offer() -> shipmap_updater::VerifiedOffer {
+    let key = signing_key(1);
+    let keys = [trusted(&key)];
+    let (t, installed) = (target(), Version::new(1, 0, 0));
+    verify_offer(
+        &offer(&key, &manifest("2.0.0", ARTIFACT)),
+        &policy(&keys, &t, &installed),
+    )
+    .expect("valid")
+}
+
+fn files_in(directory: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(directory)
+        .expect("readable dir")
+        .filter_map(|entry| {
+            entry
+                .ok()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn downloads_and_verifies_matching_bytes() {
+    let server = serve(ARTIFACT.to_vec(), 200).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let artifact = download_verified(
+        &reqwest::Client::new(),
+        &format!("{}/artifact", server.uri()),
+        &verified_offer(),
+        dir.path(),
+    )
+    .await
+    .expect("verified download");
+    assert_eq!(std::fs::read(artifact.path()).expect("file"), ARTIFACT);
+    assert_eq!(files_in(dir.path()), vec![format!("shipmap-{RELEASE}.msi")]);
+    artifact.reverify().expect("still intact");
+}
+
+#[tokio::test]
+async fn corrupted_or_wrong_sized_bytes_never_produce_an_artifact() {
+    let client = reqwest::Client::new();
+    let mut corrupted = ARTIFACT.to_vec();
+    corrupted[0] ^= 0x01;
+    let cases: Vec<(Vec<u8>, u16)> = vec![
+        (corrupted, 200),
+        (ARTIFACT[..ARTIFACT.len() - 1].to_vec(), 200),
+        ([ARTIFACT, b"extra"].concat(), 200),
+        (ARTIFACT.to_vec(), 404),
+    ];
+    for (body, status) in cases {
+        let server = serve(body, status).await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let result = download_verified(
+            &client,
+            &format!("{}/artifact", server.uri()),
+            &verified_offer(),
+            dir.path(),
+        )
+        .await;
+        assert!(
+            matches!(
+                result,
+                Err(UpdateError::DigestMismatch
+                    | UpdateError::SizeMismatch
+                    | UpdateError::TooLarge
+                    | UpdateError::HttpStatus(404))
+            ),
+            "unexpected result: {result:?}"
+        );
+        assert!(
+            files_in(dir.path()).is_empty(),
+            "no file may remain after a failed download"
+        );
+    }
+}
+
+#[tokio::test]
+async fn refuses_a_missing_download_directory() {
+    let server = serve(ARTIFACT.to_vec(), 200).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let missing = dir.path().join("missing");
+    let result = download_verified(
+        &reqwest::Client::new(),
+        &format!("{}/artifact", server.uri()),
+        &verified_offer(),
+        &missing,
+    )
+    .await;
+    assert!(matches!(result, Err(UpdateError::UnsafeDirectory)));
+}
+
+#[tokio::test]
+async fn a_file_replaced_after_download_is_never_installed() {
+    let server = serve(ARTIFACT.to_vec(), 200).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let artifact = download_verified(
+        &reqwest::Client::new(),
+        &format!("{}/artifact", server.uri()),
+        &verified_offer(),
+        dir.path(),
+    )
+    .await
+    .expect("verified download");
+    let mut evil = ARTIFACT.to_vec();
+    evil[3] ^= 0x20;
+    std::fs::write(artifact.path(), evil).expect("tamper");
+    let adapter = WindowsMsiAdapter {
+        ui: MsiUi::Passive,
+        log_path: dir.path().join("install.log"),
+    };
+    assert!(matches!(
+        adapter.install(&artifact),
+        Err(InstallError::Verification(UpdateError::DigestMismatch))
+    ));
+}
+
+#[test]
+fn builds_a_shell_free_msiexec_command() {
+    let adapter = WindowsMsiAdapter {
+        ui: MsiUi::Quiet,
+        log_path: "C:\\logs\\update.log".into(),
+    };
+    let (program, args) = adapter.command(Path::new("C:\\data\\shipmap-x.msi"));
+    assert_eq!(program, "msiexec.exe");
+    let args: Vec<String> = args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        args,
+        [
+            "/i",
+            "C:\\data\\shipmap-x.msi",
+            "/quiet",
+            "/norestart",
+            "/l*v",
+            "C:\\logs\\update.log"
+        ]
+    );
+}

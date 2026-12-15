@@ -14,10 +14,11 @@ Instructions for AI agents working in this repository.
 
 ## Current phase
 
-M0 is complete and **M1 (identity, tenants and apps), M2 (releases and
-artifacts) and M3 (client protocol and manual rollouts) are implemented at the
-API level**. The dashboard sign-in is still pending; M4 (SDK, updater and CLI)
-is next. Every new resource
+M0–M4 are complete: identity and tenancy, releases and artifacts, the client
+protocol and manual rollouts (API level), and the Rust SDK, updater (Windows
+MSI adapter) and CLI. The dashboard sign-in is still pending; M5 (update
+telemetry, metrics and dashboard) is next. Client-side trust rules are fixed
+by ADR 0010: never let anything but `VerifiedArtifact` reach an installer. Every new resource
 route must resolve its owning tenant through `AccessService` and be added to a
 cross-tenant probe list in the `apps/api/src/m*.integration.test.ts` suites.
 The signed manifest format is fixed by ADR 0009 and the cohort function by
@@ -71,7 +72,9 @@ cargo test --workspace
 ```
 
 `npm test` runs the database integration test only when `TEST_DATABASE_URL` is
-set. For a real PostgreSQL database, run the migration suite against a scratch
+set; the release/rollout suites also need `TEST_S3_*`, and the Rust end-to-end
+suite additionally `TEST_RUST_E2E=1`. If native builds fail with access errors
+on temporary files, point `TMP`/`TEMP` at `target/tmp`. For a real PostgreSQL database, run the migration suite against a scratch
 database:
 
 ```bash

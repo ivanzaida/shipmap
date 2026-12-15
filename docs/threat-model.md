@@ -35,13 +35,13 @@ publish, promote, revoke), manual rollouts and the public client protocol
 | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
 | Cross-tenant data leakage             | Membership-scoped authorization before resource lookup result; tenant IDs on high-volume rows; isolation tests                                                 | M1: implemented and tested |
 | Credential theft / replay             | Argon2id password hashes, short-lived access JWT, rotated hashed refresh tokens, hashed scoped API keys, rate limits                                           | M1: implemented and tested |
-| Malicious or tampered artifacts       | Ed25519 manifest signature over SHA-256 digest and length; server-side finalize verification; client verification before install                               | M2 server side done; M4    |
-| Malicious storage/CDN                 | Signatures bind artifact digests, not URLs; pinned trust keys; TLS; never verify against storage responses alone                                               | M2/M4                      |
+| Malicious or tampered artifacts       | Ed25519 manifest signature over SHA-256 digest and length; server-side finalize verification; client verification before install                               | M4: implemented and tested |
+| Malicious storage/CDN                 | Signatures bind artifact digests, not URLs; pinned trust keys; TLS; never verify against storage responses alone                                               | M4: implemented and tested |
 | Forged or replayed update reports     | Installation-authenticated reporting, attempt-id deduplication, strict built-in schemas, timestamp skew caps; update telemetry never drives security decisions | M3/M5                      |
-| Replay / downgrade                    | Highest-installed-version persisted locally; reject older versions; signed version and monotonic release rules                                                 | M2/M4                      |
+| Replay / downgrade                    | Highest-installed-version persisted locally; reject older versions; signed version and monotonic release rules                                                 | M4: implemented and tested |
 | Revoked-release race                  | Short-lived URLs, eligibility recheck before install, revocation stops new offers; documented offline residual risk                                            | M3 server side done; M4    |
 | Object replacement                    | Immutable object keys, digest-verified finalize, no overwrites of published versions                                                                           | M2: implemented and tested |
-| Malicious installer paths             | Defensive path handling, size bounds, symlink/race protections in updater; OS code signing                                                                     | M4                         |
+| Malicious installer paths             | Defensive path handling, size bounds, symlink/race protections in updater; OS code signing                                                                     | M4: implemented (ADR 0010) |
 | Denial of service                     | Request/batch limits, per-installation and per-app quotas/rate limits, bounded timeouts, connection pools                                                      | M1/M5                      |
 | Queue/worker abuse and duplicate jobs | DB-authoritative state, idempotency keys, row locks, transactional outbox                                                                                      | M3/M6                      |
 
@@ -103,6 +103,22 @@ publish, promote, revoke), manual rollouts and the public client protocol
   recalled.
 - Cohort eligibility is statistical: a small population at 10% can receive
   more or fewer than 10% of installs.
+
+## M4 controls and residual risks
+
+- The SDK installs nothing that was not verified against a pinned key, the
+  configured application, the exact target, a strictly newer version and the
+  signed size and SHA-256; the installer adapter re-hashes the file right
+  before launching it.
+- A local attacker with write access to the application's data directory can
+  delete SDK state (losing the highest-version record and the credential) or
+  swap the file after re-verification; this is outside the update channel's
+  protection, and Windows still enforces the MSI's Authenticode signature.
+- The installation credential is stored in an app-scoped file (ADR 0010), not
+  the OS credential store.
+- Manifest signatures do not expire; there is no TUF-style freshness. A
+  compromised server can withhold updates or replay an older still-valid
+  offer, which the client rejects if it is not newer than what it runs.
 
 ## Residual risks (known from the handover)
 

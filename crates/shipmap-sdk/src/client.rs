@@ -1,0 +1,489 @@
+//! Async Shipmap client: registration, update checks, authorization and
+//! verified downloads. Construction never touches the network, so the host
+//! application's startup never waits on Shipmap.
+
+use crate::config::ShipmapConfig;
+use crate::error::SdkError;
+use crate::state::{self, AttemptOutcome, CompletedAttempt, PendingAttempt, SdkState};
+use semver::Version;
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use serde_json::json;
+use shipmap_updater::{
+    download_verified, verify_offer, UntrustedOffer, VerificationPolicy, VerifiedArtifact,
+    VerifiedOffer,
+};
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::sync::Mutex;
+
+/// What the previous launch's pending update turned into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchReport {
+    NoPendingUpdate,
+    /// The application now runs the version it installed last time.
+    UpdateSucceeded {
+        attempt_id: String,
+        version: String,
+    },
+    /// The application still runs an older version: the install failed or
+    /// was rolled back.
+    UpdateFailed {
+        attempt_id: String,
+        target_version: String,
+    },
+}
+
+/// A verified update offer. Only constructed after the manifest signature,
+/// application, version and target were checked against pinned trust.
+#[derive(Debug, Clone)]
+pub struct UpdateOffer {
+    verified: VerifiedOffer,
+    rollout_id: Option<String>,
+    current_release_revoked: bool,
+}
+
+impl UpdateOffer {
+    pub fn release_id(&self) -> &str {
+        self.verified.release_id()
+    }
+    pub fn version(&self) -> &Version {
+        self.verified.version()
+    }
+    pub fn rollout_id(&self) -> Option<&str> {
+        self.rollout_id.as_deref()
+    }
+    /// The running release was revoked; this offer is its recovery.
+    pub fn current_release_revoked(&self) -> bool {
+        self.current_release_revoked
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum UpdateCheck {
+    Available(UpdateOffer),
+    UpToDate,
+    NoEligibleUpdate,
+    UnsupportedTarget,
+    /// The running release was revoked and no recovery update exists yet.
+    CurrentReleaseRevoked,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegisterResponse {
+    installation_id: String,
+    credential: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OfferBody {
+    release_id: String,
+    rollout_id: Option<String>,
+    version: String,
+    manifest: String,
+    signature: String,
+    key_id: String,
+    current_release_revoked: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AuthorizeBody {
+    authorized: bool,
+    download_url: Option<String>,
+    reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ErrorBody {
+    code: String,
+}
+
+pub struct ShipmapClient {
+    config: ShipmapConfig,
+    base: String,
+    http: reqwest::Client,
+    download_http: reqwest::Client,
+    state: Mutex<SdkState>,
+}
+
+fn is_loopback(host: &str) -> bool {
+    host == "localhost"
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Validates the endpoint: HTTPS, or HTTP only for an allowed loopback host.
+fn validate_endpoint(endpoint: &str, allow_insecure_loopback: bool) -> Result<String, SdkError> {
+    let url = reqwest::Url::parse(endpoint)
+        .map_err(|_| SdkError::InvalidConfig("endpoint is not a URL".into()))?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| SdkError::InvalidConfig("endpoint has no host".into()))?;
+    match url.scheme() {
+        "https" => {}
+        "http" if allow_insecure_loopback && is_loopback(host) => {}
+        _ => return Err(SdkError::InsecureEndpoint),
+    }
+    Ok(endpoint.trim_end_matches('/').to_owned())
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+impl ShipmapClient {
+    /// Loads local state and resolves the previous launch's pending update.
+    /// Performs no network I/O.
+    pub fn initialize(config: ShipmapConfig) -> Result<(Self, LaunchReport), SdkError> {
+        let base = validate_endpoint(&config.endpoint, config.allow_insecure_loopback)?;
+        if config.trusted_keys.is_empty() {
+            return Err(SdkError::InvalidConfig(
+                "at least one trusted key is required".into(),
+            ));
+        }
+        std::fs::create_dir_all(&config.data_dir).map_err(|e| SdkError::State(e.to_string()))?;
+        let mut state = state::load(&config.data_dir)?;
+        let report = confirm_previous_launch(&mut state, &config.current_version);
+        state::save(&config.data_dir, &state)?;
+
+        let http = reqwest::Client::builder()
+            .connect_timeout(config.connect_timeout)
+            .timeout(config.request_timeout)
+            .build()?;
+        let download_http = reqwest::Client::builder()
+            .connect_timeout(config.connect_timeout)
+            .timeout(config.download_timeout)
+            .build()?;
+        Ok((
+            Self {
+                config,
+                base,
+                http,
+                download_http,
+                state: Mutex::new(state),
+            },
+            report,
+        ))
+    }
+
+    pub async fn installation_id(&self) -> Option<String> {
+        self.state.lock().await.installation_id.clone()
+    }
+
+    /// Asks Shipmap for an update and verifies any offer before returning it.
+    pub async fn check_for_update(&self) -> Result<UpdateCheck, SdkError> {
+        let body = json!({
+            "currentVersion": self.config.current_version.to_string(),
+            "sdkVersion": crate::VERSION,
+        });
+        let response: serde_json::Value = self
+            .authenticated_post("/v1/client/updates/check", &body)
+            .await?;
+        let status = response
+            .get("status")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| SdkError::Protocol("update check without status".into()))?;
+        match status {
+            "up_to_date" => Ok(UpdateCheck::UpToDate),
+            "no_eligible_update" => Ok(UpdateCheck::NoEligibleUpdate),
+            "unsupported_target" => Ok(UpdateCheck::UnsupportedTarget),
+            "current_release_revoked" => Ok(UpdateCheck::CurrentReleaseRevoked),
+            "update_available" => {
+                let offer: OfferBody = serde_json::from_value(response)
+                    .map_err(|e| SdkError::Protocol(e.to_string()))?;
+                Ok(UpdateCheck::Available(self.verify(offer).await?))
+            }
+            other => Err(SdkError::Protocol(format!("unknown status {other}"))),
+        }
+    }
+
+    /// Rechecks authorization, then downloads and verifies the artifact into
+    /// `directory`. The result is the only thing an installer should accept.
+    pub async fn download(
+        &self,
+        offer: &UpdateOffer,
+        directory: &Path,
+    ) -> Result<VerifiedArtifact, SdkError> {
+        let body = json!({ "releaseId": offer.release_id() });
+        let authorization: AuthorizeBody = self
+            .authenticated_post("/v1/client/updates/authorize", &body)
+            .await?;
+        let url = match (authorization.authorized, authorization.download_url) {
+            (true, Some(url)) => url,
+            _ => {
+                return Err(SdkError::NotAuthorized(
+                    authorization.reason.unwrap_or_else(|| "unknown".into()),
+                ))
+            }
+        };
+        Ok(download_verified(&self.download_http, &url, &offer.verified, directory).await?)
+    }
+
+    /// Records the attempt before the installer starts, so the next launch can
+    /// confirm success. Returns the attempt id.
+    pub async fn begin_install(&self, artifact: &VerifiedArtifact) -> Result<String, SdkError> {
+        let attempt_id = uuid::Uuid::new_v4().to_string();
+        let mut state = self.state.lock().await;
+        state.pending_attempt = Some(PendingAttempt {
+            attempt_id: attempt_id.clone(),
+            release_id: artifact.release_id().to_owned(),
+            target_version: artifact.version().to_string(),
+            started_at_unix: now_unix(),
+        });
+        state::save(&self.config.data_dir, &state)?;
+        Ok(attempt_id)
+    }
+
+    async fn verify(&self, offer: OfferBody) -> Result<UpdateOffer, SdkError> {
+        let manifest = base64_url_decode(&offer.manifest)
+            .ok_or_else(|| SdkError::Protocol("manifest is not base64url".into()))?;
+        let installed = {
+            let state = self.state.lock().await;
+            highest(
+                &self.config.current_version,
+                state.highest_installed_version.as_deref(),
+            )
+        };
+        let untrusted = UntrustedOffer {
+            release_id: offer.release_id,
+            version: offer.version,
+            manifest,
+            signature: offer.signature,
+            key_id: offer.key_id,
+        };
+        let verified = verify_offer(
+            &untrusted,
+            &VerificationPolicy {
+                application_id: &self.config.application_id,
+                target: &self.config.target,
+                trusted_keys: &self.config.trusted_keys,
+                installed_version: &installed,
+                max_artifact_size: self.config.max_artifact_size,
+            },
+        )?;
+        Ok(UpdateOffer {
+            verified,
+            rollout_id: offer.rollout_id,
+            current_release_revoked: offer.current_release_revoked,
+        })
+    }
+
+    async fn ensure_registered(&self) -> Result<String, SdkError> {
+        if let Some(credential) = self.state.lock().await.credential.clone() {
+            return Ok(credential);
+        }
+        let mut body = json!({
+            "applicationId": self.config.application_id,
+            "platform": self.config.target.platform,
+            "arch": self.config.target.arch,
+            "packageType": self.config.target.package_type,
+            "currentVersion": self.config.current_version.to_string(),
+            "sdkVersion": crate::VERSION,
+        });
+        if let Some(channel) = &self.config.channel {
+            body["channel"] = json!(channel);
+        }
+        let response = self
+            .http
+            .post(format!("{}/v1/client/installations", self.base))
+            .json(&body)
+            .send()
+            .await?;
+        let registered: RegisterResponse = parse_response(response).await?;
+        let mut state = self.state.lock().await;
+        state.installation_id = Some(registered.installation_id);
+        state.credential = Some(registered.credential.clone());
+        state::save(&self.config.data_dir, &state)?;
+        Ok(registered.credential)
+    }
+
+    /// POSTs with the installation credential, registering first if needed.
+    /// A rejected credential (e.g. the installation was deleted) triggers one
+    /// re-registration.
+    async fn authenticated_post<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<T, SdkError> {
+        for attempt in 0..2 {
+            let credential = self.ensure_registered().await?;
+            let response = self
+                .http
+                .post(format!("{}{path}", self.base))
+                .bearer_auth(&credential)
+                .json(body)
+                .send()
+                .await?;
+            if response.status() == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
+                let mut state = self.state.lock().await;
+                state.credential = None;
+                state.installation_id = None;
+                state::save(&self.config.data_dir, &state)?;
+                continue;
+            }
+            return parse_response(response).await;
+        }
+        Err(SdkError::Protocol(
+            "installation credential rejected twice".into(),
+        ))
+    }
+}
+
+async fn parse_response<T: DeserializeOwned>(response: reqwest::Response) -> Result<T, SdkError> {
+    let status = response.status();
+    let bytes = response.bytes().await?;
+    if !status.is_success() {
+        let code = serde_json::from_slice::<ErrorBody>(&bytes)
+            .map(|error| error.code)
+            .unwrap_or_else(|_| "unknown".into());
+        return Err(SdkError::Http {
+            status: status.as_u16(),
+            code,
+        });
+    }
+    serde_json::from_slice(&bytes).map_err(|e| SdkError::Protocol(e.to_string()))
+}
+
+fn base64_url_decode(value: &str) -> Option<Vec<u8>> {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+    URL_SAFE_NO_PAD.decode(value).ok()
+}
+
+fn highest(current: &Version, recorded: Option<&str>) -> Version {
+    match recorded.and_then(|text| Version::parse(text).ok()) {
+        Some(recorded) if recorded.cmp_precedence(current) == std::cmp::Ordering::Greater => {
+            recorded
+        }
+        _ => current.clone(),
+    }
+}
+
+/// Resolves the pending attempt from the previous launch (next-launch
+/// success confirmation) and records the highest running version.
+fn confirm_previous_launch(state: &mut SdkState, current: &Version) -> LaunchReport {
+    let report = match state.pending_attempt.take() {
+        None => LaunchReport::NoPendingUpdate,
+        Some(pending) => {
+            let reached = Version::parse(&pending.target_version)
+                .map(|target| current.cmp_precedence(&target) != std::cmp::Ordering::Less)
+                .unwrap_or(false);
+            let outcome = if reached {
+                AttemptOutcome::Succeeded
+            } else {
+                AttemptOutcome::Failed
+            };
+            state.push_completed(CompletedAttempt {
+                attempt_id: pending.attempt_id.clone(),
+                release_id: pending.release_id,
+                target_version: pending.target_version.clone(),
+                outcome,
+            });
+            if reached {
+                LaunchReport::UpdateSucceeded {
+                    attempt_id: pending.attempt_id,
+                    version: current.to_string(),
+                }
+            } else {
+                LaunchReport::UpdateFailed {
+                    attempt_id: pending.attempt_id,
+                    target_version: pending.target_version,
+                }
+            }
+        }
+    };
+    let highest = highest(current, state.highest_installed_version.as_deref());
+    state.highest_installed_version = Some(highest.to_string());
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_https_and_explicitly_allowed_loopback_http_only() {
+        assert!(validate_endpoint("https://updates.example.com/", false).is_ok());
+        assert!(matches!(
+            validate_endpoint("http://updates.example.com", true),
+            Err(SdkError::InsecureEndpoint)
+        ));
+        assert!(matches!(
+            validate_endpoint("http://127.0.0.1:3000", false),
+            Err(SdkError::InsecureEndpoint)
+        ));
+        for loopback in [
+            "http://127.0.0.1:3000",
+            "http://localhost:3000",
+            "http://[::1]:3000",
+        ] {
+            assert!(validate_endpoint(loopback, true).is_ok(), "{loopback}");
+        }
+    }
+
+    #[test]
+    fn decodes_unpadded_base64url() {
+        assert_eq!(base64_url_decode("aGVsbG8"), Some(b"hello".to_vec()));
+        assert_eq!(base64_url_decode("_-8"), Some(vec![0xff, 0xef]));
+        assert_eq!(base64_url_decode("a+b"), None);
+    }
+
+    #[test]
+    fn confirms_success_or_failure_on_the_next_launch() {
+        let pending = PendingAttempt {
+            attempt_id: "a1".into(),
+            release_id: "r".into(),
+            target_version: "2.0.0".into(),
+            started_at_unix: 0,
+        };
+        let mut state = SdkState {
+            pending_attempt: Some(pending.clone()),
+            ..SdkState::default()
+        };
+        assert_eq!(
+            confirm_previous_launch(&mut state, &Version::new(2, 0, 0)),
+            LaunchReport::UpdateSucceeded {
+                attempt_id: "a1".into(),
+                version: "2.0.0".into()
+            }
+        );
+        assert_eq!(state.highest_installed_version.as_deref(), Some("2.0.0"));
+        assert_eq!(
+            state.completed_attempts[0].outcome,
+            AttemptOutcome::Succeeded
+        );
+
+        let mut failed = SdkState {
+            pending_attempt: Some(pending),
+            highest_installed_version: Some("1.0.0".into()),
+            ..SdkState::default()
+        };
+        assert_eq!(
+            confirm_previous_launch(&mut failed, &Version::new(1, 0, 0)),
+            LaunchReport::UpdateFailed {
+                attempt_id: "a1".into(),
+                target_version: "2.0.0".into()
+            }
+        );
+        assert!(failed.pending_attempt.is_none());
+    }
+
+    #[test]
+    fn keeps_the_highest_version_ever_confirmed() {
+        let mut state = SdkState {
+            highest_installed_version: Some("3.0.0".into()),
+            ..SdkState::default()
+        };
+        confirm_previous_launch(&mut state, &Version::new(2, 0, 0));
+        assert_eq!(state.highest_installed_version.as_deref(), Some("3.0.0"));
+    }
+}

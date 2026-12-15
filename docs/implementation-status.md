@@ -4,12 +4,44 @@ Last updated: 2026-12-15
 
 ## Current milestone
 
-**M3 — Client protocol and manual rollouts: complete at the API level.**
+**M4 — SDK, updater and CLI: complete.**
 
-M0 is complete; M1–M3 are implemented in the API, schema, domain and tests,
-and pass against real PostgreSQL and RustFS. The dashboard still shows only
-the readiness panel (see "Next tasks"). M4 (Rust SDK, updater and CLI) has not
-been started.
+M0–M4 are implemented and pass against real PostgreSQL and RustFS, including
+an end-to-end run where the CLI publishes signed releases and the Rust SDK
+updates an installation from 1.0.0 to 2.0.0. The dashboard still shows only
+the readiness panel (see "Next tasks"). M5 (update telemetry, dashboard and
+metrics) has not been started.
+
+## Completed in M4
+
+- **ADR 0010** records the client verification order, local state, the
+  app-scoped credential file (deviation from "OS credential storage when
+  practical"), the MSI adapter and CLI signing rules.
+- **`shipmap-updater`:** typed manifest v1 with canonical serialization;
+  `verify_offer` (pinned key, strict signature, canonical bytes, application,
+  release, version strictly newer than running and highest confirmed, exact
+  target, local size limit); `download_verified` (streams into a `create_new`
+  file, aborts past the signed size, hashes while writing, renames only on
+  match, removes partial files on any failure); `VerifiedArtifact` with no
+  public constructor and `reverify()`; `WindowsMsiAdapter` building a
+  shell-free `msiexec /i … /passive|/quiet /norestart /l*v …` command,
+  re-verifying the file first and starting msiexec detached.
+- **`shipmap-sdk`:** `ShipmapClient::initialize` (no network; next-launch
+  confirmation of the pending attempt; highest confirmed version), lazy
+  registration with one re-registration if the credential is rejected,
+  `check_for_update` returning only verified offers, `download` (authorize,
+  then verified download), `begin_install` (persists the attempt), atomic
+  JSON state with a bounded completed-attempt queue for M5, HTTPS-only
+  endpoints (loopback HTTP only when explicitly allowed), timeouts and
+  jittered exponential backoff. `examples/integration.rs` shows a
+  non-blocking integration; `examples/e2e_update.rs` drives the end-to-end
+  test.
+- **`shipmap` CLI:** `key generate|show`, `release create|show|publish|revoke`,
+  `artifact upload` (local digest, presigned streaming PUT, finalize),
+  `rollout start|advance|pause|resume|cancel|status`; `--json`, stable exit
+  codes, `SHIPMAP_API_KEY` from the environment and never printed. `release
+publish` signs digests computed from local files, never server-reported
+  ones.
 
 ## Completed in M3
 
@@ -227,6 +259,35 @@ by `shipmap-sdk::cohort` in Rust. Domain tests prove exact 0/10000 behavior,
   manages releases, channels and rollouts. The CLI is an optional post-build
   release-operations client, not a build tool.
 
+## M4 verification performed
+
+| Check                                                                  | Result                                                                                                                                             |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cargo fmt` / `cargo clippy -D warnings` / `cargo test --workspace`    | Passed: 35 Rust tests (updater 16, SDK 14, CLI 5)                                                                                                  |
+| `npm run lint`, `format:check`, `typecheck`                            | Passed                                                                                                                                             |
+| `npm test` with `TEST_DATABASE_URL`, `TEST_S3_*` and `TEST_RUST_E2E=1` | Passed: 290 tests (contracts 9, domain 161, database 22, API 95 incl. the 4 M4 end-to-end tests, worker 3)                                         |
+| `npm run build` with `TMP`/`TEMP` pointing inside `target/`            | Passed for all packages, API, worker **and web** (see below)                                                                                       |
+| Mutation check                                                         | Disabling the SHA-256 comparison in `download_verified` failed the SDK corrupted-artifact test and the end-to-end storage-tampering test; reverted |
+
+End-to-end (`apps/api/src/m4.e2e.test.ts`): the full API listens on a loopback
+port against PostgreSQL and RustFS; the compiled `shipmap` CLI generates a
+signing key (never printed), creates, uploads, signs locally and publishes
+1.0.0, 2.0.0 and 3.0.0 and rolls them out; the compiled SDK example, running as
+1.0.0, receives 2.0.0, downloads and verifies it, records the attempt and
+"installs" the verified bytes; relaunched as 2.0.0 it reports the attempt as
+succeeded and is up to date. After the stored 3.0.0 object is replaced
+directly in S3, the client rejects the download with a SHA-256 mismatch and the
+installer never receives bytes. An unreachable server yields an error within
+seconds, and the CLI exits 3 when publishing with an unregistered key, 2
+without an API key and 4 when the server is unreachable, without printing the
+key.
+
+**Environment finding:** native tools in this development environment cannot
+delete files in the user `%TEMP%` directory. That was the cause of the earlier
+`vite build` failures (esbuild) and also broke MSVC compilation of `ring`
+(rustls). With `TMP`/`TEMP` pointing at the git-ignored `target/tmp`, both
+build. This is an environment restriction, not a project defect.
+
 ## M3 verification performed
 
 Same environment as M2 (PostgreSQL 17 and RustFS 1.0.7 in Docker).
@@ -366,6 +427,13 @@ database, Redis and storage all `ok`.
   install are M4; there is no TUF-style metadata freshness (ADR 0004).
 - Adding a member by email reveals whether that email already has an account
   on the instance (no activation token is returned for existing accounts).
+- M4 gaps: only the Windows MSI adapter exists and it was not run against a
+  real Windows Installer in automated tests (its command and pre-install
+  re-verification are tested); no macOS/Linux adapters; the installation
+  credential lives in an app-scoped file, not the OS credential store
+  (ADR 0010); completed attempts are queued locally but not reported until the
+  M5 endpoint exists; the end-to-end suite is opt-in (`TEST_RUST_E2E=1`) and is
+  not enabled in GitHub Actions.
 - M3 gaps: no update-attempt reporting or metrics (M5) and no automatic,
   scheduled or health-gated rollouts (M6); private channels have no scoped
   enrollment tokens yet (only admin assignment); registration has a per-IP rate
@@ -408,15 +476,16 @@ database, Redis and storage all `ok`.
 
 ## Blockers
 
-None. The web production build needs an environment where esbuild can remove
-its temp files (see verification).
+None. In this development environment, builds that spawn native tools need
+`TMP`/`TEMP` pointing inside the repository (see M4 verification).
 
 ## Next tasks
 
-1. M4: Rust SDK client (registration, update check, authorize), artifact
-   download with manifest/digest verification before install, one real
-   platform adapter (Windows MSI), next-launch success confirmation, and the
-   post-build release-operations CLI.
+1. M5: idempotent update-attempt reporting (`POST /v1/client/update-attempts`)
+   and SDK upload of the queued attempts, deduplication and attempt
+   projection, retention, version-adoption and update-health metrics with
+   visible denominators, and the dashboard (sign-in plus release, rollout and
+   metrics views).
 2. Follow-ups: dashboard sign-in and management screens; password change and
    user disabling; `RedisRateLimiter` integration test; garbage collection of
    orphaned staging/artifact objects; moving large-artifact hashing to the

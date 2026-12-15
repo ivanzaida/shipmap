@@ -1,13 +1,26 @@
 //! Shipmap client SDK.
 //!
-//! M3 adds the rollout cohort function shared with the server through test
-//! vectors. Installation registration, update checks, verification and
-//! update-attempt reporting arrive in milestone M4; this crate must remain
-//! independent of any UI framework.
+//! Registers the installation, checks for updates, verifies every offer
+//! against keys pinned in the application and downloads artifacts that are
+//! verified before an installer ever sees them. Construction performs no
+//! network I/O and every call has timeouts, so Shipmap availability never
+//! blocks application startup. The crate is independent of any UI framework.
 
+pub mod backoff;
+mod client;
 pub mod cohort;
+mod config;
+mod error;
+pub mod state;
 
-/// The version of this SDK crate.
+pub use client::{LaunchReport, ShipmapClient, UpdateCheck, UpdateOffer};
+pub use config::ShipmapConfig;
+pub use error::SdkError;
+pub use shipmap_updater::{
+    InstallError, MsiUi, PlatformAdapter, Target, TrustedKey, VerifiedArtifact, WindowsMsiAdapter,
+};
+
+/// The version of this SDK crate, reported to the server as `sdkVersion`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[cfg(test)]

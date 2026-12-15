@@ -1,0 +1,58 @@
+use semver::Version;
+use shipmap_updater::{Target, TrustedKey};
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// Configuration supplied by the host application at startup.
+#[derive(Debug, Clone)]
+pub struct ShipmapConfig {
+    /// Shipmap server origin, e.g. `https://updates.example.com`.
+    pub endpoint: String,
+    /// Public application identifier (safe to embed; not a secret).
+    pub application_id: String,
+    /// Version of the running build.
+    pub current_version: Version,
+    /// Platform target this build installs as.
+    pub target: Target,
+    /// Ed25519 public keys pinned in the application (ADR 0004).
+    pub trusted_keys: Vec<TrustedKey>,
+    /// App-scoped directory for SDK state and downloads.
+    pub data_dir: PathBuf,
+    /// Public channel to join at registration; `None` uses the default.
+    pub channel: Option<String>,
+    /// Allow plain HTTP for `localhost`/loopback endpoints (development only).
+    pub allow_insecure_loopback: bool,
+    pub connect_timeout: Duration,
+    /// Timeout for API calls (registration, check, authorize).
+    pub request_timeout: Duration,
+    /// Timeout for a whole artifact download.
+    pub download_timeout: Duration,
+    /// Largest artifact the SDK will download, whatever the manifest says.
+    pub max_artifact_size: u64,
+}
+
+impl ShipmapConfig {
+    pub fn new(
+        endpoint: impl Into<String>,
+        application_id: impl Into<String>,
+        current_version: Version,
+        target: Target,
+        trusted_keys: Vec<TrustedKey>,
+        data_dir: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            endpoint: endpoint.into(),
+            application_id: application_id.into(),
+            current_version,
+            target,
+            trusted_keys,
+            data_dir: data_dir.into(),
+            channel: None,
+            allow_insecure_loopback: false,
+            connect_timeout: Duration::from_secs(5),
+            request_timeout: Duration::from_secs(15),
+            download_timeout: Duration::from_secs(30 * 60),
+            max_artifact_size: 4 * 1024 * 1024 * 1024,
+        }
+    }
+}

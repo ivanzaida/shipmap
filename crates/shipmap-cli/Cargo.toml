@@ -10,7 +10,20 @@ name = "shipmap"
 path = "src/main.rs"
 
 [dependencies]
+base64.workspace = true
 clap.workspace = true
+ed25519-dalek.workspace = true
+getrandom.workspace = true
+reqwest = { workspace = true, features = ["stream"] }
+semver.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+shipmap-updater = { path = "../shipmap-updater" }
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -1,11 +1,22 @@
 //! Shipmap updater primitives.
 //!
-//! M2 adds signed-manifest verification shared with the API through the
-//! ADR 0009 test vectors. Artifact download, digest verification and the
-//! platform adapter interfaces arrive in milestone M4. The SDK must never
-//! install unverified bytes.
+//! Verifies signed update offers against keys pinned in the application
+//! (ADR 0004/0009), downloads artifacts with size and SHA-256 verification,
+//! and hands only verified artifacts to platform installer adapters. The SDK
+//! must never install unverified bytes.
 
+pub mod adapter;
+pub mod download;
+pub mod error;
 pub mod manifest;
+pub mod verify;
+
+pub use adapter::{InstallError, MsiUi, PlatformAdapter, WindowsMsiAdapter};
+pub use download::{download_verified, VerifiedArtifact};
+pub use error::UpdateError;
+pub use verify::{
+    verify_offer, Target, TrustedKey, UntrustedOffer, VerificationPolicy, VerifiedOffer,
+};
 
 /// The version of this updater crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

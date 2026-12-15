@@ -20,9 +20,10 @@ releases, channels and rollouts. Shipmap does not build, package or modify
 artifacts or configure CI (see
 [ADR 0007](docs/adr/0007-outside-build-pipeline.md)).
 
-> **Status:** M0 foundation and the M1–M3 APIs (identity and tenancy, releases
-> and artifacts, client protocol and manual rollouts) are implemented. The SDK,
-> updater and CLI, telemetry and automatic rollouts arrive in milestones M4–M6. See [docs/implementation-status.md](docs/implementation-status.md)
+> **Status:** M0–M4 are implemented: the API (identity and tenancy, releases
+> and artifacts, client protocol and manual rollouts) and the Rust SDK, updater
+> (Windows MSI adapter) and release-operations CLI. Update telemetry, metrics,
+> the dashboard and automatic rollouts arrive in milestones M5–M6. See [docs/implementation-status.md](docs/implementation-status.md)
 > for what exists, what was verified, and what is next.
 
 Product intent lives in [HANDOVER.md](HANDOVER.md); binding architecture
@@ -190,9 +191,31 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-The crates are still mostly scaffolds. `shipmap-updater` verifies signed
-manifest v1 signatures and canonical form against the shared test vectors;
-download, install, the SDK client and CLI commands arrive in milestone M4.
+- `shipmap-sdk` — embed in the desktop application: `ShipmapClient::initialize`
+  (no network), `check_for_update`, `download` (authorize + verified download),
+  `begin_install`; see `crates/shipmap-sdk/examples/integration.rs`. Pin the
+  publisher's public key in the application; never take keys from the server.
+- `shipmap-updater` — offer verification, bounded verified downloads and the
+  Windows MSI adapter (ADR 0010).
+- `shipmap` CLI — post-build release operations for an external pipeline:
+
+```bash
+shipmap key generate --out release.key          # keep release.key secret
+export SHIPMAP_ENDPOINT=https://updates.example.com SHIPMAP_API_KEY=shm_...
+shipmap release create --app <appId> --version 1.4.0
+shipmap artifact upload --release <id> --platform windows --arch x86_64 --type msi dist/app.msi
+shipmap release publish --release <id> --app <appId> --version 1.4.0 \
+  --signing-key release.key --artifact windows/x86_64/msi=dist/app.msi
+shipmap rollout start --channel <channelId> --release <id> --percentage 1000
+```
+
+`release publish` signs digests computed from the local files. Add `--json` for
+machine-readable output; exit codes are 0 success, 2 usage, 3 rejected by
+Shipmap, 4 server/network, 5 local file or key error.
+
+The end-to-end suite (CLI publishes, SDK updates 1.0.0 → 2.0.0, tampered
+storage is rejected) runs with `TEST_RUST_E2E=1` in addition to the database
+and S3 test variables.
 
 ## Documentation
 
