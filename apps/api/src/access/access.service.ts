@@ -2,13 +2,23 @@ import { Inject, Injectable } from '@nestjs/common';
 import {
   ApiKeyEntity,
   ApplicationEntity,
+  ArtifactEntity,
   ChannelEntity,
   MembershipEntity,
   OrganizationEntity,
+  ReleaseEntity,
+  SigningKeyEntity,
 } from '@shipmap/database';
-import { hasPermission, isRole, type Permission, type Role } from '@shipmap/domain';
+import {
+  API_KEY_SCOPES,
+  hasPermission,
+  isRole,
+  type ApiKeyScope,
+  type Permission,
+  type Role,
+} from '@shipmap/domain';
 import type { DataSource, EntityManager } from 'typeorm';
-import type { UserPrincipal } from '../auth/principal';
+import type { Principal, UserPrincipal } from '../auth/principal';
 import { ApiError } from '../common/api-error';
 import { DATA_SOURCE } from '../providers';
 
@@ -17,17 +27,27 @@ export interface OrganizationAccess {
   role: Role;
 }
 
-export interface ApplicationAccess extends OrganizationAccess {
+export interface ApplicationAccess {
+  organization: OrganizationEntity;
   application: ApplicationEntity;
+  /** The member's role, or null for an API key principal. */
+  role: Role | null;
+}
+
+function isApiKeyScope(permission: Permission): permission is ApiKeyScope {
+  return (API_KEY_SCOPES as readonly string[]).includes(permission);
 }
 
 /**
  * Resolves the tenant that actually owns a resource and checks the caller's
- * membership in it. Client-supplied organization IDs are never trusted alone.
+ * right to it. Client-supplied organization IDs are never trusted alone.
  *
- * A resource that does not exist and a resource in a tenant the caller does
- * not belong to both produce the same 404, so IDs cannot be probed. Members
- * without the required permission receive 403.
+ * Users: a resource that does not exist and a resource in an organization the
+ * caller does not belong to both produce the same 404; members without the
+ * permission receive 403.
+ *
+ * API keys: a key sees only its own application. Anything else is 404, and a
+ * permission outside the key's scopes is 403.
  */
 @Injectable()
 export class AccessService {
@@ -47,49 +67,134 @@ export class AccessService {
     if (!role) {
       throw ApiError.notFound('Organization');
     }
-    this.assertPermission(role, permission);
+    this.assertRolePermission(role, permission);
     return { organization, role };
   }
 
   async requireApplication(
-    principal: UserPrincipal,
+    principal: Principal,
     applicationId: string,
     permission: Permission,
     manager: EntityManager = this.dataSource.manager,
+    resource = 'Application',
   ): Promise<ApplicationAccess> {
     const application = await manager.findOneBy(ApplicationEntity, { id: applicationId });
     if (!application) {
-      throw ApiError.notFound('Application');
+      throw ApiError.notFound(resource);
     }
     const organization = await manager.findOneByOrFail(OrganizationEntity, {
       id: application.organizationId,
     });
+
+    if (principal.kind === 'api_key') {
+      if (principal.applicationId !== application.id) {
+        throw ApiError.notFound(resource);
+      }
+      if (!isApiKeyScope(permission) || !principal.scopes.includes(permission)) {
+        throw ApiError.forbidden('insufficient_scope', 'API key lacks the required scope');
+      }
+      return { organization, application, role: null };
+    }
+
     const role = await this.roleIn(manager, principal, organization.id);
     if (!role) {
-      throw ApiError.notFound('Application');
+      throw ApiError.notFound(resource);
     }
-    this.assertPermission(role, permission);
+    this.assertRolePermission(role, permission);
     return { organization, application, role };
   }
 
   async requireChannel(
-    principal: UserPrincipal,
+    principal: Principal,
     channelId: string,
     permission: Permission,
+    manager: EntityManager = this.dataSource.manager,
   ): Promise<ApplicationAccess & { channel: ChannelEntity }> {
-    const channel = await this.dataSource.manager.findOneBy(ChannelEntity, { id: channelId });
+    const channel = await manager.findOneBy(ChannelEntity, { id: channelId });
     if (!channel) {
       throw ApiError.notFound('Channel');
     }
-    try {
-      const access = await this.requireApplication(principal, channel.applicationId, permission);
-      return { ...access, channel };
-    } catch (error) {
-      if (error instanceof ApiError && error.code === 'not_found') {
-        throw ApiError.notFound('Channel');
-      }
-      throw error;
+    const access = await this.requireApplication(
+      principal,
+      channel.applicationId,
+      permission,
+      manager,
+      'Channel',
+    );
+    return { ...access, channel };
+  }
+
+  /**
+   * Loads a release, optionally locking its row (`FOR UPDATE`) inside the
+   * caller's transaction, and authorizes against its application.
+   */
+  async requireRelease(
+    principal: Principal,
+    releaseId: string,
+    permission: Permission,
+    manager: EntityManager = this.dataSource.manager,
+    lock = false,
+  ): Promise<ApplicationAccess & { release: ReleaseEntity }> {
+    const query = manager
+      .getRepository(ReleaseEntity)
+      .createQueryBuilder('r')
+      .where('r.id = :releaseId', { releaseId });
+    if (lock) {
+      query.setLock('pessimistic_write');
     }
+    const release = await query.getOne();
+    if (!release) {
+      throw ApiError.notFound('Release');
+    }
+    const access = await this.requireApplication(
+      principal,
+      release.applicationId,
+      permission,
+      manager,
+      'Release',
+    );
+    return { ...access, release };
+  }
+
+  async requireArtifact(
+    principal: Principal,
+    artifactId: string,
+    permission: Permission,
+    manager: EntityManager = this.dataSource.manager,
+  ): Promise<ApplicationAccess & { artifact: ArtifactEntity }> {
+    const artifact = await manager.findOneBy(ArtifactEntity, { id: artifactId });
+    if (!artifact) {
+      throw ApiError.notFound('Artifact');
+    }
+    const access = await this.requireApplication(
+      principal,
+      artifact.applicationId,
+      permission,
+      manager,
+      'Artifact',
+    );
+    return { ...access, artifact };
+  }
+
+  async requireSigningKey(
+    principal: UserPrincipal,
+    signingKeyId: string,
+    permission: Permission,
+  ): Promise<ApplicationAccess & { signingKey: SigningKeyEntity }> {
+    const signingKey = await this.dataSource.manager.findOneBy(SigningKeyEntity, {
+      id: signingKeyId,
+    });
+    if (!signingKey) {
+      throw ApiError.notFound('Signing key');
+    }
+    const access = await this.requireApplication(
+      principal,
+      signingKey.applicationId,
+      permission,
+      this.dataSource.manager,
+      'Signing key',
+    );
+    return { ...access, signingKey };
   }
 
   async requireApiKey(
@@ -127,7 +232,7 @@ export class AccessService {
     return membership.role;
   }
 
-  private assertPermission(role: Role, permission: Permission): void {
+  private assertRolePermission(role: Role, permission: Permission): void {
     if (!hasPermission(role, permission)) {
       throw ApiError.forbidden();
     }

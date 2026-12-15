@@ -26,8 +26,26 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      rustfs:
+        image: rustfs/rustfs:1.0.7
+        env:
+          RUSTFS_ACCESS_KEY: shipmap-ci
+          RUSTFS_SECRET_KEY: shipmap_ci_only_secret
+          RUSTFS_VOLUMES: /data
+          RUSTFS_ADDRESS: ':9000'
+        ports:
+          - 9000:9000
+        options: >-
+          --health-cmd "curl -fsS http://127.0.0.1:9000/health/ready || exit 1"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     env:
       TEST_DATABASE_URL: postgresql://shipmap:shipmap_ci_only@localhost:5432/shipmap_test
+      TEST_S3_ENDPOINT: http://localhost:9000
+      TEST_S3_ACCESS_KEY_ID: shipmap-ci
+      TEST_S3_SECRET_ACCESS_KEY: shipmap_ci_only_secret
+      TEST_S3_BUCKET: shipmap-test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

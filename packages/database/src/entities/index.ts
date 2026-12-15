@@ -1,16 +1,24 @@
 import { ApiKeyEntity } from './api-key.entity';
 import { ApplicationEntity } from './application.entity';
+import { ArtifactEntity } from './artifact.entity';
 import { AuditLogEntity } from './audit-log.entity';
 import { AuthSessionEntity } from './auth-session.entity';
+import { ChannelReleaseEntity } from './channel-release.entity';
 import { ChannelEntity } from './channel.entity';
 import { MembershipEntity } from './membership.entity';
 import { OrganizationEntity } from './organization.entity';
 import { OutboxEntity } from './outbox.entity';
 import { RefreshTokenEntity } from './refresh-token.entity';
+import { ReleaseEntity } from './release.entity';
+import { SigningKeyEntity } from './signing-key.entity';
 import { SystemBootstrapEntity } from './system-bootstrap.entity';
 import { UserEntity } from './user.entity';
 
 export {
+  ArtifactEntity,
+  ChannelReleaseEntity,
+  ReleaseEntity,
+  SigningKeyEntity,
   ApiKeyEntity,
   ApplicationEntity,
   AuditLogEntity,
@@ -26,8 +34,15 @@ export {
 export type { AuditActorType } from './audit-log.entity';
 export type { MembershipRole } from './membership.entity';
 export type { UserStatus } from './user.entity';
+export type { ArtifactStatus } from './artifact.entity';
+export type { CreatorType, ReleaseStatusValue } from './release.entity';
+export type { SigningKeyStatus } from './signing-key.entity';
 
 export const ENTITIES = [
+  ArtifactEntity,
+  ChannelReleaseEntity,
+  ReleaseEntity,
+  SigningKeyEntity,
   ApiKeyEntity,
   ApplicationEntity,
   AuditLogEntity,

@@ -1,8 +1,11 @@
 //! Shipmap updater primitives.
 //!
-//! M0 establishes the crate boundary. Artifact download, signature and digest
-//! verification, and the platform adapter interfaces arrive in milestone M4.
-//! The SDK must never install unverified bytes.
+//! M2 adds signed-manifest verification shared with the API through the
+//! ADR 0009 test vectors. Artifact download, digest verification and the
+//! platform adapter interfaces arrive in milestone M4. The SDK must never
+//! install unverified bytes.
+
+pub mod manifest;
 
 /// The version of this updater crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

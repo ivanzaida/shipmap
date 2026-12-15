@@ -1,155 +1,42 @@
-import 'reflect-metadata';
 import type { INestApplication } from '@nestjs/common';
-import type { NestExpressApplication } from '@nestjs/platform-express';
-import { Test } from '@nestjs/testing';
-import { createAppDataSource, UserEntity } from '@shipmap/database';
 import type { Server } from 'node:http';
 import request from 'supertest';
 import type { DataSource } from 'typeorm';
 import { ApiKeysService } from './api-keys/api-keys.service';
-import { AppModule } from './app.module';
-import { configureApp } from './app.setup';
-import { PasswordHasher } from './auth/password-hasher';
-import { InMemoryRateLimiter, RATE_LIMITER } from './auth/rate-limiter';
+import type { PasswordHasher } from './auth/password-hasher';
 import { BootstrapError, bootstrapOwner } from './bootstrap/bootstrap-owner';
-import type { ApiEnv } from './config/env';
-import { API_CONFIG, CLOCK, DATA_SOURCE, REDIS, type Clock } from './providers';
+import {
+  PASSWORD,
+  TEST_DATABASE_URL,
+  startHarness,
+  type Harness,
+  type Session,
+  type TestClock,
+} from './test-support/integration-harness';
 
-const databaseUrl = process.env.TEST_DATABASE_URL ?? '';
-const describeIntegration = databaseUrl ? describe : describe.skip;
-
-const PASSWORD = 'correct horse battery staple';
-
-class TestClock implements Clock {
-  private offsetMs = 0;
-  now(): Date {
-    return new Date(Date.now() + this.offsetMs);
-  }
-  advance(ms: number): void {
-    this.offsetMs += ms;
-  }
-  reset(): void {
-    this.offsetMs = 0;
-  }
-}
-
-function testConfig(): ApiEnv {
-  return {
-    NODE_ENV: 'test',
-    HOST: '127.0.0.1',
-    PORT: 0,
-    DATABASE_URL: databaseUrl,
-    REDIS_URL: 'redis://127.0.0.1:6379',
-    S3_ENDPOINT: 'http://127.0.0.1:9000',
-    S3_REGION: 'us-east-1',
-    S3_BUCKET: 'unused',
-    S3_ACCESS_KEY_ID: 'unused',
-    S3_SECRET_ACCESS_KEY: 'unused',
-    S3_FORCE_PATH_STYLE: true,
-    CORS_ORIGINS: [],
-    JWT_ACCESS_SECRET: 'integration-test-access-secret-0123456789',
-    ACCESS_TOKEN_TTL_SECONDS: 900,
-    REFRESH_TOKEN_TTL_SECONDS: 3600,
-    SESSION_MAX_AGE_SECONDS: 86400,
-    LOGIN_RATE_LIMIT_ATTEMPTS: 5,
-    LOGIN_RATE_LIMIT_WINDOW_SECONDS: 900,
-  };
-}
-
-/** Redis stand-in: the API only uses Redis for readiness and rate limiting. */
-const fakeRedis = {
-  status: 'ready',
-  connect: () => Promise.resolve(),
-  quit: () => Promise.resolve('OK'),
-  disconnect: () => undefined,
-  ping: () => Promise.resolve('PONG'),
-};
-
-async function resetDatabase(): Promise<void> {
-  const name = new URL(databaseUrl).pathname.replace(/^\//, '');
-  if (!/test/i.test(name)) {
-    throw new Error(
-      `Refusing to reset database "${name}": TEST_DATABASE_URL must name a scratch database containing "test"`,
-    );
-  }
-  const dataSource = createAppDataSource(databaseUrl);
-  await dataSource.initialize();
-  try {
-    await dataSource.query('DROP SCHEMA public CASCADE');
-    await dataSource.query('CREATE SCHEMA public');
-    await dataSource.runMigrations();
-  } finally {
-    await dataSource.destroy();
-  }
-}
-
-interface Session {
-  accessToken: string;
-  refreshToken: string;
-}
+const describeIntegration = TEST_DATABASE_URL ? describe : describe.skip;
 
 describeIntegration('M1 identity, tenancy and access control (HTTP + PostgreSQL)', () => {
+  let harness: Harness;
   let app: INestApplication;
   let server: Server;
   let dataSource: DataSource;
   let clock: TestClock;
-  const hasher = new PasswordHasher();
+  let hasher: PasswordHasher;
 
-  async function createUser(email: string, displayName = email): Promise<string> {
-    const user = await dataSource.manager.save(
-      dataSource.manager.create(UserEntity, {
-        emailNormalized: email,
-        displayName,
-        passwordHash: await hasher.hash(PASSWORD),
-        status: 'active',
-        activationTokenHash: null,
-        activationExpiresAt: null,
-      }),
-    );
-    return user.id;
-  }
-
-  async function login(email: string, password = PASSWORD): Promise<Session> {
-    const response = await request(server)
-      .post('/v1/auth/login')
-      .send({ email, password })
-      .expect(200);
-    const body = response.body as Session;
-    return { accessToken: body.accessToken, refreshToken: body.refreshToken };
-  }
-
-  function as(session: Session) {
-    const auth = { Authorization: `Bearer ${session.accessToken}` };
-    return {
-      get: (path: string) => request(server).get(path).set(auth),
-      post: (path: string, body: object = {}) => request(server).post(path).set(auth).send(body),
-      patch: (path: string, body: object = {}) => request(server).patch(path).set(auth).send(body),
-      delete: (path: string) => request(server).delete(path).set(auth),
-    };
-  }
+  const createUser = (email: string, displayName = email): Promise<string> =>
+    harness.createUser(email, displayName);
+  const login = (email: string, password = PASSWORD): Promise<Session> =>
+    harness.login(email, password);
+  const as = (session: Session) => harness.as(session);
 
   beforeAll(async () => {
-    await resetDatabase();
-    clock = new TestClock();
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(API_CONFIG)
-      .useValue(testConfig())
-      .overrideProvider(REDIS)
-      .useValue(fakeRedis)
-      .overrideProvider(RATE_LIMITER)
-      .useValue(new InMemoryRateLimiter())
-      .overrideProvider(CLOCK)
-      .useValue(clock)
-      .compile();
-    app = moduleRef.createNestApplication<NestExpressApplication>({ bodyParser: false });
-    configureApp(app, { CORS_ORIGINS: [] });
-    await app.init();
-    server = app.getHttpServer() as Server;
-    dataSource = app.get<DataSource>(DATA_SOURCE);
+    harness = await startHarness();
+    ({ app, server, dataSource, clock, hasher } = harness);
   }, 60_000);
 
   afterAll(async () => {
-    await app?.close();
+    await harness?.close();
   });
 
   afterEach(() => {
@@ -589,24 +476,29 @@ describeIntegration('M1 identity, tenancy and access control (HTTP + PostgreSQL)
       expect(JSON.stringify(listed.body)).not.toContain(secret.slice(-43));
 
       const keys = app.get(ApiKeysService);
-      const principal = await keys.verify(secret, 'releases.publish');
-      expect(principal).toMatchObject({
+      const principal = await keys.verify(secret);
+      expect(principal).toEqual({
         kind: 'api_key',
         apiKeyId: apiKey.id,
         organizationId: orgA,
         applicationId: appA,
+        scopes: ['releases.read', 'releases.publish'],
       });
-      expect(await keys.verify(secret, 'releases.write')).toBeNull();
       const tampered = `${secret.slice(0, -1)}${secret.endsWith('A') ? 'B' : 'A'}`;
-      expect(await keys.verify(tampered, 'releases.publish')).toBeNull();
+      expect(await keys.verify(tampered)).toBeNull();
+
+      // API keys cannot use administrative routes, even within their tenant.
+      const denied = await harness.as(secret).get(`/v1/applications/${appA}`).expect(403);
+      expect(denied.body).toMatchObject({ code: 'user_credentials_required' });
 
       clock.advance(8 * 24 * 60 * 60 * 1000);
-      expect(await keys.verify(secret, 'releases.publish')).toBeNull();
+      expect(await keys.verify(secret)).toBeNull();
+      await harness.as(secret).get('/v1/me').expect(401);
       clock.reset();
 
       const revoked = await as(alice).post(`/v1/api-keys/${apiKey.id}/revoke`).expect(200);
       expect((revoked.body as { revokedAt: string | null }).revokedAt).not.toBeNull();
-      expect(await keys.verify(secret, 'releases.publish')).toBeNull();
+      expect(await keys.verify(secret)).toBeNull();
       await as(alice).post(`/v1/api-keys/${apiKey.id}/revoke`).expect(200);
     });
 

@@ -80,6 +80,14 @@ describe('parseApiEnv', () => {
     expect(env.SESSION_MAX_AGE_SECONDS).toBe(2592000);
   });
 
+  it('applies artifact upload defaults', () => {
+    const env = parseApiEnv(validEnv());
+
+    expect(env.S3_PUBLIC_ENDPOINT).toBeUndefined();
+    expect(env.UPLOAD_URL_TTL_SECONDS).toBe(900);
+    expect(env.MAX_ARTIFACT_SIZE_BYTES).toBe(4 * 1024 * 1024 * 1024);
+  });
+
   it('rejects a short or placeholder JWT secret', () => {
     expect(() => parseApiEnv({ ...validEnv(), JWT_ACCESS_SECRET: 'short' })).toThrow(
       EnvironmentValidationError,

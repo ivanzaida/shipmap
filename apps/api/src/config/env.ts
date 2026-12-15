@@ -17,6 +17,18 @@ export const ApiEnvSchema = z.object({
   S3_ACCESS_KEY_ID: z.string().min(1),
   S3_SECRET_ACCESS_KEY: z.string().min(1),
   S3_FORCE_PATH_STYLE: booleanString,
+  /**
+   * Endpoint embedded in presigned URLs handed to uploaders and clients, when
+   * it differs from the endpoint the API itself uses (e.g. inside Docker).
+   */
+  S3_PUBLIC_ENDPOINT: z.url().optional(),
+  UPLOAD_URL_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
+  MAX_ARTIFACT_SIZE_BYTES: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(Number.MAX_SAFE_INTEGER)
+    .default(4 * 1024 * 1024 * 1024),
   CORS_ORIGINS: z
     .string()
     .default('http://localhost:5173')

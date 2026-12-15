@@ -3,19 +3,22 @@ import { Reflector } from '@nestjs/core';
 import { ApiError } from '../common/api-error';
 import { IS_PUBLIC } from '../common/public.decorator';
 import { getRequestContext, type ContextRequest } from '../common/request-context';
+import { ApiKeysService } from '../api-keys/api-keys.service';
 import { AuthService } from './auth.service';
 
 const BEARER = /^Bearer ([A-Za-z0-9._~+/-]+=*)$/;
 
 /**
- * Global guard: every route requires a valid access token bound to a live
- * session unless it is explicitly marked `@Public()`.
+ * Global guard: every route requires either a valid access token bound to a
+ * live session or a valid CI API key (`shm_…`), unless it is marked
+ * `@Public()`. Routes then decide which principal kinds they accept.
  */
 @Injectable()
 export class AuthGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
     private readonly auth: AuthService,
+    private readonly apiKeys: ApiKeysService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -32,6 +35,14 @@ export class AuthGuard implements CanActivate {
     const token = match?.[1];
     if (!token) {
       throw ApiError.unauthorized();
+    }
+    if (token.startsWith('shm_')) {
+      const apiKey = await this.apiKeys.verify(token);
+      if (!apiKey) {
+        throw ApiError.unauthorized('invalid_api_key', 'API key is invalid, expired or revoked');
+      }
+      getRequestContext(request).principal = apiKey;
+      return true;
     }
     const principal = await this.auth.authenticate(token);
     if (!principal) {

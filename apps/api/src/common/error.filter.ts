@@ -20,6 +20,7 @@ const STATUS_CODES: Partial<Record<number, string>> = {
   [HttpStatus.CONFLICT]: 'conflict',
   [HttpStatus.PAYLOAD_TOO_LARGE]: 'payload_too_large',
   [HttpStatus.UNSUPPORTED_MEDIA_TYPE]: 'unsupported_media_type',
+  [HttpStatus.UNPROCESSABLE_ENTITY]: 'unprocessable',
   [HttpStatus.TOO_MANY_REQUESTS]: 'rate_limited',
 };
 

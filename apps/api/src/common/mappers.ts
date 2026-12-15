@@ -1,23 +1,34 @@
-import type {
-  ApiKey,
-  ApiKeyScopeName,
-  Application,
-  AuditEntry,
-  Channel,
-  Member,
-  Organization,
-  RoleName,
+import {
+  ArchSchema,
+  PackageTypeSchema,
+  PlatformSchema,
+  type ApiKey,
+  type ApiKeyScopeName,
+  type Artifact,
+  type ChannelRelease,
+  type Release,
+  type SigningKey,
+  type Application,
+  type AuditEntry,
+  type Channel,
+  type Member,
+  type Organization,
+  type RoleName,
 } from '@shipmap/contracts';
 import type {
   ApiKeyEntity,
   ApplicationEntity,
+  ArtifactEntity,
+  ChannelReleaseEntity,
+  ReleaseEntity,
+  SigningKeyEntity,
   AuditLogEntity,
   ChannelEntity,
   MembershipEntity,
   OrganizationEntity,
   UserEntity,
 } from '@shipmap/database';
-import { API_KEY_SCOPES, type ApiKeyScope } from '@shipmap/domain';
+import { API_KEY_SCOPES, isOfferable, type ApiKeyScope } from '@shipmap/domain';
 
 export function toOrganization(entity: OrganizationEntity, role: RoleName): Organization {
   return {
@@ -91,5 +102,81 @@ export function toAuditEntry(entity: AuditLogEntity): AuditEntry {
     requestId: entity.requestId,
     details: entity.details,
     createdAt: entity.createdAt.toISOString(),
+  };
+}
+
+export function toSigningKey(entity: SigningKeyEntity): SigningKey {
+  return {
+    id: entity.id,
+    applicationId: entity.applicationId,
+    keyId: entity.keyId,
+    name: entity.name,
+    publicKey: entity.publicKey,
+    status: entity.status,
+    createdAt: entity.createdAt.toISOString(),
+    revokedAt: entity.revokedAt?.toISOString() ?? null,
+  };
+}
+
+export function toArtifact(entity: ArtifactEntity): Artifact {
+  return {
+    id: entity.id,
+    releaseId: entity.releaseId,
+    // Values are constrained by CHECK constraints; parse rather than cast.
+    platform: PlatformSchema.parse(entity.platform),
+    arch: ArchSchema.parse(entity.arch),
+    packageType: PackageTypeSchema.parse(entity.packageType),
+    status: entity.status,
+    declaredSize: entity.declaredSize,
+    declaredSha256: entity.declaredSha256,
+    size: entity.sizeBytes,
+    sha256: entity.sha256,
+    failureReason: entity.failureReason,
+    createdAt: entity.createdAt.toISOString(),
+    finalizedAt: entity.finalizedAt?.toISOString() ?? null,
+  };
+}
+
+export function toRelease(
+  entity: ReleaseEntity,
+  artifacts: ArtifactEntity[],
+  signingKey: SigningKeyEntity | null,
+): Release {
+  const signedManifest =
+    entity.manifest && entity.signature && entity.manifestDigest && signingKey
+      ? {
+          manifest: entity.manifest.toString('base64url'),
+          signature: entity.signature,
+          keyId: signingKey.keyId,
+          manifestDigest: entity.manifestDigest,
+        }
+      : null;
+  return {
+    id: entity.id,
+    applicationId: entity.applicationId,
+    version: entity.version,
+    status: entity.status,
+    notes: entity.notes,
+    createdAt: entity.createdAt.toISOString(),
+    publishedAt: entity.publishedAt?.toISOString() ?? null,
+    revokedAt: entity.revokedAt?.toISOString() ?? null,
+    revokeReason: entity.revokeReason,
+    signedManifest,
+    artifacts: artifacts.map(toArtifact),
+  };
+}
+
+export function toChannelRelease(
+  entity: ChannelReleaseEntity,
+  release: ReleaseEntity,
+): ChannelRelease {
+  return {
+    channelId: entity.channelId,
+    releaseId: entity.releaseId,
+    version: release.version,
+    releaseStatus: release.status,
+    promotedAt: entity.promotedAt.toISOString(),
+    withdrawnAt: entity.withdrawnAt?.toISOString() ?? null,
+    offerable: isOfferable(release.status, entity.withdrawnAt),
   };
 }

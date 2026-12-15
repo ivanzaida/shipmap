@@ -40,6 +40,11 @@ export class ApiError extends HttpException {
     return new ApiError(HttpStatus.CONFLICT, code, message);
   }
 
+  /** Well-formed request that fails a domain rule (e.g. a bad signature). */
+  static unprocessable(code: string, message: string, details?: unknown): ApiError {
+    return new ApiError(HttpStatus.UNPROCESSABLE_ENTITY, code, message, details);
+  }
+
   static rateLimited(): ApiError {
     return new ApiError(HttpStatus.TOO_MANY_REQUESTS, 'rate_limited', 'Too many attempts');
   }

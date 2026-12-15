@@ -26,6 +26,13 @@ import { MembersController } from './members/members.controller';
 import { MembersService } from './members/members.service';
 import { OrganizationsController } from './organizations/organizations.controller';
 import { OrganizationsService } from './organizations/organizations.service';
+import { ArtifactsService } from './releases/artifacts.service';
+import { ChannelReleasesService } from './releases/channel-releases.service';
+import { ReleasesController } from './releases/releases.controller';
+import { ReleasesService } from './releases/releases.service';
+import { SigningKeysController } from './signing-keys/signing-keys.controller';
+import { SigningKeysService } from './signing-keys/signing-keys.service';
+import { ARTIFACT_STORAGE, S3ArtifactStorage } from './storage/artifact-storage';
 import { API_CONFIG, CLOCK, DATA_SOURCE, REDIS, S3_CLIENT, systemClock } from './providers';
 import { createS3Client } from './s3-client';
 
@@ -38,6 +45,8 @@ import { createS3Client } from './s3-client';
     ApplicationsController,
     ApiKeysController,
     AuditController,
+    SigningKeysController,
+    ReleasesController,
   ],
   providers: [
     { provide: APP_FILTER, useClass: ErrorEnvelopeFilter },
@@ -107,6 +116,20 @@ import { createS3Client } from './s3-client';
     MembersService,
     ApplicationsService,
     ApiKeysService,
+    SigningKeysService,
+    ReleasesService,
+    ArtifactsService,
+    ChannelReleasesService,
+    {
+      provide: ARTIFACT_STORAGE,
+      useFactory: (s3: ReturnType<typeof createS3Client>, config: ReturnType<typeof parseApiEnv>) =>
+        new S3ArtifactStorage(
+          s3,
+          createS3Client(config, config.S3_PUBLIC_ENDPOINT ?? config.S3_ENDPOINT),
+          config.S3_BUCKET,
+        ),
+      inject: [S3_CLIENT, API_CONFIG],
+    },
   ],
 })
 export class AppModule {}

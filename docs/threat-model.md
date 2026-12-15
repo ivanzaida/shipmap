@@ -1,9 +1,10 @@
 # Shipmap threat model (initial)
 
 This document records assets, trust boundaries and threats for the MVP. It is
-expanded and updated as each milestone adds an attack surface. As of M1 the API
-exposes health probes, password authentication and the tenant administration
-routes; no artifact, release or client APIs exist yet.
+expanded and updated as each milestone adds an attack surface. As of M2 the API
+exposes health probes, password authentication, tenant administration and the
+release intake routes (signing keys, drafts, artifact upload/finalize,
+publish, promote, revoke); no client update APIs exist yet.
 
 ## Assets
 
@@ -33,12 +34,12 @@ routes; no artifact, release or client APIs exist yet.
 | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
 | Cross-tenant data leakage             | Membership-scoped authorization before resource lookup result; tenant IDs on high-volume rows; isolation tests                                                 | M1: implemented and tested |
 | Credential theft / replay             | Argon2id password hashes, short-lived access JWT, rotated hashed refresh tokens, hashed scoped API keys, rate limits                                           | M1: implemented and tested |
-| Malicious or tampered artifacts       | Ed25519 manifest signature over SHA-256 digest and length; server-side finalize verification; client verification before install                               | M2/M4                      |
+| Malicious or tampered artifacts       | Ed25519 manifest signature over SHA-256 digest and length; server-side finalize verification; client verification before install                               | M2 server side done; M4    |
 | Malicious storage/CDN                 | Signatures bind artifact digests, not URLs; pinned trust keys; TLS; never verify against storage responses alone                                               | M2/M4                      |
 | Forged or replayed update reports     | Installation-authenticated reporting, attempt-id deduplication, strict built-in schemas, timestamp skew caps; update telemetry never drives security decisions | M3/M5                      |
 | Replay / downgrade                    | Highest-installed-version persisted locally; reject older versions; signed version and monotonic release rules                                                 | M2/M4                      |
 | Revoked-release race                  | Short-lived URLs, eligibility recheck before install, revocation stops new offers; documented offline residual risk                                            | M3/M4                      |
-| Object replacement                    | Immutable object keys, digest-verified finalize, no overwrites of published versions                                                                           | M2                         |
+| Object replacement                    | Immutable object keys, digest-verified finalize, no overwrites of published versions                                                                           | M2: implemented and tested |
 | Malicious installer paths             | Defensive path handling, size bounds, symlink/race protections in updater; OS code signing                                                                     | M4                         |
 | Denial of service                     | Request/batch limits, per-installation and per-app quotas/rate limits, bounded timeouts, connection pools                                                      | M1/M5                      |
 | Queue/worker abuse and duplicate jobs | DB-authoritative state, idempotency keys, row locks, transactional outbox                                                                                      | M3/M6                      |
@@ -61,6 +62,26 @@ routes; no artifact, release or client APIs exist yet.
   an account on the instance.
 - Bootstrap is disabled by a database row, not a configuration flag; restoring
   a database backup taken before bootstrap would re-enable it.
+
+## M2 controls and residual risks
+
+- The server never holds signing keys. A compromised server can register an
+  attacker key for an application and publish with it; clients must therefore
+  trust only pinned keys (ADR 0004), never the key list the API returns.
+- Signature verification runs before the manifest is parsed. OpenSSL (API) and
+  `ed25519-dalek` `verify_strict` (Rust) may differ on deliberately malformed
+  edge-case signatures; that only matters to the holder of a valid key.
+- Presigned upload URLs stay valid for `UPLOAD_URL_TTL_SECONDS` after
+  finalization. Writing to staging afterwards cannot affect the finalized
+  object (fresh object key, hashed after copy) but can create orphaned staging
+  objects until garbage collection exists.
+- Finalize reads the whole object through the API to hash it; very large or
+  many concurrent finalizations consume API bandwidth and time. Uploads are
+  bounded by `MAX_ARTIFACT_SIZE_BYTES`.
+- Revoking a signing key does not revoke releases already signed with it;
+  after a key compromise, revoke affected releases explicitly and ship a new
+  version signed with a new pinned key.
+- Release-route audit entries record CI API keys as `api_key` actors.
 
 ## Residual risks (known from the handover)
 

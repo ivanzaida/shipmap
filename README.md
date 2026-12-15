@@ -20,8 +20,9 @@ releases, channels and rollouts. Shipmap does not build, package or modify
 artifacts or configure CI (see
 [ADR 0007](docs/adr/0007-outside-build-pipeline.md)).
 
-> **Status:** M0 foundation and the M1 identity/tenancy API are implemented.
-> Releases, artifacts, rollouts and the SDK arrive in milestones M2–M6. See [docs/implementation-status.md](docs/implementation-status.md)
+> **Status:** M0 foundation, the M1 identity/tenancy API and the M2 release
+> and artifact API are implemented. Rollouts, the client protocol, the SDK and
+> metrics arrive in milestones M3–M6. See [docs/implementation-status.md](docs/implementation-status.md)
 > for what exists, what was verified, and what is next.
 
 Product intent lives in [HANDOVER.md](HANDOVER.md); binding architecture
@@ -66,8 +67,13 @@ and recreates its `public` schema. For example:
 
 ```bash
 docker compose exec postgres createdb -U shipmap shipmap_test
-TEST_DATABASE_URL=postgresql://shipmap:<password from .env>@localhost:5432/shipmap_test npm test
+TEST_DATABASE_URL=postgresql://shipmap:<password from .env>@localhost:5432/shipmap_test \
+TEST_S3_ENDPOINT=http://localhost:9000 TEST_S3_ACCESS_KEY_ID=<S3_ACCESS_KEY_ID> \
+TEST_S3_SECRET_ACCESS_KEY=<S3_SECRET_ACCESS_KEY> TEST_S3_BUCKET=shipmap-test npm test
 ```
+
+The release/artifact suite also needs the `TEST_S3_*` variables (it creates
+the `shipmap-test` bucket if missing) and is skipped without them.
 
 ## First sign-in
 
@@ -95,6 +101,29 @@ new user redeems at `POST /v1/auth/activate`. The full contract is in
 [docs/api/openapi.yaml](docs/api/openapi.yaml). The dashboard has no sign-in
 screen yet.
 
+## Publishing a release (M2)
+
+An external build pipeline hands a finished, platform-signed artifact to
+Shipmap; Shipmap never builds anything (ADR 0007). With a CI API key
+(`Authorization: Bearer shm_…`, scopes `releases.write`/`releases.publish`):
+
+1. `POST /v1/applications/:appId/releases` with `{ "version": "1.4.0" }`
+   creates a draft.
+2. `POST /v1/releases/:releaseId/artifacts/uploads` declares
+   `{platform, arch, packageType, size, sha256}` and returns a presigned `PUT`
+   URL; upload the file there, then `POST /v1/artifacts/:artifactId/finalize`.
+   The server recomputes size and SHA-256 itself.
+3. Publisher tooling builds the canonical manifest v1 and signs it with a
+   private Ed25519 key whose public half an owner/admin registered at
+   `POST /v1/applications/:appId/signing-keys` (format, key IDs and test
+   vectors: [ADR 0009](docs/adr/0009-signed-manifest-v1.md)).
+4. `POST /v1/releases/:releaseId/publish` with `{manifest, signature, keyId}`;
+   then `POST /v1/channels/:channelId/releases` with `{releaseId}` to promote.
+5. `POST /v1/releases/:releaseId/revoke` with `{reason}` revokes globally.
+
+Published releases and finalized artifacts are immutable, enforced by the
+API and by database triggers.
+
 ## Root commands
 
 | Command                                        | Purpose                                                           |
@@ -113,12 +142,12 @@ screen yet.
 
 ```text
 apps/
-  api/                  # NestJS HTTP API: health, auth, tenancy, apps, API keys, audit
+  api/                  # NestJS HTTP API: auth, tenancy, apps, API keys, audit, releases
   worker/               # background job runner (connection scaffold in M0)
   web/                  # React, Vite, MUI, TanStack Query dashboard
 packages/
   contracts/            # shared zod schemas and inferred types
-  domain/               # framework-independent domain logic (roles and permissions)
+  domain/               # framework-independent rules: roles, versions, manifests
   database/             # TypeORM data source, entities and migrations
 crates/
   shipmap-sdk/          # client SDK scaffold (M4)
@@ -127,6 +156,7 @@ crates/
 docs/
   adr/                  # architecture decision records
   api/openapi.yaml      # API contract, extended with each endpoint
+  test-vectors/         # cross-language signing test vectors (ADR 0009)
   implementation-status.md
   threat-model.md
 scripts/                # repository tooling
@@ -144,9 +174,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-The M0 crates are scaffolds: argument parsing for the CLI and version
-constants for the libraries. Release, update and verification behavior arrives
-in milestone M4.
+The crates are still mostly scaffolds. `shipmap-updater` verifies signed
+manifest v1 signatures and canonical form against the shared test vectors;
+download, install, the SDK client and CLI commands arrive in milestone M4.
 
 ## Documentation
 

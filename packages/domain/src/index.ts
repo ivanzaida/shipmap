@@ -4,3 +4,6 @@
  */
 export * from './authorization';
 export * from './identifiers';
+export * from './manifest';
+export * from './releases';
+export * from './versions';

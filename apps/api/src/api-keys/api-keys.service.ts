@@ -8,7 +8,6 @@ import type {
   PageQuery,
 } from '@shipmap/contracts';
 import { ApiKeyEntity } from '@shipmap/database';
-import type { ApiKeyScope } from '@shipmap/domain';
 import { IsNull, type DataSource } from 'typeorm';
 import { AccessService } from '../access/access.service';
 import { AuditService } from '../audit/audit.service';
@@ -129,9 +128,9 @@ export class ApiKeysService {
 
   /**
    * Authenticates a CI token. Returns null for malformed, unknown, revoked or
-   * expired keys, and for keys that lack `requiredScope`.
+   * expired keys. Scope checks happen per route in AccessService.
    */
-  async verify(token: string, requiredScope: ApiKeyScope): Promise<ApiKeyPrincipal | null> {
+  async verify(token: string): Promise<ApiKeyPrincipal | null> {
     const parsed = parseApiKeyToken(token);
     if (!parsed) {
       return null;
@@ -145,9 +144,6 @@ export class ApiKeysService {
       return null;
     }
     const scopes = apiKeyScopes(apiKey.scopes);
-    if (!scopes.includes(requiredScope)) {
-      return null;
-    }
     await this.dataSource.manager.update(ApiKeyEntity, { id: apiKey.id }, { lastUsedAt: now });
     return {
       kind: 'api_key',

@@ -5,8 +5,11 @@ info:
   description: |
     Shipmap HTTP contract. Health probes live at the root; everything else is
     under /v1. M1 adds authentication, organizations, memberships, applications,
-    channels, CI API keys and the audit log. Every /v1 route except /v1/auth/*
-    requires `Authorization: Bearer <access token>`.
+    channels, CI API keys and the audit log; M2 adds signing keys, releases,
+    artifact uploads, signed publishing, promotion and revocation. Every /v1
+    route except /v1/auth/* requires `Authorization: Bearer <token>`, where the
+    token is a user access token or, on release routes only, a CI API key
+    (`shm_...`) scoped to that application.
 
     Tenant isolation: a resource that does not exist and a resource owned by an
     organization the caller is not a member of both return 404 `not_found`.
@@ -409,6 +412,244 @@ paths:
               schema: { $ref: '#/components/schemas/AuditPage' }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+  /v1/applications/{appId}/signing-keys:
+    parameters: [{ $ref: '#/components/parameters/AppId' }]
+    get:
+      operationId: listSigningKeys
+      summary: Registered publisher public keys (applications.read)
+      parameters:
+        [{ $ref: '#/components/parameters/Limit' }, { $ref: '#/components/parameters/Cursor' }]
+      responses:
+        '200':
+          description: Page of signing keys.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SigningKeyPage' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: registerSigningKey
+      summary: Register a publisher Ed25519 public key (owner/admin, user session only)
+      description: Private keys never reach Shipmap (ADR 0004). keyId is derived from the key (ADR 0009).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateSigningKeyRequest' }
+      responses:
+        '201':
+          description: Registered.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SigningKey' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /v1/signing-keys/{signingKeyId}/revoke:
+    parameters: [{ $ref: '#/components/parameters/SigningKeyId' }]
+    post:
+      operationId: revokeSigningKey
+      summary: Revoke a signing key (idempotent, owner/admin)
+      description: A revoked key can no longer publish. Releases it already signed stay published.
+      responses:
+        '200':
+          description: The revoked key.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SigningKey' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/applications/{appId}/releases:
+    parameters: [{ $ref: '#/components/parameters/AppId' }]
+    get:
+      operationId: listReleases
+      summary: Releases, newest first (releases.read)
+      description: Accepts a user session or a CI API key of the same application with the named scope.
+      parameters:
+        [{ $ref: '#/components/parameters/Limit' }, { $ref: '#/components/parameters/Cursor' }]
+      responses:
+        '200':
+          description: Page of releases.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReleasePage' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createRelease
+      summary: Create a draft release (releases.write)
+      description: Strict SemVer 2.0.0. 409 version_exists when a release with equal precedence exists (build metadata is ignored). Accepts a user session or a CI API key of the same application with the named scope.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateReleaseRequest' }
+      responses:
+        '201':
+          description: Draft created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Release' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /v1/releases/{releaseId}:
+    parameters: [{ $ref: '#/components/parameters/ReleaseId' }]
+    get:
+      operationId: getRelease
+      summary: Release with artifacts and, once published, the signed manifest (releases.read)
+      description: Accepts a user session or a CI API key of the same application with the named scope.
+      responses:
+        '200':
+          description: Release.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Release' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: updateRelease
+      summary: Edit draft notes (releases.write)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateReleaseRequest' }
+      responses:
+        '200':
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Release' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /v1/releases/{releaseId}/artifacts/uploads:
+    parameters: [{ $ref: '#/components/parameters/ReleaseId' }]
+    post:
+      operationId: prepareArtifactUpload
+      summary: Declare an artifact and get a presigned upload URL (releases.write)
+      description: Declares target, byte size and SHA-256. Repeating the call for a pending target re-declares it and returns a fresh URL. 409 artifact_exists when the target is already finalized; 422 artifact_too_large above MAX_ARTIFACT_SIZE_BYTES. Accepts a user session or a CI API key of the same application with the named scope.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PrepareArtifactUploadRequest' }
+      responses:
+        '201':
+          description: Upload prepared.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PrepareArtifactUploadResponse' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+  /v1/artifacts/{artifactId}/finalize:
+    parameters: [{ $ref: '#/components/parameters/ArtifactId' }]
+    post:
+      operationId: finalizeArtifact
+      summary: Verify uploaded bytes and make the artifact immutable (releases.write)
+      description: The server copies the staged object to a fresh immutable key and computes size and SHA-256 over that copy; ETags are never trusted. 409 upload_missing, artifact_redeclared, release_not_draft; 422 size_mismatch, digest_mismatch (the artifact stays pending with failureReason). Idempotent.
+      responses:
+        '200':
+          description: Finalized (or already finalized) artifact.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Artifact' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+  /v1/artifacts/{artifactId}:
+    parameters: [{ $ref: '#/components/parameters/ArtifactId' }]
+    delete:
+      operationId: deleteArtifact
+      summary: Remove an artifact from a draft (releases.write)
+      responses:
+        '204': { description: Removed. }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /v1/releases/{releaseId}/publish:
+    parameters: [{ $ref: '#/components/parameters/ReleaseId' }]
+    post:
+      operationId: publishRelease
+      summary: Publish a draft with a publisher-signed manifest (releases.publish)
+      description: Verifies the Ed25519 signature over the exact manifest bytes with an active registered key, then that the bytes are canonical manifest v1 describing exactly this release and its finalized artifacts (ADR 0009). 422 codes unknown_signing_key, signing_key_revoked, signature_invalid, invalid_manifest, non_canonical_manifest, manifest_mismatch (details.problems). 409 release_not_draft, no_artifacts, artifacts_pending.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PublishReleaseRequest' }
+      responses:
+        '200':
+          description: Published release.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Release' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+  /v1/releases/{releaseId}/revoke:
+    parameters: [{ $ref: '#/components/parameters/ReleaseId' }]
+    post:
+      operationId: revokeRelease
+      summary: Globally revoke a published release (releases.publish)
+      description: Terminal. Removes the release from every future offer; cannot uninstall updates or recall URLs already issued.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RevokeReleaseRequest' }
+      responses:
+        '200':
+          description: Revoked release.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Release' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /v1/channels/{channelId}/releases:
+    parameters: [{ $ref: '#/components/parameters/ChannelId' }]
+    get:
+      operationId: listChannelReleases
+      summary: Releases promoted into a channel, highest version first (releases.read)
+      responses:
+        '200':
+          description: Channel releases.
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/ChannelRelease' } }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: promoteRelease
+      summary: Promote a published release into a channel (idempotent, releases.publish)
+      description: Reuses the immutable release; nothing is re-uploaded. Rollout policy and baselines arrive in M3. 409 release_not_published.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PromoteReleaseRequest' }
+      responses:
+        '200':
+          description: Channel membership.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChannelRelease' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
     bearerAuth:
@@ -421,6 +662,11 @@ components:
     UserId: { name: userId, in: path, required: true, schema: { type: string, format: uuid } }
     ChannelId: { name: channelId, in: path, required: true, schema: { type: string, format: uuid } }
     ApiKeyId: { name: apiKeyId, in: path, required: true, schema: { type: string, format: uuid } }
+    ReleaseId: { name: releaseId, in: path, required: true, schema: { type: string, format: uuid } }
+    ArtifactId:
+      { name: artifactId, in: path, required: true, schema: { type: string, format: uuid } }
+    SigningKeyId:
+      { name: signingKeyId, in: path, required: true, schema: { type: string, format: uuid } }
     Limit:
       {
         name: limit,
@@ -441,6 +687,195 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/TokenPair' }
   schemas:
+    SigningKey:
+      type: object
+      required: [id, applicationId, keyId, name, publicKey, status, createdAt, revokedAt]
+      properties:
+        id: { type: string, format: uuid }
+        applicationId: { type: string, format: uuid }
+        keyId: { type: string, pattern: '^[0-9a-f]{32}$' }
+        name: { type: string }
+        publicKey: { type: string, description: Raw 32-byte Ed25519 key, unpadded base64url. }
+        status: { type: string, enum: [active, revoked] }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+        revokedAt: { type: [string, 'null'], format: date-time }
+    CreateSigningKeyRequest:
+      type: object
+      required: [name, publicKey]
+      properties:
+        name: { $ref: '#/components/schemas/Name' }
+        publicKey: { type: string, minLength: 43, maxLength: 43, pattern: '^[A-Za-z0-9_-]+$' }
+    Artifact:
+      type: object
+      required:
+        [
+          id,
+          releaseId,
+          platform,
+          arch,
+          packageType,
+          status,
+          declaredSize,
+          declaredSha256,
+          size,
+          sha256,
+          failureReason,
+          createdAt,
+          finalizedAt,
+        ]
+      properties:
+        id: { type: string, format: uuid }
+        releaseId: { type: string, format: uuid }
+        platform: { type: string, enum: [windows, macos, linux] }
+        arch: { type: string, enum: [x86_64, aarch64] }
+        packageType:
+          {
+            type: string,
+            enum: [msi, msix, nsis, dmg, pkg, app-tar-gz, appimage, deb, rpm, tar-gz, zip],
+          }
+        status: { type: string, enum: [pending, finalized] }
+        declaredSize: { type: integer }
+        declaredSha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+        size: { type: [integer, 'null'] }
+        sha256: { type: [string, 'null'] }
+        failureReason:
+          {
+            type: [string, 'null'],
+            description: size_mismatch or digest_mismatch after a failed finalize.,
+          }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+        finalizedAt: { type: [string, 'null'], format: date-time }
+    SignedManifest:
+      type: object
+      required: [manifest, signature, keyId, manifestDigest]
+      properties:
+        manifest: { type: string, description: Exact signed manifest bytes, unpadded base64url. }
+        signature: { type: string }
+        keyId: { type: string }
+        manifestDigest: { type: string, pattern: '^[0-9a-f]{64}$' }
+    Release:
+      type: object
+      required:
+        [
+          id,
+          applicationId,
+          version,
+          status,
+          notes,
+          createdAt,
+          publishedAt,
+          revokedAt,
+          revokeReason,
+          signedManifest,
+          artifacts,
+        ]
+      properties:
+        id: { type: string, format: uuid }
+        applicationId: { type: string, format: uuid }
+        version: { type: string }
+        status: { type: string, enum: [draft, published, revoked] }
+        notes: { type: string }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+        publishedAt: { type: [string, 'null'], format: date-time }
+        revokedAt: { type: [string, 'null'], format: date-time }
+        revokeReason: { type: [string, 'null'] }
+        signedManifest:
+          { oneOf: [{ $ref: '#/components/schemas/SignedManifest' }, { type: 'null' }] }
+        artifacts: { type: array, items: { $ref: '#/components/schemas/Artifact' } }
+    CreateReleaseRequest:
+      type: object
+      required: [version]
+      properties:
+        version:
+          {
+            type: string,
+            minLength: 1,
+            maxLength: 128,
+            description: Strict SemVer 2.0.0 without a v prefix.,
+          }
+        notes: { type: string, maxLength: 20000, default: '' }
+    UpdateReleaseRequest:
+      type: object
+      required: [notes]
+      properties:
+        notes: { type: string, maxLength: 20000 }
+    PrepareArtifactUploadRequest:
+      type: object
+      required: [platform, arch, packageType, size, sha256]
+      properties:
+        platform: { type: string, enum: [windows, macos, linux] }
+        arch: { type: string, enum: [x86_64, aarch64] }
+        packageType:
+          {
+            type: string,
+            enum: [msi, msix, nsis, dmg, pkg, app-tar-gz, appimage, deb, rpm, tar-gz, zip],
+          }
+        size: { type: integer, minimum: 1 }
+        sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+    PrepareArtifactUploadResponse:
+      type: object
+      required: [artifact, upload]
+      properties:
+        artifact: { $ref: '#/components/schemas/Artifact' }
+        upload:
+          type: object
+          required: [method, url, headers, expiresAt]
+          properties:
+            method: { type: string, const: PUT }
+            url: { type: string, description: Short-lived presigned S3 URL for the staging object. }
+            headers: { type: object, additionalProperties: { type: string } }
+            expiresAt: { $ref: '#/components/schemas/Timestamp' }
+    PublishReleaseRequest:
+      type: object
+      required: [manifest, signature, keyId]
+      properties:
+        manifest:
+          {
+            type: string,
+            maxLength: 43691,
+            pattern: '^[A-Za-z0-9_-]+$',
+            description: Canonical manifest v1 bytes (ADR 0009),
+            unpadded base64url.,
+          }
+        signature: { type: string, minLength: 86, maxLength: 86, pattern: '^[A-Za-z0-9_-]+$' }
+        keyId: { type: string, pattern: '^[0-9a-f]{32}$' }
+    RevokeReleaseRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 1, maxLength: 500 }
+    ChannelRelease:
+      type: object
+      required: [channelId, releaseId, version, releaseStatus, promotedAt, withdrawnAt, offerable]
+      properties:
+        channelId: { type: string, format: uuid }
+        releaseId: { type: string, format: uuid }
+        version: { type: string }
+        releaseStatus: { type: string, enum: [draft, published, revoked] }
+        promotedAt: { $ref: '#/components/schemas/Timestamp' }
+        withdrawnAt: { type: [string, 'null'], format: date-time }
+        offerable:
+          {
+            type: boolean,
+            description: Published and not withdrawn; revoked releases are never offerable.,
+          }
+    PromoteReleaseRequest:
+      type: object
+      required: [releaseId]
+      properties:
+        releaseId: { type: string, format: uuid }
+    SigningKeyPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/SigningKey' } }
+        nextCursor: { type: [string, 'null'] }
+    ReleasePage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Release' } }
+        nextCursor: { type: [string, 'null'] }
     Role:
       type: string
       enum: [owner, admin, publisher, analyst, viewer]

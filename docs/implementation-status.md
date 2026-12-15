@@ -4,11 +4,69 @@ Last updated: 2026-12-15
 
 ## Current milestone
 
-**M1 — Identity, tenants and apps: API complete; dashboard sign-in not started.**
+**M2 — Release and artifact management: complete at the API level.**
 
-M0 is complete. M1's API, schema and tests are implemented and pass against
-real PostgreSQL. The dashboard still shows only the readiness panel (see
-"Next tasks"). M2 (releases and artifacts) has not been started.
+M0 is complete; M1 and M2 are implemented in the API, schema, domain and
+tests, and pass against real PostgreSQL and RustFS. The dashboard still shows
+only the readiness panel (see "Next tasks"). M3 (client protocol and manual
+rollouts) has not been started.
+
+## Completed in M2
+
+- **ADR 0009 — signed manifest v1:** canonical JSON (RFC 8785 restricted to
+  objects, arrays, printable-ASCII strings and non-negative safe integers),
+  Ed25519 over the exact submitted bytes, `keyId` = first 32 hex chars of
+  SHA-256(raw public key), and the publish checks below.
+- **Cross-language test vectors:** `docs/test-vectors/manifest-v1.json`
+  (generated reproducibly by `scripts/generate-manifest-vectors.mjs`, test-only
+  keys) with a valid vector and four negative ones (tampered bytes, flipped
+  signature bit, other key, non-canonical bytes). Verified by the TypeScript
+  domain tests (Node `crypto`) and by `shipmap-updater` in Rust
+  (`ed25519-dalek` 2 `verify_strict`, `sha2`, `serde_json`).
+- **Domain:** strict SemVer parsing and precedence keys (`semver`), release
+  state rules (draft → published → revoked, revoked terminal), artifact
+  targets (windows/macos/linux × x86_64/aarch64 × 11 package types), manifest
+  canonicalization, parsing, signature verification and the
+  manifest-vs-release comparison.
+- **Schema (migration `CreateReleasesAndArtifacts1797465600000`):**
+  `signing_keys`, `releases`, `artifacts`, `channel_releases`. A unique index
+  on the build-metadata-free version rejects equal SemVer precedence.
+  PostgreSQL triggers enforce immutability independently of the API: release
+  identity never changes; status moves only draft → published → revoked; a
+  published or revoked release's manifest, signature, key, notes and
+  timestamps never change; releases are never deleted; artifacts can be
+  inserted, changed or deleted only while their release is a draft; a
+  finalized artifact's object key, size and digest never change; only
+  published releases enter channels. Composite foreign keys keep artifacts,
+  signing keys and channel entries inside their application.
+- **Signing keys:** owners/admins register publisher Ed25519 public keys and
+  revoke them (user sessions only). Private keys never reach the server.
+- **Drafts and artifact handoff (ADR 0003/0007):** create drafts and edit
+  their notes; declare an artifact (target, size, SHA-256) and receive a
+  short-lived presigned `PUT` URL to a staging key; finalize copies the staged
+  object to a fresh, never-reused object key and computes size and SHA-256 over
+  that copy, so overwriting staging through a still-valid URL or racing two
+  finalizations can never replace a finalized object. Mismatches leave the
+  artifact pending with a `failureReason`. Drafts can delete artifacts.
+  Uploads above `MAX_ARTIFACT_SIZE_BYTES` (default 4 GiB) are refused.
+- **Publish:** requires an active key of the application, a valid signature,
+  canonical v1 bytes, matching application/release/version, `issuedAt` at most
+  5 minutes ahead, every artifact finalized and the manifest's artifact list
+  equal to the finalized set (targets, sizes, digests). The exact bytes,
+  digest, signature and key are stored and returned with the release.
+- **Promotion and revocation:** published releases are promoted into channels
+  of their application (idempotent, no re-upload). Global revocation is
+  terminal and removes the release from `ChannelReleasesService.offerable`,
+  the offer set M3 update selection will build on.
+- **CI API keys on release routes:** the global guard now accepts `shm_…`
+  keys. Release routes accept users or keys; a key sees only its own
+  application (404 elsewhere) and needs the matching `releases.*` scope (403
+  `insufficient_scope`). Administrative routes reject keys with 403
+  `user_credentials_required`.
+- **Configuration:** `S3_PUBLIC_ENDPOINT` (optional endpoint for presigned
+  URLs), `UPLOAD_URL_TTL_SECONDS`, `MAX_ARTIFACT_SIZE_BYTES`. The S3 client
+  sends checksums only when required, so presigned PUTs work against
+  S3-compatible stores.
 
 ## Completed in M1
 
@@ -117,6 +175,34 @@ real PostgreSQL. The dashboard still shows only the readiness panel (see
   manages releases, channels and rollouts. The CLI is an optional post-build
   release-operations client, not a build tool.
 
+## M2 verification performed
+
+Run on Windows with Node.js 24.13.1 against the Docker Compose PostgreSQL 17
+and RustFS 1.0.7 services (scratch database `shipmap_test`, bucket
+`shipmap-test`).
+
+| Check                                                       | Result                                                                                                                                                            |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run lint`, `npm run format:check`, `npm run typecheck` | Passed                                                                                                                                                            |
+| `npm test` with `TEST_DATABASE_URL` and `TEST_S3_*`         | Passed: 219 tests (contracts 9, domain 123, database integration 15, API 69 including 21 M1 and 24 M2 HTTP integration tests, worker 3)                           |
+| `cargo fmt` / `cargo clippy -D warnings` / `cargo test`     | Passed: 7 Rust tests, including the shared manifest vectors                                                                                                       |
+| Migration round trip on `shipmap_test`                      | `revert` → `run` of the M2 migration succeeded                                                                                                                    |
+| Mutation checks                                             | Disabling signature verification failed 7 M2 tests; disabling the API-key application binding failed 2; changes reverted                                          |
+| `npm run build`                                             | Packages, API and worker built; web `vite build` still fails with the environmental esbuild temp-file error (`Access is denied`) described in the M1 verification |
+
+The M2 suite (`apps/api/src/m2.integration.test.ts`) uploads real bytes
+through presigned URLs to RustFS and signs manifests with freshly generated
+Ed25519 keys. It covers key registration rules, strict versions and equal
+precedence, API-key scopes and binding, the full upload → finalize → publish →
+promote → revoke path, digest/size/missing-upload/oversize rejection,
+non-replacement of finalized objects after staging is overwritten, draft
+artifact deletion, every publish rejection (unknown or revoked key, bad
+signature, tampered bytes, non-canonical bytes, wrong digest/target/missing
+target, wrong release/version/application, future `issuedAt`, no artifacts,
+pending artifacts, double publish), immutability of published releases, 11
+release-route probes from another tenant and from a foreign API key, and audit
+entries with the acting principal type.
+
 ## M1 verification performed
 
 Run on Windows with Node.js 24.13.1 against the Docker Compose PostgreSQL 17
@@ -187,15 +273,22 @@ database, Redis and storage all `ok`.
   temp-file failure described above).
 - The Redis-backed rate limiter is not integration-tested against real Redis;
   the integration suite uses the in-memory implementation.
-- The new M1 GitHub Actions configuration (database renamed to `shipmap_test`)
-  has not run on GitHub.
+- The GitHub Actions configuration added in M1/M2 (database `shipmap_test`,
+  RustFS service container and `TEST_S3_*`) has not run on GitHub; the RustFS
+  service definition in particular is unverified in that environment.
 - Not implemented in M1: password change/reset, disabling users, session
-  listing, deleting organizations/applications/channels, and API-key
-  authentication on any route (M2 publishing routes will use it).
+  listing and deleting organizations/applications/channels.
+- M2 gaps: finalize hashes the artifact synchronously inside the API request
+  (fine for the 4 GiB default bound, but a worker job would be better for very
+  large files); abandoned staging objects and objects of deleted draft
+  artifacts are not garbage-collected yet; there is no channel withdrawal,
+  rollout or update-offer endpoint (M3); the Rust side only verifies
+  signatures and canonical form — full manifest interpretation, download and
+  install are M4; there is no TUF-style metadata freshness (ADR 0004).
 - Adding a member by email reveals whether that email already has an account
   on the instance (no activation token is returned for existing accounts).
-- No signing, artifact upload, release, rollout or telemetry endpoints exist
-  yet; these are M2–M6 work.
+- No rollout, client update, update-attempt or metrics endpoints exist yet;
+  these are M3–M6 work.
 - The local verification used a temporary PostgreSQL instance created outside
   the project (data and logs under the git-ignored `.tmp/`), not a production
   setup.
@@ -224,6 +317,10 @@ database, Redis and storage all `ok`.
   Refresh, activation and API-key secrets are 256-bit random values hashed with
   SHA-256 (they are not passwords).
 - Non-members get `404`, members without permission get `403`.
+- Signed manifest v1 format: ADR 0009. Rust verification uses `ed25519-dalek`
+  2.x rather than the just-released 3.0 to stay on the widely reviewed API.
+- Artifact objects are written once to random, never-reused keys; finalize
+  hashes the copy rather than the writable staging object.
 
 ## Blockers
 
@@ -232,11 +329,12 @@ its temp files (see verification).
 
 ## Next tasks
 
-1. M1 follow-up: dashboard sign-in (login, refresh, logout) and minimal
-   organization/application/member/API-key screens.
-2. M1 follow-up: password change, user disabling (revoking sessions) and an
-   integration test for `RedisRateLimiter` against real Redis.
-3. M2: release drafts, presigned artifact uploads to S3, finalize with SHA-256
-   verification, signing-key registration, signed manifests, publish,
-   promotion, global revocation and immutable objects, with publishing routes
-   accepting scoped CI API keys.
+1. M3: installation registration and credentials, the deterministic cohort
+   function with TypeScript/Rust test vectors, baseline selection, manual
+   rollouts (start, increase, pause, resume, cancel), channel withdrawal,
+   update check/authorize endpoints issuing presigned download URLs, and
+   concurrent rollout start protection.
+2. Follow-ups: dashboard sign-in and management screens; password change and
+   user disabling; `RedisRateLimiter` integration test; garbage collection of
+   orphaned staging/artifact objects; moving large-artifact hashing to the
+   worker.
