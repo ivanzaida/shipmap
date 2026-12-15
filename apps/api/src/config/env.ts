@@ -29,6 +29,11 @@ export const ApiEnvSchema = z.object({
     .min(1)
     .max(Number.MAX_SAFE_INTEGER)
     .default(4 * 1024 * 1024 * 1024),
+  DOWNLOAD_URL_TTL_SECONDS: z.coerce.number().int().min(30).max(3600).default(300),
+  /** Installation registrations allowed per client IP and application per hour. */
+  REGISTRATION_RATE_LIMIT_PER_HOUR: z.coerce.number().int().min(1).max(100000).default(60),
+  /** Minimum interval between last-seen writes for one installation. */
+  LAST_SEEN_WRITE_INTERVAL_SECONDS: z.coerce.number().int().min(0).max(86400).default(300),
   CORS_ORIGINS: z
     .string()
     .default('http://localhost:5173')

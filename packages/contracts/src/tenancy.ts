@@ -122,11 +122,15 @@ export const UpdateApplicationRequestSchema = z
   });
 export type UpdateApplicationRequest = z.infer<typeof UpdateApplicationRequestSchema>;
 
+export const ChannelVisibilitySchema = z.enum(['public', 'private']);
+
 export const ChannelSchema = z.object({
   id: z.uuid(),
   applicationId: z.uuid(),
   slug: z.string(),
   name: z.string(),
+  /** Public channels may be chosen by clients at registration. */
+  visibility: ChannelVisibilitySchema,
   createdAt: z.iso.datetime(),
 });
 export type Channel = z.infer<typeof ChannelSchema>;
@@ -134,8 +138,19 @@ export type Channel = z.infer<typeof ChannelSchema>;
 export const CreateChannelRequestSchema = z.object({
   slug: SlugSchema,
   name: DisplayNameSchema,
+  visibility: ChannelVisibilitySchema.default('private'),
 });
 export type CreateChannelRequest = z.infer<typeof CreateChannelRequestSchema>;
+
+export const UpdateChannelRequestSchema = z
+  .object({
+    name: DisplayNameSchema.optional(),
+    visibility: ChannelVisibilitySchema.optional(),
+  })
+  .refine((value) => value.name !== undefined || value.visibility !== undefined, {
+    message: 'at least one field is required',
+  });
+export type UpdateChannelRequest = z.infer<typeof UpdateChannelRequestSchema>;
 
 // API keys ------------------------------------------------------------------
 

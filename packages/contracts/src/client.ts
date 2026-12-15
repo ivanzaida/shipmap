@@ -1,0 +1,102 @@
+import { z } from 'zod';
+import { ArchSchema, PackageTypeSchema, PlatformSchema, Sha256HexSchema } from './releases';
+
+const VersionText = z.string().min(1).max(128);
+const SdkVersion = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[\x20-\x7e]+$/, 'must be printable ASCII');
+
+// Registration ---------------------------------------------------------------
+
+export const RegisterInstallationRequestSchema = z.object({
+  /** The public application identifier; safe to embed, never an admin secret. */
+  applicationId: z.uuid(),
+  platform: PlatformSchema,
+  arch: ArchSchema,
+  packageType: PackageTypeSchema,
+  currentVersion: VersionText,
+  sdkVersion: SdkVersion.optional(),
+  /** Slug of a public channel to join; omitted means the default channel. */
+  channel: z.string().min(2).max(63).optional(),
+});
+export type RegisterInstallationRequest = z.infer<typeof RegisterInstallationRequestSchema>;
+
+export const RegisterInstallationResponseSchema = z.object({
+  installationId: z.uuid(),
+  /** Installation credential (`smi_…`). Shown once; store it in app-scoped storage. */
+  credential: z.string(),
+  channel: z.object({ id: z.uuid(), slug: z.string() }),
+});
+export type RegisterInstallationResponse = z.infer<typeof RegisterInstallationResponseSchema>;
+
+// Update check ---------------------------------------------------------------
+
+export const UpdateCheckRequestSchema = z.object({
+  currentVersion: VersionText,
+  sdkVersion: SdkVersion.optional(),
+  /** Optional; when present must equal the registered target. */
+  platform: PlatformSchema.optional(),
+  arch: ArchSchema.optional(),
+  packageType: PackageTypeSchema.optional(),
+});
+export type UpdateCheckRequest = z.infer<typeof UpdateCheckRequestSchema>;
+
+export const UpdateOfferSchema = z.object({
+  status: z.literal('update_available'),
+  releaseId: z.uuid(),
+  rolloutId: z.uuid().nullable(),
+  version: z.string(),
+  /** Exact signed manifest bytes (ADR 0009), unpadded base64url. */
+  manifest: z.string(),
+  signature: z.string(),
+  keyId: z.string(),
+  artifact: z.object({
+    platform: PlatformSchema,
+    arch: ArchSchema,
+    packageType: PackageTypeSchema,
+    size: z.number().int(),
+    sha256: Sha256HexSchema,
+  }),
+  downloadUrl: z.string(),
+  downloadUrlExpiresAt: z.iso.datetime(),
+  /** The installation runs a revoked release; this offer is the recovery. */
+  currentReleaseRevoked: z.boolean(),
+});
+export type UpdateOffer = z.infer<typeof UpdateOfferSchema>;
+
+export const UpdateCheckResponseSchema = z.discriminatedUnion('status', [
+  UpdateOfferSchema,
+  z.object({ status: z.literal('up_to_date') }),
+  z.object({ status: z.literal('no_eligible_update') }),
+  z.object({ status: z.literal('unsupported_target') }),
+  z.object({ status: z.literal('current_release_revoked') }),
+]);
+export type UpdateCheckResponse = z.infer<typeof UpdateCheckResponseSchema>;
+
+export const AuthorizeUpdateRequestSchema = z.object({
+  releaseId: z.uuid(),
+});
+export type AuthorizeUpdateRequest = z.infer<typeof AuthorizeUpdateRequestSchema>;
+
+export const AuthorizeUpdateResponseSchema = z.discriminatedUnion('authorized', [
+  z.object({
+    authorized: z.literal(true),
+    releaseId: z.uuid(),
+    downloadUrl: z.string(),
+    downloadUrlExpiresAt: z.iso.datetime(),
+  }),
+  z.object({
+    authorized: z.literal(false),
+    /** What an update check would return now instead of this release. */
+    reason: z.enum([
+      'superseded',
+      'up_to_date',
+      'no_eligible_update',
+      'unsupported_target',
+      'current_release_revoked',
+    ]),
+  }),
+]);
+export type AuthorizeUpdateResponse = z.infer<typeof AuthorizeUpdateResponseSchema>;

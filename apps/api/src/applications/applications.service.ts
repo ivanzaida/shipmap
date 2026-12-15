@@ -7,6 +7,7 @@ import type {
   Page,
   PageQuery,
   UpdateApplicationRequest,
+  UpdateChannelRequest,
 } from '@shipmap/contracts';
 import { ApplicationEntity, ChannelEntity } from '@shipmap/database';
 import type { DataSource } from 'typeorm';
@@ -20,7 +21,7 @@ import { decodeCursor, toPage } from '../common/pagination';
 import { DATA_SOURCE } from '../providers';
 
 /** Every new application starts with this channel as its default. */
-const DEFAULT_CHANNEL = { slug: 'stable', name: 'Stable' } as const;
+const DEFAULT_CHANNEL = { slug: 'stable', name: 'Stable', visibility: 'public' } as const;
 
 @Injectable()
 export class ApplicationsService {
@@ -200,6 +201,7 @@ export class ApplicationsService {
             applicationId: application.id,
             slug: input.slug,
             name: input.name,
+            visibility: input.visibility,
           }),
         );
         await this.audit.record(manager, {
@@ -209,7 +211,12 @@ export class ApplicationsService {
           resourceType: 'channel',
           resourceId: channel.id,
           requestId: actor.requestId,
-          details: { applicationId: application.id, slug: channel.slug, name: channel.name },
+          details: {
+            applicationId: application.id,
+            slug: channel.slug,
+            name: channel.name,
+            visibility: channel.visibility,
+          },
         });
         return toChannel(channel);
       });
@@ -219,6 +226,39 @@ export class ApplicationsService {
       }
       throw error;
     }
+  }
+
+  async updateChannel(
+    actor: Actor,
+    channelId: string,
+    input: UpdateChannelRequest,
+  ): Promise<Channel> {
+    return this.dataSource.transaction(async (manager) => {
+      const { channel, application } = await this.access.requireChannel(
+        actor.principal,
+        channelId,
+        'applications.manage',
+        manager,
+      );
+      const before = { name: channel.name, visibility: channel.visibility };
+      if (input.name !== undefined) {
+        channel.name = input.name;
+      }
+      if (input.visibility !== undefined) {
+        channel.visibility = input.visibility;
+      }
+      const saved = await manager.save(channel);
+      await this.audit.record(manager, {
+        organizationId: application.organizationId,
+        actor: { type: 'user', id: actor.principal.userId },
+        action: 'channel.updated',
+        resourceType: 'channel',
+        resourceId: channel.id,
+        requestId: actor.requestId,
+        details: { before, after: { name: saved.name, visibility: saved.visibility } },
+      });
+      return toChannel(saved);
+    });
   }
 
   async getChannel(actor: Actor, channelId: string): Promise<Channel> {

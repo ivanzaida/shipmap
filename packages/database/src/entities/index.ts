@@ -5,16 +5,20 @@ import { AuditLogEntity } from './audit-log.entity';
 import { AuthSessionEntity } from './auth-session.entity';
 import { ChannelReleaseEntity } from './channel-release.entity';
 import { ChannelEntity } from './channel.entity';
+import { InstallationEntity } from './installation.entity';
 import { MembershipEntity } from './membership.entity';
 import { OrganizationEntity } from './organization.entity';
 import { OutboxEntity } from './outbox.entity';
 import { RefreshTokenEntity } from './refresh-token.entity';
 import { ReleaseEntity } from './release.entity';
+import { RolloutEntity } from './rollout.entity';
 import { SigningKeyEntity } from './signing-key.entity';
 import { SystemBootstrapEntity } from './system-bootstrap.entity';
 import { UserEntity } from './user.entity';
 
 export {
+  InstallationEntity,
+  RolloutEntity,
   ArtifactEntity,
   ChannelReleaseEntity,
   ReleaseEntity,
@@ -37,8 +41,12 @@ export type { UserStatus } from './user.entity';
 export type { ArtifactStatus } from './artifact.entity';
 export type { CreatorType, ReleaseStatusValue } from './release.entity';
 export type { SigningKeyStatus } from './signing-key.entity';
+export type { RolloutStatusValue } from './rollout.entity';
+export type { ChannelVisibility } from './channel.entity';
 
 export const ENTITIES = [
+  InstallationEntity,
+  RolloutEntity,
   ArtifactEntity,
   ChannelReleaseEntity,
   ReleaseEntity,

@@ -33,6 +33,13 @@ import { ReleasesService } from './releases/releases.service';
 import { SigningKeysController } from './signing-keys/signing-keys.controller';
 import { SigningKeysService } from './signing-keys/signing-keys.service';
 import { ARTIFACT_STORAGE, S3ArtifactStorage } from './storage/artifact-storage';
+import { DistributionService } from './distribution/distribution.service';
+import { InstallationsController } from './installations/installations.controller';
+import { InstallationsService } from './installations/installations.service';
+import { RolloutsController } from './rollouts/rollouts.controller';
+import { RolloutsService } from './rollouts/rollouts.service';
+import { ClientController } from './updates/client.controller';
+import { UpdatesService } from './updates/updates.service';
 import { API_CONFIG, CLOCK, DATA_SOURCE, REDIS, S3_CLIENT, systemClock } from './providers';
 import { createS3Client } from './s3-client';
 
@@ -47,6 +54,9 @@ import { createS3Client } from './s3-client';
     AuditController,
     SigningKeysController,
     ReleasesController,
+    RolloutsController,
+    InstallationsController,
+    ClientController,
   ],
   providers: [
     { provide: APP_FILTER, useClass: ErrorEnvelopeFilter },
@@ -120,6 +130,10 @@ import { createS3Client } from './s3-client';
     ReleasesService,
     ArtifactsService,
     ChannelReleasesService,
+    DistributionService,
+    RolloutsService,
+    InstallationsService,
+    UpdatesService,
     {
       provide: ARTIFACT_STORAGE,
       useFactory: (s3: ReturnType<typeof createS3Client>, config: ReturnType<typeof parseApiEnv>) =>

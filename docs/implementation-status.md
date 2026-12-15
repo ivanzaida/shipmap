@@ -4,12 +4,64 @@ Last updated: 2026-12-15
 
 ## Current milestone
 
-**M2 — Release and artifact management: complete at the API level.**
+**M3 — Client protocol and manual rollouts: complete at the API level.**
 
-M0 is complete; M1 and M2 are implemented in the API, schema, domain and
-tests, and pass against real PostgreSQL and RustFS. The dashboard still shows
-only the readiness panel (see "Next tasks"). M3 (client protocol and manual
-rollouts) has not been started.
+M0 is complete; M1–M3 are implemented in the API, schema, domain and tests,
+and pass against real PostgreSQL and RustFS. The dashboard still shows only
+the readiness panel (see "Next tasks"). M4 (Rust SDK, updater and CLI) has not
+been started.
+
+## Completed in M3
+
+- **Cohorts (HANDOVER §8):** `bucket = uint64_be(SHA256("shipmap-rollout-v1:"
+  - rolloutId + ":" + cohortSalt + ":" + installationId)[0..8]) % 10000`,
+eligible iff `bucket < percentageBps`, integer basis points only. Shared
+vectors in `docs/test-vectors/cohort-v1.json`(reproducible generator`scripts/generate-cohort-vectors.mjs`) verified by the TypeScript domain and
+by `shipmap-sdk::cohort` in Rust. Domain tests prove exact 0/10000 behavior,
+    determinism, monotonic inclusion and a statistically correct share.
+- **Rollout state machine (domain + DB trigger):** running ⇄ paused →
+  completed | cancelled | revoked; percentages only increase; a paused rollout
+  keeps its percentage; terminal rollouts never change; 10000 bps completes the
+  rollout and approves the release in the channel.
+- **Update selection (`selectUpdate`, pure domain function):** only published,
+  non-withdrawn releases with an artifact for the installation's exact target;
+  only versions with strictly higher SemVer precedence than the running one
+  (no downgrades, also when paused, revoked or after a channel move); the
+  active rollout's candidate only inside its cohort (paused rollouts keep
+  serving their cohort; cancelled ones do not); otherwise the channel baseline.
+  Results: `update_available`, `up_to_date`, `no_eligible_update`,
+  `unsupported_target`, `current_release_revoked` (with a recovery offer when a
+  newer safe release exists).
+- **Baselines:** derived, not stored — the highest-version release approved by
+  a completed rollout in the channel that is still published and not
+  withdrawn. Revocation or withdrawal of the baseline therefore falls back to
+  the previous approved release, or to "no update".
+- **Schema (migration `CreateInstallationsAndRollouts1797552000000`):**
+  `installations` (credential hash, target, version, channel; composite FKs
+  keep the channel and organization consistent), `rollouts` (cohort salt,
+  baseline, state) with a partial unique index allowing one running/paused
+  rollout per channel, `channels.visibility` (public/private; default channels
+  are public) and `channel_releases.approved_at`. Triggers forbid undoing a
+  withdrawal or approval and enforce rollout transitions.
+- **Client protocol (`/v1/client`):** public, rate-limited installation
+  registration (default or public channel only; private channels need admin
+  assignment) returning a one-time `smi_…` credential stored as a SHA-256 hash;
+  `updates/check` (target from the registration, body target must match,
+  throttled last-seen/version writes, decision and offer content read in one
+  REPEATABLE READ snapshot, short-lived presigned download URL,
+  `Cache-Control: no-store`); `updates/authorize` rechecks that the release is
+  still the offer before install. Installation credentials work only on client
+  routes, and user/API-key credentials do not work there.
+- **Manual rollouts and withdrawal:** start (promotes into the channel if
+  needed; must be newer than the baseline; channel row lock plus the unique
+  index serialize concurrent starts), advance, pause, resume, cancel, channel
+  distribution view, and per-channel withdrawal that cancels the release's
+  active rollout without revoking it globally. Global revocation now marks the
+  release's active rollouts `revoked`.
+- **Installations administration:** list (metrics.read), assign to any channel
+  including private ones, and delete (revokes the credential), all audited.
+- **Configuration:** `DOWNLOAD_URL_TTL_SECONDS`,
+  `REGISTRATION_RATE_LIMIT_PER_HOUR`, `LAST_SEEN_WRITE_INTERVAL_SECONDS`.
 
 ## Completed in M2
 
@@ -175,6 +227,33 @@ rollouts) has not been started.
   manages releases, channels and rollouts. The CLI is an optional post-build
   release-operations client, not a build tool.
 
+## M3 verification performed
+
+Same environment as M2 (PostgreSQL 17 and RustFS 1.0.7 in Docker).
+
+| Check                                                       | Result                                                                                                                          |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run lint`, `npm run format:check`, `npm run typecheck` | Passed                                                                                                                          |
+| `npm test` with `TEST_DATABASE_URL` and `TEST_S3_*`         | Passed: 286 tests (contracts 9, domain 161, database integration 22, API 91 incl. 21 M1, 24 M2 and 22 M3 integration, worker 3) |
+| `cargo fmt` / `cargo clippy -D warnings` / `cargo test`     | Passed: 9 Rust tests, including the shared cohort and manifest vectors                                                          |
+| Migration round trip on `shipmap_test`                      | `revert` → `run` of the M3 migration succeeded                                                                                  |
+| Mutation checks                                             | Allowing equal-version offers failed 3 domain and 6 M3 tests; ignoring the cohort failed 2 domain and 3 M3 tests; reverted      |
+| `npm run build`                                             | Packages, API and worker built; web `vite build` still fails with the environmental esbuild temp-file error                     |
+
+The M3 suite (`apps/api/src/m3.integration.test.ts`) registers a fleet of 20
+installations and checks, at 0, 2500, 5000 and 7500 bps, that the set offered
+the candidate equals exactly the set the cohort function selects with the
+rollout's stored salt, and that it only grows. It also covers registration
+rules and rate limiting, credential separation, target validation,
+baseline-at-100% with a downloaded artifact whose digest and signed manifest
+verify, pause/resume/advance/cancel rules, no downgrades, completion and
+baseline replacement, not-newer-than-baseline rejection, revocation fallback
+and recovery offers, revocation of an active rollout, withdrawal (including of
+the baseline), authorize/superseded/revoked, unsupported targets, five
+concurrent rollout starts with exactly one winner, private-channel assignment,
+installation deletion and cross-tenant probes of every rollout and
+installation route.
+
 ## M2 verification performed
 
 Run on Windows with Node.js 24.13.1 against the Docker Compose PostgreSQL 17
@@ -287,8 +366,13 @@ database, Redis and storage all `ok`.
   install are M4; there is no TUF-style metadata freshness (ADR 0004).
 - Adding a member by email reveals whether that email already has an account
   on the instance (no activation token is returned for existing accounts).
-- No rollout, client update, update-attempt or metrics endpoints exist yet;
-  these are M3–M6 work.
+- M3 gaps: no update-attempt reporting or metrics (M5) and no automatic,
+  scheduled or health-gated rollouts (M6); private channels have no scoped
+  enrollment tokens yet (only admin assignment); registration has a per-IP rate
+  limit but no per-application quota; behind a reverse proxy the API must be
+  configured to see real client IPs for that limit to be meaningful; a release
+  revoked after an update check can still be downloaded through an already
+  issued URL until it expires (`authorize` rechecks before install).
 - The local verification used a temporary PostgreSQL instance created outside
   the project (data and logs under the git-ignored `.tmp/`), not a production
   setup.
@@ -329,11 +413,10 @@ its temp files (see verification).
 
 ## Next tasks
 
-1. M3: installation registration and credentials, the deterministic cohort
-   function with TypeScript/Rust test vectors, baseline selection, manual
-   rollouts (start, increase, pause, resume, cancel), channel withdrawal,
-   update check/authorize endpoints issuing presigned download URLs, and
-   concurrent rollout start protection.
+1. M4: Rust SDK client (registration, update check, authorize), artifact
+   download with manifest/digest verification before install, one real
+   platform adapter (Windows MSI), next-launch success confirmation, and the
+   post-build release-operations CLI.
 2. Follow-ups: dashboard sign-in and management screens; password change and
    user disabling; `RedisRateLimiter` integration test; garbage collection of
    orphaned staging/artifact objects; moving large-artifact hashing to the

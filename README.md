@@ -20,9 +20,9 @@ releases, channels and rollouts. Shipmap does not build, package or modify
 artifacts or configure CI (see
 [ADR 0007](docs/adr/0007-outside-build-pipeline.md)).
 
-> **Status:** M0 foundation, the M1 identity/tenancy API and the M2 release
-> and artifact API are implemented. Rollouts, the client protocol, the SDK and
-> metrics arrive in milestones M3–M6. See [docs/implementation-status.md](docs/implementation-status.md)
+> **Status:** M0 foundation and the M1–M3 APIs (identity and tenancy, releases
+> and artifacts, client protocol and manual rollouts) are implemented. The SDK,
+> updater and CLI, telemetry and automatic rollouts arrive in milestones M4–M6. See [docs/implementation-status.md](docs/implementation-status.md)
 > for what exists, what was verified, and what is next.
 
 Product intent lives in [HANDOVER.md](HANDOVER.md); binding architecture
@@ -123,6 +123,22 @@ Shipmap; Shipmap never builds anything (ADR 0007). With a CI API key
 
 Published releases and finalized artifacts are immutable, enforced by the
 API and by database triggers.
+
+## Rolling out and serving updates (M3)
+
+- `POST /v1/channels/:channelId/rollouts` with `{releaseId, percentageBps}`
+  starts a manual rollout (one active rollout per channel). Raise it with
+  `POST /v1/rollouts/:id/advance`; `pause`, `resume` and `cancel` are separate
+  actions. At `10000` bps the rollout completes and the release becomes the
+  channel baseline. `POST /v1/channels/:channelId/releases/:releaseId/withdraw`
+  stops distribution in one channel without revoking the release.
+- Desktop clients register with the public application id at
+  `POST /v1/client/installations` and keep the one-time `smi_…` credential.
+  `POST /v1/client/updates/check` returns a signed manifest, artifact digest
+  and short-lived download URL (or an explicit no-update status); call
+  `POST /v1/client/updates/authorize` right before installing. Clients must
+  verify the manifest with a pinned key and the artifact's SHA-256 before
+  installing anything.
 
 ## Root commands
 

@@ -4,13 +4,15 @@ import { ApiError } from '../common/api-error';
 import { IS_PUBLIC } from '../common/public.decorator';
 import { getRequestContext, type ContextRequest } from '../common/request-context';
 import { ApiKeysService } from '../api-keys/api-keys.service';
+import { InstallationsService } from '../installations/installations.service';
 import { AuthService } from './auth.service';
 
 const BEARER = /^Bearer ([A-Za-z0-9._~+/-]+=*)$/;
 
 /**
  * Global guard: every route requires either a valid access token bound to a
- * live session or a valid CI API key (`shm_…`), unless it is marked
+ * live session, a valid CI API key (`shm_…`) or an installation credential
+ * (`smi_…`), unless it is marked
  * `@Public()`. Routes then decide which principal kinds they accept.
  */
 @Injectable()
@@ -19,6 +21,7 @@ export class AuthGuard implements CanActivate {
     private readonly reflector: Reflector,
     private readonly auth: AuthService,
     private readonly apiKeys: ApiKeysService,
+    private readonly installations: InstallationsService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -35,6 +38,17 @@ export class AuthGuard implements CanActivate {
     const token = match?.[1];
     if (!token) {
       throw ApiError.unauthorized();
+    }
+    if (token.startsWith('smi_')) {
+      const installation = await this.installations.authenticate(token);
+      if (!installation) {
+        throw ApiError.unauthorized(
+          'invalid_installation_credential',
+          'Installation credential is invalid',
+        );
+      }
+      getRequestContext(request).principal = installation;
+      return true;
     }
     if (token.startsWith('shm_')) {
       const apiKey = await this.apiKeys.verify(token);

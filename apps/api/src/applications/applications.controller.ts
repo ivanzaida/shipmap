@@ -4,6 +4,7 @@ import {
   CreateChannelRequestSchema,
   PageQuerySchema,
   UpdateApplicationRequestSchema,
+  UpdateChannelRequestSchema,
   type Application,
   type Channel,
   type Page,
@@ -71,6 +72,19 @@ export class ApplicationsController {
       actor,
       appId,
       parseInput(CreateChannelRequestSchema, body),
+    );
+  }
+
+  @Patch('channels/:channelId')
+  updateChannel(
+    @CurrentActor() actor: Actor,
+    @Param('channelId', uuidParam('channelId')) channelId: string,
+    @Body() body: unknown,
+  ): Promise<Channel> {
+    return this.applications.updateChannel(
+      actor,
+      channelId,
+      parseInput(UpdateChannelRequestSchema, body),
     );
   }
 

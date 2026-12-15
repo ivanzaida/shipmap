@@ -3,7 +3,10 @@
  * NestJS, TypeORM or transport concerns.
  */
 export * from './authorization';
+export * from './cohort';
 export * from './identifiers';
 export * from './manifest';
 export * from './releases';
+export * from './rollouts';
+export * from './selection';
 export * from './versions';

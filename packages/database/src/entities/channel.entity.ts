@@ -6,6 +6,8 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 
+export type ChannelVisibility = 'public' | 'private';
+
 @Entity({ name: 'channels' })
 export class ChannelEntity {
   @PrimaryGeneratedColumn('uuid')
@@ -19,6 +21,10 @@ export class ChannelEntity {
 
   @Column({ type: 'varchar', length: 200 })
   name!: string;
+
+  /** Public channels may be chosen by clients at registration; private ones only by admins. */
+  @Column({ type: 'varchar', length: 16, default: 'private' })
+  visibility!: ChannelVisibility;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz', precision: 3 })
   createdAt!: Date;

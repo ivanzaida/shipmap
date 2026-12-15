@@ -6,6 +6,8 @@ import {
   type ApiKeyScopeName,
   type Artifact,
   type ChannelRelease,
+  type Installation,
+  type Rollout,
   type Release,
   type SigningKey,
   type Application,
@@ -20,6 +22,8 @@ import type {
   ApplicationEntity,
   ArtifactEntity,
   ChannelReleaseEntity,
+  InstallationEntity,
+  RolloutEntity,
   ReleaseEntity,
   SigningKeyEntity,
   AuditLogEntity,
@@ -69,6 +73,7 @@ export function toChannel(entity: ChannelEntity): Channel {
     applicationId: entity.applicationId,
     slug: entity.slug,
     name: entity.name,
+    visibility: entity.visibility,
     createdAt: entity.createdAt.toISOString(),
   };
 }
@@ -178,5 +183,37 @@ export function toChannelRelease(
     promotedAt: entity.promotedAt.toISOString(),
     withdrawnAt: entity.withdrawnAt?.toISOString() ?? null,
     offerable: isOfferable(release.status, entity.withdrawnAt),
+  };
+}
+
+export function toRollout(entity: RolloutEntity, version: string): Rollout {
+  return {
+    id: entity.id,
+    applicationId: entity.applicationId,
+    channelId: entity.channelId,
+    releaseId: entity.releaseId,
+    version,
+    baselineReleaseId: entity.baselineReleaseId,
+    status: entity.status,
+    percentageBps: entity.percentageBps,
+    createdAt: entity.createdAt.toISOString(),
+    pausedAt: entity.pausedAt?.toISOString() ?? null,
+    completedAt: entity.completedAt?.toISOString() ?? null,
+    endedAt: entity.endedAt?.toISOString() ?? null,
+    endReason: entity.endReason,
+  };
+}
+
+export function toInstallation(entity: InstallationEntity): Installation {
+  return {
+    id: entity.id,
+    channelId: entity.channelId,
+    platform: PlatformSchema.parse(entity.platform),
+    arch: ArchSchema.parse(entity.arch),
+    packageType: PackageTypeSchema.parse(entity.packageType),
+    currentVersion: entity.currentVersion,
+    sdkVersion: entity.sdkVersion,
+    createdAt: entity.createdAt.toISOString(),
+    lastSeenAt: entity.lastSeenAt.toISOString(),
   };
 }

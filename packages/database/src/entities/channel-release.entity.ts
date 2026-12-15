@@ -27,4 +27,11 @@ export class ChannelReleaseEntity {
 
   @Column({ name: 'withdrawn_at', type: 'timestamptz', nullable: true })
   withdrawnAt!: Date | null;
+
+  /**
+   * Set when a rollout of this release reached 100% in the channel. The
+   * channel baseline is the highest approved, offerable release.
+   */
+  @Column({ name: 'approved_at', type: 'timestamptz', nullable: true })
+  approvedAt!: Date | null;
 }

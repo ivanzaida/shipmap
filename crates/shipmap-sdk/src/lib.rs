@@ -1,8 +1,11 @@
 //! Shipmap client SDK.
 //!
-//! M0 establishes the crate boundary. Installation registration, update checks,
-//! verification and telemetry arrive in milestone M4; this crate must remain
+//! M3 adds the rollout cohort function shared with the server through test
+//! vectors. Installation registration, update checks, verification and
+//! update-attempt reporting arrive in milestone M4; this crate must remain
 //! independent of any UI framework.
+
+pub mod cohort;
 
 /// The version of this SDK crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

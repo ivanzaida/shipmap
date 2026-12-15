@@ -4,7 +4,8 @@ This document records assets, trust boundaries and threats for the MVP. It is
 expanded and updated as each milestone adds an attack surface. As of M2 the API
 exposes health probes, password authentication, tenant administration and the
 release intake routes (signing keys, drafts, artifact upload/finalize,
-publish, promote, revoke); no client update APIs exist yet.
+publish, promote, revoke), manual rollouts and the public client protocol
+(installation registration, update check and authorize).
 
 ## Assets
 
@@ -38,7 +39,7 @@ publish, promote, revoke); no client update APIs exist yet.
 | Malicious storage/CDN                 | Signatures bind artifact digests, not URLs; pinned trust keys; TLS; never verify against storage responses alone                                               | M2/M4                      |
 | Forged or replayed update reports     | Installation-authenticated reporting, attempt-id deduplication, strict built-in schemas, timestamp skew caps; update telemetry never drives security decisions | M3/M5                      |
 | Replay / downgrade                    | Highest-installed-version persisted locally; reject older versions; signed version and monotonic release rules                                                 | M2/M4                      |
-| Revoked-release race                  | Short-lived URLs, eligibility recheck before install, revocation stops new offers; documented offline residual risk                                            | M3/M4                      |
+| Revoked-release race                  | Short-lived URLs, eligibility recheck before install, revocation stops new offers; documented offline residual risk                                            | M3 server side done; M4    |
 | Object replacement                    | Immutable object keys, digest-verified finalize, no overwrites of published versions                                                                           | M2: implemented and tested |
 | Malicious installer paths             | Defensive path handling, size bounds, symlink/race protections in updater; OS code signing                                                                     | M4                         |
 | Denial of service                     | Request/batch limits, per-installation and per-app quotas/rate limits, bounded timeouts, connection pools                                                      | M1/M5                      |
@@ -82,6 +83,26 @@ publish, promote, revoke); no client update APIs exist yet.
   after a key compromise, revoke affected releases explicitly and ship a new
   version signed with a new pinned key.
 - Release-route audit entries record CI API keys as `api_key` actors.
+
+## M3 controls and residual risks
+
+- Installation registration is public. It is rate limited per client IP and
+  application, can be disabled per application, and can only join the default
+  or a public channel; private channels require admin assignment. There is no
+  per-application quota yet, and an attacker with many IPs can still create
+  installations.
+- Installation credentials (`smi_…`) are scoped to one installation, stored
+  hashed, accepted only on `/v1/client` routes and never on administrative or
+  release routes. They are not proof of a trusted device.
+- Update offers never downgrade, use only published, non-withdrawn releases
+  with a matching target, and draw cohorts from server-side salts the client
+  never sees. Clients cannot pick their channel or target in a check.
+- A revocation committed after a check does not invalidate an already issued
+  download URL; it expires after `DOWNLOAD_URL_TTL_SECONDS` and clients must
+  call `authorize` before installing. Offline installations cannot be
+  recalled.
+- Cohort eligibility is statistical: a small population at 10% can receive
+  more or fewer than 10% of installs.
 
 ## Residual risks (known from the handover)
 

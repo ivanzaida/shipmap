@@ -14,13 +14,16 @@ Instructions for AI agents working in this repository.
 
 ## Current phase
 
-M0 is complete and **M1 (identity, tenants and apps) and M2 (releases and
-artifacts) are implemented at the API level**. The dashboard sign-in is still
-pending; M3 (client protocol and manual rollouts) is next. Every new resource
+M0 is complete and **M1 (identity, tenants and apps), M2 (releases and
+artifacts) and M3 (client protocol and manual rollouts) are implemented at the
+API level**. The dashboard sign-in is still pending; M4 (SDK, updater and CLI)
+is next. Every new resource
 route must resolve its owning tenant through `AccessService` and be added to a
 cross-tenant probe list in the `apps/api/src/m*.integration.test.ts` suites.
-The signed manifest format is fixed by ADR 0009; never edit
-`docs/test-vectors/manifest-v1.json` to make an implementation pass. Do not
+The signed manifest format is fixed by ADR 0009 and the cohort function by
+HANDOVER §8; never edit the files in `docs/test-vectors/` to make an
+implementation pass. Update selection lives in the pure `selectUpdate` domain
+function; keep eligibility rules there, not in services. Do not
 start UI polish or speculative abstractions before a milestone calls for them.
 
 Product analytics, session tracking, custom events and crash reporting are out

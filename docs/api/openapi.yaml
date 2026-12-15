@@ -6,7 +6,9 @@ info:
     Shipmap HTTP contract. Health probes live at the root; everything else is
     under /v1. M1 adds authentication, organizations, memberships, applications,
     channels, CI API keys and the audit log; M2 adds signing keys, releases,
-    artifact uploads, signed publishing, promotion and revocation. Every /v1
+    artifact uploads, signed publishing, promotion and revocation; M3 adds
+    installation registration, the client update protocol under /v1/client
+    (installation credentials `smi_...`) and manual rollouts. Every /v1
     route except /v1/auth/* requires `Authorization: Bearer <token>`, where the
     token is a user access token or, on release routes only, a CI API key
     (`shm_...`) scoped to that application.
@@ -341,6 +343,23 @@ paths:
         '409': { $ref: '#/components/responses/Error' }
   /v1/channels/{channelId}:
     parameters: [{ $ref: '#/components/parameters/ChannelId' }]
+    patch:
+      operationId: updateChannel
+      summary: Rename a channel or change its visibility (owner/admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateChannelRequest' }
+      responses:
+        '200':
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Channel' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
     get:
       operationId: getChannel
       summary: Channel (applications.read)
@@ -650,12 +669,259 @@ paths:
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
+  /v1/client/installations:
+    post:
+      operationId: registerInstallation
+      summary: Register a desktop installation (public, rate limited)
+      description: Uses the public application id. Only the default channel or a public channel may be chosen; missing and private channels both return 422 channel_not_selectable. 403 registration_disabled. Rate limited per client IP and application.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterInstallationRequest' }
+      responses:
+        '201':
+          description: Registered; the credential is shown once.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RegisterInstallationResponse' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /v1/client/updates/check:
+    post:
+      operationId: checkForUpdate
+      summary: Resolve the update offer for this installation
+      description: Authenticated by the installation credential (smi_...). Application, channel and target come from the registration; the body only reports the running version. Only strictly newer versions with an artifact for the exact target are offered.
+      security: [{ installationAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateCheckRequest' }
+      responses:
+        '200':
+          description: Offer or explicit no-update status. Cache-Control no-store.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UpdateCheckResponse' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /v1/client/updates/authorize:
+    post:
+      operationId: authorizeUpdate
+      summary: Recheck an offer immediately before installing
+      security: [{ installationAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AuthorizeUpdateRequest' }
+      responses:
+        '200':
+          description: Authorized with a fresh download URL, or the reason it no longer applies.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthorizeUpdateResponse' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /v1/channels/{channelId}/rollouts:
+    parameters: [{ $ref: '#/components/parameters/ChannelId' }]
+    get:
+      operationId: listRollouts
+      summary: Rollouts of a channel, newest first (releases.read)
+      parameters:
+        [{ $ref: '#/components/parameters/Limit' }, { $ref: '#/components/parameters/Cursor' }]
+      responses:
+        '200':
+          description: Page of rollouts.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RolloutPage' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: startRollout
+      summary: Start a manual rollout (releases.publish; user session or CI API key of the application.)
+      description: Promotes the release into the channel if needed. 409 rollout_active (one active rollout per channel, also under concurrency), release_not_published, release_withdrawn, already_baseline, not_newer_than_baseline.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/StartRolloutRequest' }
+      responses:
+        '201':
+          description: Started (completed immediately at 10000 bps).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Rollout' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /v1/channels/{channelId}/distribution:
+    parameters: [{ $ref: '#/components/parameters/ChannelId' }]
+    get:
+      operationId: getChannelDistribution
+      summary: Current baseline and active rollout (releases.read)
+      responses:
+        '200':
+          description: Distribution state.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChannelDistribution' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/channels/{channelId}/releases/{releaseId}/withdraw:
+    parameters:
+      [{ $ref: '#/components/parameters/ChannelId' }, { $ref: '#/components/parameters/ReleaseId' }]
+    post:
+      operationId: withdrawRelease
+      summary: Stop distributing a release in one channel (releases.publish; user session or CI API key of the application.)
+      description: Cancels the release active rollout in the channel. Does not revoke the release globally; the channel baseline falls back to the previous approved release.
+      responses:
+        '204': { description: Withdrawn (idempotent). }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/rollouts/{rolloutId}:
+    parameters: [{ $ref: '#/components/parameters/RolloutId' }]
+    get:
+      operationId: getRollout
+      summary: Rollout (releases.read)
+      responses:
+        '200':
+          description: Rollout.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Rollout' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/rollouts/{rolloutId}/pause:
+    parameters: [{ $ref: '#/components/parameters/RolloutId' }]
+    post:
+      operationId: pauseRollout
+      summary: Pause expansion; eligible installations stay eligible
+      responses:
+        '200':
+          description: Paused.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Rollout' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /v1/rollouts/{rolloutId}/resume:
+    parameters: [{ $ref: '#/components/parameters/RolloutId' }]
+    post:
+      operationId: resumeRollout
+      summary: Resume a paused rollout
+      responses:
+        '200':
+          description: Running.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Rollout' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /v1/rollouts/{rolloutId}/advance:
+    parameters: [{ $ref: '#/components/parameters/RolloutId' }]
+    post:
+      operationId: advanceRollout
+      summary: Manually increase the percentage; 10000 completes the rollout
+      description: 409 percentage_not_increasing, rollout_not_running. Completion approves the release as channel baseline.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdvanceRolloutRequest' }
+      responses:
+        '200':
+          description: Advanced or completed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Rollout' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /v1/rollouts/{rolloutId}/cancel:
+    parameters: [{ $ref: '#/components/parameters/RolloutId' }]
+    post:
+      operationId: cancelRollout
+      summary: Cancel an active rollout
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EndRolloutRequest' }
+      responses:
+        '200':
+          description: Cancelled.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Rollout' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /v1/applications/{appId}/installations:
+    parameters: [{ $ref: '#/components/parameters/AppId' }]
+    get:
+      operationId: listInstallations
+      summary: Installations of an application (metrics.read, user session)
+      parameters:
+        [{ $ref: '#/components/parameters/Limit' }, { $ref: '#/components/parameters/Cursor' }]
+      responses:
+        '200':
+          description: Page of installations.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InstallationPage' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/installations/{installationId}:
+    parameters: [{ $ref: '#/components/parameters/InstallationId' }]
+    patch:
+      operationId: assignInstallationChannel
+      summary: Assign an installation to any channel, including private ones (owner/admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AssignInstallationChannelRequest' }
+      responses:
+        '200':
+          description: Updated installation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Installation' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteInstallation
+      summary: Delete an installation and its credential (owner/admin)
+      responses:
+        '204': { description: Deleted. }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
       bearerFormat: JWT
+    installationAuth:
+      type: http
+      scheme: bearer
+      description: Installation credential (smi_...) returned once by registration.
   parameters:
     OrgId: { name: orgId, in: path, required: true, schema: { type: string, format: uuid } }
     AppId: { name: appId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -667,6 +933,9 @@ components:
       { name: artifactId, in: path, required: true, schema: { type: string, format: uuid } }
     SigningKeyId:
       { name: signingKeyId, in: path, required: true, schema: { type: string, format: uuid } }
+    RolloutId: { name: rolloutId, in: path, required: true, schema: { type: string, format: uuid } }
+    InstallationId:
+      { name: installationId, in: path, required: true, schema: { type: string, format: uuid } }
     Limit:
       {
         name: limit,
@@ -687,6 +956,243 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/TokenPair' }
   schemas:
+    RegisterInstallationRequest:
+      type: object
+      required: [applicationId, platform, arch, packageType, currentVersion]
+      properties:
+        applicationId: { type: string, format: uuid }
+        platform: { type: string, enum: [windows, macos, linux] }
+        arch: { type: string, enum: [x86_64, aarch64] }
+        packageType:
+          {
+            type: string,
+            enum: [msi, msix, nsis, dmg, pkg, app-tar-gz, appimage, deb, rpm, tar-gz, zip],
+          }
+        currentVersion: { type: string, maxLength: 128 }
+        sdkVersion: { type: string, maxLength: 64 }
+        channel:
+          { type: string, description: Slug of a public channel; omit for the default channel. }
+    RegisterInstallationResponse:
+      type: object
+      required: [installationId, credential, channel]
+      properties:
+        installationId: { type: string, format: uuid }
+        credential: { type: string, pattern: '^smi_[0-9a-f]{32}_[A-Za-z0-9_-]{43}$' }
+        channel:
+          type: object
+          required: [id, slug]
+          properties:
+            id: { type: string, format: uuid }
+            slug: { type: string }
+    UpdateCheckRequest:
+      type: object
+      required: [currentVersion]
+      properties:
+        currentVersion: { type: string, maxLength: 128 }
+        sdkVersion: { type: string, maxLength: 64 }
+        platform: { type: string, enum: [windows, macos, linux] }
+        arch: { type: string, enum: [x86_64, aarch64] }
+        packageType:
+          {
+            type: string,
+            enum: [msi, msix, nsis, dmg, pkg, app-tar-gz, appimage, deb, rpm, tar-gz, zip],
+          }
+    UpdateOffer:
+      type: object
+      required:
+        [
+          status,
+          releaseId,
+          rolloutId,
+          version,
+          manifest,
+          signature,
+          keyId,
+          artifact,
+          downloadUrl,
+          downloadUrlExpiresAt,
+          currentReleaseRevoked,
+        ]
+      properties:
+        status: { type: string, const: update_available }
+        releaseId: { type: string, format: uuid }
+        rolloutId: { type: [string, 'null'], format: uuid }
+        version: { type: string }
+        manifest:
+          { type: string, description: Exact signed manifest bytes (ADR 0009), unpadded base64url. }
+        signature: { type: string }
+        keyId: { type: string }
+        artifact:
+          type: object
+          required: [platform, arch, packageType, size, sha256]
+          properties:
+            platform: { type: string }
+            arch: { type: string }
+            packageType: { type: string }
+            size: { type: integer }
+            sha256: { type: string }
+        downloadUrl:
+          {
+            type: string,
+            description: Short-lived presigned URL. Verify the manifest and digest before installing.,
+          }
+        downloadUrlExpiresAt: { $ref: '#/components/schemas/Timestamp' }
+        currentReleaseRevoked: { type: boolean }
+    UpdateCheckResponse:
+      oneOf:
+        - { $ref: '#/components/schemas/UpdateOffer' }
+        - type: object
+          required: [status]
+          properties:
+            status:
+              {
+                type: string,
+                enum: [up_to_date, no_eligible_update, unsupported_target, current_release_revoked],
+              }
+      discriminator: { propertyName: status }
+    AuthorizeUpdateRequest:
+      type: object
+      required: [releaseId]
+      properties:
+        releaseId: { type: string, format: uuid }
+    AuthorizeUpdateResponse:
+      oneOf:
+        - type: object
+          required: [authorized, releaseId, downloadUrl, downloadUrlExpiresAt]
+          properties:
+            authorized: { type: boolean, const: true }
+            releaseId: { type: string, format: uuid }
+            downloadUrl: { type: string }
+            downloadUrlExpiresAt: { $ref: '#/components/schemas/Timestamp' }
+        - type: object
+          required: [authorized, reason]
+          properties:
+            authorized: { type: boolean, const: false }
+            reason:
+              {
+                type: string,
+                enum:
+                  [
+                    superseded,
+                    up_to_date,
+                    no_eligible_update,
+                    unsupported_target,
+                    current_release_revoked,
+                  ],
+              }
+    Rollout:
+      type: object
+      required:
+        [
+          id,
+          applicationId,
+          channelId,
+          releaseId,
+          version,
+          baselineReleaseId,
+          status,
+          percentageBps,
+          createdAt,
+          pausedAt,
+          completedAt,
+          endedAt,
+          endReason,
+        ]
+      properties:
+        id: { type: string, format: uuid }
+        applicationId: { type: string, format: uuid }
+        channelId: { type: string, format: uuid }
+        releaseId: { type: string, format: uuid }
+        version: { type: string }
+        baselineReleaseId: { type: [string, 'null'], format: uuid }
+        status: { type: string, enum: [running, paused, completed, cancelled, revoked] }
+        percentageBps: { type: integer, minimum: 0, maximum: 10000 }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+        pausedAt: { type: [string, 'null'], format: date-time }
+        completedAt: { type: [string, 'null'], format: date-time }
+        endedAt: { type: [string, 'null'], format: date-time }
+        endReason: { type: [string, 'null'] }
+    StartRolloutRequest:
+      type: object
+      required: [releaseId, percentageBps]
+      properties:
+        releaseId: { type: string, format: uuid }
+        percentageBps: { type: integer, minimum: 0, maximum: 10000 }
+    AdvanceRolloutRequest:
+      type: object
+      required: [percentageBps]
+      properties:
+        percentageBps: { type: integer, minimum: 0, maximum: 10000 }
+    EndRolloutRequest:
+      type: object
+      properties:
+        reason: { type: string, minLength: 1, maxLength: 500 }
+    ChannelDistribution:
+      type: object
+      required: [channelId, baseline, activeRollout]
+      properties:
+        channelId: { type: string, format: uuid }
+        baseline:
+          oneOf:
+            - type: object
+              required: [releaseId, version]
+              properties:
+                releaseId: { type: string, format: uuid }
+                version: { type: string }
+            - { type: 'null' }
+        activeRollout:
+          oneOf: [{ $ref: '#/components/schemas/Rollout' }, { type: 'null' }]
+    Installation:
+      type: object
+      required:
+        [
+          id,
+          channelId,
+          platform,
+          arch,
+          packageType,
+          currentVersion,
+          sdkVersion,
+          createdAt,
+          lastSeenAt,
+        ]
+      properties:
+        id: { type: string, format: uuid }
+        channelId: { type: string, format: uuid }
+        platform: { type: string, enum: [windows, macos, linux] }
+        arch: { type: string, enum: [x86_64, aarch64] }
+        packageType:
+          {
+            type: string,
+            enum: [msi, msix, nsis, dmg, pkg, app-tar-gz, appimage, deb, rpm, tar-gz, zip],
+          }
+        currentVersion: { type: string }
+        sdkVersion: { type: [string, 'null'] }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+        lastSeenAt: { $ref: '#/components/schemas/Timestamp' }
+    AssignInstallationChannelRequest:
+      type: object
+      required: [channelId]
+      properties:
+        channelId: { type: string, format: uuid }
+    UpdateChannelRequest:
+      type: object
+      minProperties: 1
+      properties:
+        name: { $ref: '#/components/schemas/Name' }
+        visibility: { type: string, enum: [public, private] }
+    RolloutPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Rollout' } }
+        nextCursor: { type: [string, 'null'] }
+    InstallationPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Installation' } }
+        nextCursor: { type: [string, 'null'] }
     SigningKey:
       type: object
       required: [id, applicationId, keyId, name, publicKey, status, createdAt, revokedAt]
@@ -1018,12 +1524,13 @@ components:
           { type: string, format: uuid, description: Must be a channel of the same application. }
     Channel:
       type: object
-      required: [id, applicationId, slug, name, createdAt]
+      required: [id, applicationId, slug, name, visibility, createdAt]
       properties:
         id: { type: string, format: uuid }
         applicationId: { type: string, format: uuid }
         slug: { type: string }
         name: { type: string }
+        visibility: { type: string, enum: [public, private] }
         createdAt: { $ref: '#/components/schemas/Timestamp' }
     CreateChannelRequest:
       type: object
@@ -1031,6 +1538,7 @@ components:
       properties:
         slug: { $ref: '#/components/schemas/Slug' }
         name: { $ref: '#/components/schemas/Name' }
+        visibility: { type: string, enum: [public, private], default: private }
     ApiKey:
       type: object
       required: [id, applicationId, name, scopes, expiresAt, createdAt, lastUsedAt, revokedAt]

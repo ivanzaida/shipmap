@@ -1,0 +1,116 @@
+import { Injectable } from '@nestjs/common';
+import { ArchSchema, PackageTypeSchema, PlatformSchema } from '@shipmap/contracts';
+import {
+  ArtifactEntity,
+  ChannelReleaseEntity,
+  ReleaseEntity,
+  RolloutEntity,
+} from '@shipmap/database';
+import { compareVersions, type ArtifactTarget, type SelectableRelease } from '@shipmap/domain';
+import { In, type EntityManager } from 'typeorm';
+
+export interface ChannelSnapshot {
+  baseline: ReleaseEntity | null;
+  rollout: RolloutEntity | null;
+  rolloutRelease: ReleaseEntity | null;
+  rolloutWithdrawn: boolean;
+}
+
+/**
+ * Reads a channel's distribution state. The baseline is derived, not stored:
+ * the highest-version release that a completed rollout approved in the
+ * channel and that is still published and not withdrawn. Revoking or
+ * withdrawing the baseline therefore falls back to the previous approved
+ * release, or to "no update" when none is left (HANDOVER §7).
+ */
+@Injectable()
+export class DistributionService {
+  async baseline(manager: EntityManager, channelId: string): Promise<ReleaseEntity | null> {
+    const releases = await manager
+      .getRepository(ReleaseEntity)
+      .createQueryBuilder('r')
+      .innerJoin(ChannelReleaseEntity, 'cr', 'cr.release_id = r.id')
+      .where('cr.channel_id = :channelId', { channelId })
+      .andWhere('cr.approved_at IS NOT NULL')
+      .andWhere('cr.withdrawn_at IS NULL')
+      .andWhere("r.status = 'published'")
+      .getMany();
+    return releases.reduce<ReleaseEntity | null>(
+      (best, release) =>
+        !best || compareVersions(release.version, best.version) > 0 ? release : best,
+      null,
+    );
+  }
+
+  async activeRollout(
+    manager: EntityManager,
+    channelId: string,
+    lock = false,
+  ): Promise<RolloutEntity | null> {
+    const query = manager
+      .getRepository(RolloutEntity)
+      .createQueryBuilder('ro')
+      .where('ro.channel_id = :channelId', { channelId })
+      .andWhere("ro.status IN ('running', 'paused')");
+    if (lock) {
+      query.setLock('pessimistic_write');
+    }
+    return query.getOne();
+  }
+
+  async snapshot(manager: EntityManager, channelId: string): Promise<ChannelSnapshot> {
+    const [baseline, rollout] = await Promise.all([
+      this.baseline(manager, channelId),
+      this.activeRollout(manager, channelId),
+    ]);
+    if (!rollout) {
+      return { baseline, rollout: null, rolloutRelease: null, rolloutWithdrawn: false };
+    }
+    const [rolloutRelease, entry] = await Promise.all([
+      manager.findOneByOrFail(ReleaseEntity, { id: rollout.releaseId }),
+      manager.findOneBy(ChannelReleaseEntity, { channelId, releaseId: rollout.releaseId }),
+    ]);
+    return {
+      baseline,
+      rollout,
+      rolloutRelease,
+      rolloutWithdrawn: entry?.withdrawnAt !== null && entry?.withdrawnAt !== undefined,
+    };
+  }
+
+  /** Finalized artifact targets per release. */
+  async targets(
+    manager: EntityManager,
+    releaseIds: string[],
+  ): Promise<Map<string, ArtifactTarget[]>> {
+    const result = new Map<string, ArtifactTarget[]>(releaseIds.map((id) => [id, []]));
+    if (releaseIds.length === 0) {
+      return result;
+    }
+    const artifacts = await manager.find(ArtifactEntity, {
+      where: { releaseId: In(releaseIds), status: 'finalized' },
+    });
+    for (const artifact of artifacts) {
+      result.get(artifact.releaseId)?.push({
+        platform: PlatformSchema.parse(artifact.platform),
+        arch: ArchSchema.parse(artifact.arch),
+        packageType: PackageTypeSchema.parse(artifact.packageType),
+      });
+    }
+    return result;
+  }
+
+  selectable(
+    release: ReleaseEntity,
+    withdrawn: boolean,
+    targets: Map<string, ArtifactTarget[]>,
+  ): SelectableRelease {
+    return {
+      releaseId: release.id,
+      version: release.version,
+      status: release.status,
+      withdrawn,
+      targets: targets.get(release.id) ?? [],
+    };
+  }
+}

@@ -7,7 +7,7 @@ export interface UserPrincipal {
   sessionId: string;
 }
 
-/** A CI credential scoped to one application (used by publishing routes). */
+/** A CI credential scoped to one application (release routes only). */
 export interface ApiKeyPrincipal {
   kind: 'api_key';
   apiKeyId: string;
@@ -16,4 +16,17 @@ export interface ApiKeyPrincipal {
   scopes: readonly ApiKeyScope[];
 }
 
-export type Principal = UserPrincipal | ApiKeyPrincipal;
+/**
+ * A registered desktop installation (client protocol routes only). Not a human
+ * identity and not proof of a trusted device.
+ */
+export interface InstallationPrincipal {
+  kind: 'installation';
+  installationId: string;
+  applicationId: string;
+}
+
+/** Principals allowed on administrative and release routes. */
+export type AdminPrincipal = UserPrincipal | ApiKeyPrincipal;
+
+export type Principal = AdminPrincipal | InstallationPrincipal;

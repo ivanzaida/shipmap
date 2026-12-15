@@ -18,7 +18,7 @@ import {
   type Role,
 } from '@shipmap/domain';
 import type { DataSource, EntityManager } from 'typeorm';
-import type { Principal, UserPrincipal } from '../auth/principal';
+import type { AdminPrincipal, UserPrincipal } from '../auth/principal';
 import { ApiError } from '../common/api-error';
 import { DATA_SOURCE } from '../providers';
 
@@ -72,7 +72,7 @@ export class AccessService {
   }
 
   async requireApplication(
-    principal: Principal,
+    principal: AdminPrincipal,
     applicationId: string,
     permission: Permission,
     manager: EntityManager = this.dataSource.manager,
@@ -105,7 +105,7 @@ export class AccessService {
   }
 
   async requireChannel(
-    principal: Principal,
+    principal: AdminPrincipal,
     channelId: string,
     permission: Permission,
     manager: EntityManager = this.dataSource.manager,
@@ -129,7 +129,7 @@ export class AccessService {
    * caller's transaction, and authorizes against its application.
    */
   async requireRelease(
-    principal: Principal,
+    principal: AdminPrincipal,
     releaseId: string,
     permission: Permission,
     manager: EntityManager = this.dataSource.manager,
@@ -157,7 +157,7 @@ export class AccessService {
   }
 
   async requireArtifact(
-    principal: Principal,
+    principal: AdminPrincipal,
     artifactId: string,
     permission: Permission,
     manager: EntityManager = this.dataSource.manager,

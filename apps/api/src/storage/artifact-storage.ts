@@ -27,6 +27,12 @@ export interface PresignedUpload {
  */
 export interface ArtifactStorage {
   presignUpload(key: string, size: number, ttlSeconds: number, now: Date): Promise<PresignedUpload>;
+  /** Short-lived GET URL for a finalized object. */
+  presignDownload(
+    key: string,
+    ttlSeconds: number,
+    now: Date,
+  ): Promise<{ url: string; expiresAt: Date }>;
   /** Size of the object, or null when it does not exist. */
   size(key: string): Promise<number | null>;
   copy(sourceKey: string, destinationKey: string): Promise<void>;
@@ -60,6 +66,19 @@ export class S3ArtifactStorage implements ArtifactStorage {
       headers: { 'Content-Length': String(size) },
       expiresAt: new Date(now.getTime() + ttlSeconds * 1000),
     };
+  }
+
+  async presignDownload(
+    key: string,
+    ttlSeconds: number,
+    now: Date,
+  ): Promise<{ url: string; expiresAt: Date }> {
+    const url = await getSignedUrl(
+      this.presignClient,
+      new GetObjectCommand({ Bucket: this.bucket, Key: key }),
+      { expiresIn: ttlSeconds },
+    );
+    return { url, expiresAt: new Date(now.getTime() + ttlSeconds * 1000) };
   }
 
   async size(key: string): Promise<number | null> {

@@ -86,6 +86,9 @@ describe('parseApiEnv', () => {
     expect(env.S3_PUBLIC_ENDPOINT).toBeUndefined();
     expect(env.UPLOAD_URL_TTL_SECONDS).toBe(900);
     expect(env.MAX_ARTIFACT_SIZE_BYTES).toBe(4 * 1024 * 1024 * 1024);
+    expect(env.DOWNLOAD_URL_TTL_SECONDS).toBe(300);
+    expect(env.REGISTRATION_RATE_LIMIT_PER_HOUR).toBe(60);
+    expect(env.LAST_SEEN_WRITE_INTERVAL_SECONDS).toBe(300);
   });
 
   it('rejects a short or placeholder JWT secret', () => {

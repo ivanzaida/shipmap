@@ -11,7 +11,7 @@ import {
   type RevokeReleaseRequest,
   type UpdateReleaseRequest,
 } from '@shipmap/contracts';
-import { ArtifactEntity, ReleaseEntity, SigningKeyEntity } from '@shipmap/database';
+import { ArtifactEntity, ReleaseEntity, RolloutEntity, SigningKeyEntity } from '@shipmap/database';
 import {
   checkManifestAgainstRelease,
   checkPublish,
@@ -305,6 +305,16 @@ export class ReleasesService {
       release.revokedAt = now;
       release.revokeReason = input.reason;
       await manager.save(release);
+      // Stop every rollout of the release; channel baselines fall back to the
+      // previous approved release automatically (DistributionService).
+      const stopped = await manager
+        .createQueryBuilder()
+        .update(RolloutEntity)
+        .set({ status: 'revoked', pausedAt: null, endedAt: now, endReason: 'release revoked' })
+        .where('release_id = :releaseId', { releaseId: release.id })
+        .andWhere("status IN ('running', 'paused')")
+        .returning('id')
+        .execute();
       await this.audit.record(manager, {
         organizationId: application.organizationId,
         actor: auditActor(caller.principal),
@@ -312,7 +322,12 @@ export class ReleasesService {
         resourceType: 'release',
         resourceId: release.id,
         requestId: caller.requestId,
-        details: { applicationId: application.id, version: release.version, reason: input.reason },
+        details: {
+          applicationId: application.id,
+          version: release.version,
+          reason: input.reason,
+          revokedRollouts: stopped.affected ?? 0,
+        },
       });
       const views = await this.views(manager, [release]);
       return this.mustView(views, release.id);
