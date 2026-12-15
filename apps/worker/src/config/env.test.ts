@@ -1,0 +1,32 @@
+import { EnvironmentValidationError, parseWorkerEnv } from './env';
+
+function validEnv(): NodeJS.ProcessEnv {
+  return {
+    NODE_ENV: 'test',
+    DATABASE_URL: 'postgresql://shipmap:password@localhost:5432/shipmap',
+    REDIS_URL: 'redis://localhost:6379',
+  };
+}
+
+describe('parseWorkerEnv', () => {
+  it('parses a valid environment', () => {
+    expect(parseWorkerEnv(validEnv())).toEqual({
+      NODE_ENV: 'test',
+      DATABASE_URL: 'postgresql://shipmap:password@localhost:5432/shipmap',
+      REDIS_URL: 'redis://localhost:6379',
+    });
+  });
+
+  it('rejects a missing database URL', () => {
+    const source = validEnv();
+    delete source.DATABASE_URL;
+
+    expect(() => parseWorkerEnv(source)).toThrow(EnvironmentValidationError);
+  });
+
+  it('rejects an invalid Redis URL', () => {
+    expect(() => parseWorkerEnv({ ...validEnv(), REDIS_URL: 'not-a-url' })).toThrow(
+      EnvironmentValidationError,
+    );
+  });
+});

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+target/
+package-lock.json
+Cargo.lock
+.dsh-bundles/
+.tmp/
+design/
+HANDOVER.md

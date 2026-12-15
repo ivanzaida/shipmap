@@ -1,0 +1,41 @@
+{
+  "name": "@shipmap/database",
+  "version": "0.0.0",
+  "private": true,
+  "description": "TypeORM data source, entities and migrations for Shipmap",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "require": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --testTimeout=30000",
+    "migration:run": "tsx src/cli/migrate.ts run",
+    "migration:revert": "tsx src/cli/migrate.ts revert",
+    "migration:show": "tsx src/cli/migrate.ts show",
+    "migration:run:prod": "node dist/cli/migrate.js run",
+    "migration:revert:prod": "node dist/cli/migrate.js revert",
+    "migration:show:prod": "node dist/cli/migrate.js show"
+  },
+  "dependencies": {
+    "dotenv": "^16.6.1",
+    "pg": "^8.23.1",
+    "reflect-metadata": "^0.2.2",
+    "typeorm": "^0.3.31"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.7"
+  }
+}

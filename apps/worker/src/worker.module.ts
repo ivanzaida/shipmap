@@ -1,0 +1,32 @@
+import { Module } from '@nestjs/common';
+import { createAppDataSource } from '@shipmap/database';
+import Redis from 'ioredis';
+import { parseWorkerEnv, type WorkerEnv } from './config/env';
+import { DATA_SOURCE, REDIS, WORKER_CONFIG } from './providers';
+import { WorkerRuntime } from './worker-runtime.service';
+
+@Module({
+  providers: [
+    {
+      provide: WORKER_CONFIG,
+      useFactory: (): WorkerEnv => parseWorkerEnv(process.env),
+    },
+    {
+      provide: DATA_SOURCE,
+      useFactory: (config: WorkerEnv) => createAppDataSource(config.DATABASE_URL),
+      inject: [WORKER_CONFIG],
+    },
+    {
+      provide: REDIS,
+      useFactory: (config: WorkerEnv) =>
+        new Redis(config.REDIS_URL, {
+          lazyConnect: true,
+          connectTimeout: 3000,
+          maxRetriesPerRequest: 1,
+        }),
+      inject: [WORKER_CONFIG],
+    },
+    WorkerRuntime,
+  ],
+})
+export class WorkerModule {}

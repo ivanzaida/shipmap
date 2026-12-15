@@ -1,0 +1,125 @@
+# Shipmap
+
+**Ship, track and control your application releases.**
+
+Shipmap is a self-hostable, framework-agnostic release management and update
+distribution platform for desktop applications. One deployment can own multiple
+applications: publish signed releases, distribute them through channels,
+roll them out by deterministic installation cohorts, revoke problematic
+releases, and measure release adoption and update health.
+
+Product analytics, session tracking, custom events and crash reporting are
+deliberately out of scope; Shipmap keeps only the update lifecycle telemetry
+needed to operate updates and rollout health gates (see
+[ADR 0006](docs/adr/0006-update-only-telemetry.md)).
+
+Shipmap is also never part of the build pipeline. An external system (for
+example GitHub Actions) builds and platform-signs the installer and hands the
+ready artifact to Shipmap, which verifies the handoff, stores it and manages
+releases, channels and rollouts. Shipmap does not build, package or modify
+artifacts or configure CI (see
+[ADR 0007](docs/adr/0007-outside-build-pipeline.md)).
+
+> **Status:** M0 foundation is implemented. Identity, releases and rollouts
+> arrive in milestones M1–M6. See [docs/implementation-status.md](docs/implementation-status.md)
+> for what exists, what was verified, and what is next.
+
+Product intent lives in [HANDOVER.md](HANDOVER.md); binding architecture
+decisions are recorded under [docs/adr](docs/adr).
+
+## Requirements
+
+- Node.js 22.13 or newer and npm 10 or newer
+- Docker with the Compose plugin (local dependencies: PostgreSQL, Redis, S3)
+- A stable Rust toolchain (only for the `crates/` workspace)
+
+## Quick start
+
+```bash
+npm ci
+npm run setup          # creates .env with generated local secrets
+docker compose up -d   # PostgreSQL, Redis and an S3-compatible endpoint
+npm run db:migrate
+npm run dev            # API, worker and web dashboard
+```
+
+Then open:
+
+| URL                             | What                                                 |
+| ------------------------------- | ---------------------------------------------------- |
+| <http://localhost:5173>         | Web dashboard (minimal M0 API readiness view)        |
+| <http://localhost:3000/healthz> | API liveness                                         |
+| <http://localhost:3000/readyz>  | API readiness (PostgreSQL, Redis and storage bucket) |
+| <http://localhost:4566>         | Local S3-compatible endpoint                         |
+
+`npm run setup` refuses to overwrite an existing `.env`. The S3 endpoint is a
+LocalStack emulator for local development only; production deployments should
+set the `S3_*` variables to a real S3-compatible store (see
+[ADR 0005](docs/adr/0005-local-s3-emulator.md)).
+
+If the Docker daemon is not available, the unit tests and builds still run;
+database integration tests run only when `TEST_DATABASE_URL` points at a
+reachable PostgreSQL database with the migrations applied by the test suite.
+
+## Root commands
+
+| Command                                        | Purpose                                                                    |
+| ---------------------------------------------- | -------------------------------------------------------------------------- |
+| `npm run setup`                                | Create `.env` from `.env.example` with generated local secrets             |
+| `npm run build`                                | Build packages and all apps                                                |
+| `npm run typecheck`                            | Strict TypeScript check across every workspace                             |
+| `npm run lint`                                 | ESLint across the repository                                               |
+| `npm run format` / `npm run format:check`      | Prettier write / verify                                                    |
+| `npm test`                                     | Unit tests plus database integration tests when `TEST_DATABASE_URL` is set |
+| `npm run dev`                                  | Run API, worker and web in watch mode                                      |
+| `npm run db:migrate` / `db:revert` / `db:show` | Migration operations                                                       |
+| `npm run rust:fmt` / `rust:lint` / `rust:test` | Rust formatting, Clippy and tests                                          |
+
+## Repository layout
+
+```text
+apps/
+  api/                  # NestJS HTTP API (health/readiness in M0)
+  worker/               # background job runner (connection scaffold in M0)
+  web/                  # React, Vite, MUI, TanStack Query dashboard
+packages/
+  contracts/            # shared zod schemas and inferred types
+  domain/               # framework-independent domain logic (starts in M1)
+  database/             # TypeORM data source, entities and migrations
+crates/
+  shipmap-sdk/          # client SDK scaffold (M4)
+  shipmap-updater/      # updater scaffold (M4)
+  shipmap-cli/          # optional post-build release-operations CLI scaffold (M4)
+docs/
+  adr/                  # architecture decision records
+  api/openapi.yaml      # API contract, extended with each endpoint
+  implementation-status.md
+  threat-model.md
+infra/docker/           # container initialization and deployment assets
+scripts/                # repository tooling
+```
+
+The API owns authorization and domain invariants. PostgreSQL is the source of
+truth; Redis and the queue are scheduling infrastructure only. The Rust SDK is
+UI-independent and never installs unverified bytes.
+
+## Rust workspace
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+The M0 crates are scaffolds: argument parsing for the CLI and version
+constants for the libraries. Release, update and verification behavior arrives
+in milestone M4.
+
+## Documentation
+
+- [HANDOVER.md](HANDOVER.md) — product and engineering specification
+- [AGENTS.md](AGENTS.md) — instructions for AI agents working here
+- [docs/implementation-status.md](docs/implementation-status.md) — current state
+- [docs/adr](docs/adr) — architecture decision records
+- [docs/api/openapi.yaml](docs/api/openapi.yaml) — HTTP contract
+- [docs/threat-model.md](docs/threat-model.md) — assets, boundaries and threats

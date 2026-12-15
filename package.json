@@ -1,0 +1,44 @@
+{
+  "name": "shipmap",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Self-hostable release management and telemetry platform for desktop applications",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22.13.0",
+    "npm": ">=10.0.0"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "setup": "node scripts/setup-env.mjs",
+    "build": "npm run build:packages && npm run build -w @shipmap/api && npm run build -w @shipmap/worker && npm run build -w @shipmap/web",
+    "build:packages": "npm run build -w @shipmap/contracts && npm run build -w @shipmap/domain && npm run build -w @shipmap/database",
+    "typecheck": "npm run build:packages && npm run typecheck -w @shipmap/contracts && npm run typecheck -w @shipmap/domain && npm run typecheck -w @shipmap/database && npm run typecheck -w @shipmap/api && npm run typecheck -w @shipmap/worker && npm run typecheck -w @shipmap/web",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "npm run test -w @shipmap/contracts && npm run test -w @shipmap/domain && npm run test -w @shipmap/database && npm run test -w @shipmap/api && npm run test -w @shipmap/worker",
+    "predev": "npm run build:packages",
+    "dev": "concurrently -k -n api,worker,web -c blue,magenta,green \"npm run dev -w @shipmap/api\" \"npm run dev -w @shipmap/worker\" \"npm run dev -w @shipmap/web\"",
+    "db:migrate": "npm run migration:run -w @shipmap/database",
+    "db:revert": "npm run migration:revert -w @shipmap/database",
+    "db:show": "npm run migration:show -w @shipmap/database",
+    "rust:fmt": "cargo fmt --all -- --check",
+    "rust:lint": "cargo clippy --workspace --all-targets -- -D warnings",
+    "rust:test": "cargo test --workspace"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.19.5",
+    "concurrently": "^9.2.5",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "globals": "^16.5.0",
+    "prettier": "^3.10.3",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.76.0"
+  }
+}

@@ -1,0 +1,88 @@
+openapi: 3.1.0
+info:
+  title: Shipmap API
+  version: 0.1.0
+  description: |
+    Shipmap HTTP contract. M0 defines the liveness/readiness endpoints and the
+    standard error envelope. Business endpoints are added under /v1 as the
+    milestones that implement them land. Product analytics, custom events and
+    crash reporting are not part of this API; only update lifecycle telemetry
+    (update attempts) is collected for release and rollout metrics.
+servers:
+  - url: /
+paths:
+  /healthz:
+    get:
+      operationId: liveHealth
+      summary: Liveness probe
+      responses:
+        '200':
+          description: The API process is alive.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LiveHealth'
+  /readyz:
+    get:
+      operationId: readyHealth
+      summary: Readiness probe
+      responses:
+        '200':
+          description: PostgreSQL, Redis and the artifact storage bucket are reachable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadyHealth'
+        '503':
+          description: At least one dependency is unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadyHealth'
+components:
+  schemas:
+    DependencyStatus:
+      type: string
+      enum: [ok, error]
+    LiveHealth:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          const: ok
+    ReadyHealth:
+      type: object
+      additionalProperties: false
+      required: [status, checks]
+      properties:
+        status:
+          type: string
+          enum: [ok, error]
+        checks:
+          type: object
+          additionalProperties: false
+          required: [database, redis, storage]
+          properties:
+            database:
+              $ref: '#/components/schemas/DependencyStatus'
+            redis:
+              $ref: '#/components/schemas/DependencyStatus'
+            storage:
+              $ref: '#/components/schemas/DependencyStatus'
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [code, message, requestId]
+      properties:
+        code:
+          type: string
+          minLength: 1
+        message:
+          type: string
+          minLength: 1
+        requestId:
+          type: string
+          minLength: 1
+        details: {}

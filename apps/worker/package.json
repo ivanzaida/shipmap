@@ -1,0 +1,31 @@
+{
+  "name": "@shipmap/worker",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Shipmap background job worker",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "nest build",
+    "dev": "nest start --watch",
+    "start": "node dist/main.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "jest --runInBand"
+  },
+  "dependencies": {
+    "@nestjs/common": "^11.2.13",
+    "@nestjs/core": "^11.2.13",
+    "@shipmap/database": "0.0.0",
+    "dotenv": "^16.6.1",
+    "ioredis": "^5.11.1",
+    "reflect-metadata": "^0.2.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@nestjs/cli": "^11.0.24",
+    "@types/jest": "^29.5.14",
+    "@types/node": "^24.19.5",
+    "jest": "^29.7.0",
+    "ts-jest": "^29.4.15",
+    "typescript": "^5.9.3"
+  }
+}
