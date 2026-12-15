@@ -31,7 +31,7 @@ export class WorkerRuntime implements OnModuleInit, OnApplicationShutdown {
       await this.closeConnections();
       throw error;
     }
-    this.logger.log('Connected to PostgreSQL and Redis; no job processors are registered in M0');
+    this.logger.log('Connected to PostgreSQL and Redis');
   }
 
   async onApplicationShutdown(): Promise<void> {

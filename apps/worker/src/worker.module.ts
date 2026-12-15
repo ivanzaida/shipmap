@@ -3,6 +3,7 @@ import { createAppDataSource } from '@shipmap/database';
 import Redis from 'ioredis';
 import { parseWorkerEnv, type WorkerEnv } from './config/env';
 import { DATA_SOURCE, REDIS, WORKER_CONFIG } from './providers';
+import { RetentionJob } from './retention.job';
 import { WorkerRuntime } from './worker-runtime.service';
 
 @Module({
@@ -27,6 +28,7 @@ import { WorkerRuntime } from './worker-runtime.service';
       inject: [WORKER_CONFIG],
     },
     WorkerRuntime,
+    RetentionJob,
   ],
 })
 export class WorkerModule {}

@@ -59,6 +59,7 @@ export function testConfig(overrides: Partial<ApiEnv> = {}): ApiEnv {
     DOWNLOAD_URL_TTL_SECONDS: 300,
     REGISTRATION_RATE_LIMIT_PER_HOUR: 1000,
     LAST_SEEN_WRITE_INTERVAL_SECONDS: 300,
+    UPDATE_REPORT_RATE_LIMIT_PER_HOUR: 1000,
     CORS_ORIGINS: [],
     JWT_ACCESS_SECRET: 'integration-test-access-secret-0123456789',
     ACCESS_TOKEN_TTL_SECONDS: 900,

@@ -122,6 +122,7 @@ export class ApplicationsService {
       const before = {
         name: application.name,
         registrationEnabled: application.registrationEnabled,
+        updateReportingEnabled: application.updateReportingEnabled,
         defaultChannelId: application.defaultChannelId,
       };
       if (input.defaultChannelId !== undefined) {
@@ -142,6 +143,9 @@ export class ApplicationsService {
       if (input.registrationEnabled !== undefined) {
         application.registrationEnabled = input.registrationEnabled;
       }
+      if (input.updateReportingEnabled !== undefined) {
+        application.updateReportingEnabled = input.updateReportingEnabled;
+      }
       const saved = await manager.save(application);
       await this.audit.record(manager, {
         organizationId: application.organizationId,
@@ -155,6 +159,7 @@ export class ApplicationsService {
           after: {
             name: saved.name,
             registrationEnabled: saved.registrationEnabled,
+            updateReportingEnabled: saved.updateReportingEnabled,
             defaultChannelId: saved.defaultChannelId,
           },
         },

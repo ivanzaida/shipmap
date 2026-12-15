@@ -6,3 +6,4 @@ export * from './tenancy';
 export * from './releases';
 export * from './client';
 export * from './rollouts';
+export * from './telemetry';

@@ -14,6 +14,9 @@ describe('parseWorkerEnv', () => {
       NODE_ENV: 'test',
       DATABASE_URL: 'postgresql://shipmap:password@localhost:5432/shipmap',
       REDIS_URL: 'redis://localhost:6379',
+      TELEMETRY_RAW_RETENTION_DAYS: 90,
+      UPDATE_ATTEMPT_RETENTION_DAYS: 365,
+      RETENTION_INTERVAL_MINUTES: 60,
     });
   });
 

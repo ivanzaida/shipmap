@@ -372,3 +372,139 @@ fn refuses_insecure_endpoints_and_missing_trust() {
         Err(SdkError::InvalidConfig(_))
     ));
 }
+
+async fn reported_states(server: &MockServer) -> Vec<(String, String)> {
+    let mut states = Vec::new();
+    for request in server.received_requests().await.unwrap_or_default() {
+        if request.url.path() != "/v1/client/update-attempts" {
+            continue;
+        }
+        let body: serde_json::Value = serde_json::from_slice(&request.body).expect("json body");
+        for report in body["reports"].as_array().cloned().unwrap_or_default() {
+            states.push((
+                report["attemptId"].as_str().unwrap_or_default().to_owned(),
+                report["state"].as_str().unwrap_or_default().to_owned(),
+            ));
+        }
+    }
+    states
+}
+
+async fn mock_reports(server: &MockServer) {
+    Mock::given(method("POST"))
+        .and(path("/v1/client/update-attempts"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "accepted": 1, "duplicates": 0, "rejected": [], "reportingDisabled": false
+        })))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn reports_the_full_attempt_lifecycle_once_with_one_attempt_id() {
+    let server = MockServer::start().await;
+    let key = SigningKey::from_bytes(&[7; 32]);
+    mock_reports(&server).await;
+    mock_api(
+        &server,
+        offer_body(&key, &key, &server.uri(), "2.0.0"),
+        ARTIFACT,
+    )
+    .await;
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    let (client, _) = ShipmapClient::initialize(config(
+        &server.uri(),
+        &key,
+        dir.path(),
+        Version::new(1, 0, 0),
+    ))
+    .expect("init");
+    let UpdateCheck::Available(offer) = client.check_for_update().await.expect("check") else {
+        panic!("expected an offer");
+    };
+    let artifact = client.download(&offer, dir.path()).await.expect("download");
+    let attempt = client.begin_install(&artifact).await.expect("begin");
+    assert_eq!(client.queued_reports().await, 3);
+    drop(client);
+
+    let (client, _) = ShipmapClient::initialize(config(
+        &server.uri(),
+        &key,
+        dir.path(),
+        Version::new(2, 0, 0),
+    ))
+    .expect("init");
+    assert_eq!(client.flush_reports().await.expect("flush"), 4);
+    assert_eq!(client.queued_reports().await, 0);
+
+    let states = reported_states(&server).await;
+    assert_eq!(
+        states
+            .iter()
+            .map(|(_, state)| state.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "update.download.started",
+            "update.download.completed",
+            "update.install.started",
+            "update.install.succeeded"
+        ]
+    );
+    assert!(states.iter().all(|(id, _)| *id == attempt));
+}
+
+#[tokio::test]
+async fn reports_verification_failures_and_honors_the_opt_out() {
+    let server = MockServer::start().await;
+    let key = SigningKey::from_bytes(&[7; 32]);
+    mock_reports(&server).await;
+    mock_api(
+        &server,
+        offer_body(&key, &key, &server.uri(), "2.0.0"),
+        b"tampered bytes of same-ish size!",
+    )
+    .await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (client, _) = ShipmapClient::initialize(config(
+        &server.uri(),
+        &key,
+        dir.path(),
+        Version::new(1, 0, 0),
+    ))
+    .expect("init");
+    let UpdateCheck::Available(offer) = client.check_for_update().await.expect("check") else {
+        panic!("expected an offer");
+    };
+    assert!(client.download(&offer, dir.path()).await.is_err());
+    client.flush_reports().await.expect("flush");
+    let states: Vec<String> = reported_states(&server)
+        .await
+        .into_iter()
+        .map(|(_, s)| s)
+        .collect();
+    assert_eq!(
+        states,
+        ["update.download.started", "update.verification.failed"]
+    );
+
+    let quiet = MockServer::start().await;
+    mock_reports(&quiet).await;
+    mock_api(
+        &quiet,
+        offer_body(&key, &key, &quiet.uri(), "2.0.0"),
+        ARTIFACT,
+    )
+    .await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut opted_out = config(&quiet.uri(), &key, dir.path(), Version::new(1, 0, 0));
+    opted_out.report_update_attempts = false;
+    let (client, _) = ShipmapClient::initialize(opted_out).expect("init");
+    let UpdateCheck::Available(offer) = client.check_for_update().await.expect("check") else {
+        panic!("expected an offer");
+    };
+    let artifact = client.download(&offer, dir.path()).await.expect("download");
+    client.begin_install(&artifact).await.expect("begin");
+    assert_eq!(client.flush_reports().await.expect("flush"), 0);
+    assert!(reported_states(&quiet).await.is_empty());
+}

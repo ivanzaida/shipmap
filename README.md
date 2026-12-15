@@ -20,10 +20,10 @@ releases, channels and rollouts. Shipmap does not build, package or modify
 artifacts or configure CI (see
 [ADR 0007](docs/adr/0007-outside-build-pipeline.md)).
 
-> **Status:** M0–M4 are implemented: the API (identity and tenancy, releases
-> and artifacts, client protocol and manual rollouts) and the Rust SDK, updater
-> (Windows MSI adapter) and release-operations CLI. Update telemetry, metrics,
-> the dashboard and automatic rollouts arrive in milestones M5–M6. See [docs/implementation-status.md](docs/implementation-status.md)
+> **Status:** M0–M5 are implemented: the API (identity and tenancy, releases
+> and artifacts, client protocol, manual rollouts, update telemetry and release
+> metrics), the Rust SDK, updater (Windows MSI adapter) and CLI, and a
+> read-only dashboard. Automatic rollouts and hardening arrive in M6. See [docs/implementation-status.md](docs/implementation-status.md)
 > for what exists, what was verified, and what is next.
 
 Product intent lives in [HANDOVER.md](HANDOVER.md); binding architecture
@@ -140,6 +140,21 @@ API and by database triggers.
   `POST /v1/client/updates/authorize` right before installing. Clients must
   verify the manifest with a pinned key and the artifact's SHA-256 before
   installing anything.
+
+## Dashboard and metrics (M5)
+
+`npm run dev` serves the dashboard at <http://localhost:5173>; sign in with a
+Shipmap account (see "First sign-in"). It shows version adoption and update
+health with their denominators, releases, channel baselines and rollout
+eligibility, installations and the audit log.
+
+The SDK reports only the built-in update lifecycle (download, verification,
+install, next-launch outcome) to `POST /v1/client/update-attempts`; set
+`report_update_attempts = false` in `ShipmapConfig` to honor a user opt-out,
+or turn reporting off per application with
+`PATCH /v1/applications/:appId {"updateReportingEnabled": false}`. The worker
+deletes raw reports after `TELEMETRY_RAW_RETENTION_DAYS` (90) and attempts
+after `UPDATE_ATTEMPT_RETENTION_DAYS` (365).
 
 ## Root commands
 

@@ -62,6 +62,7 @@ export function toApplication(entity: ApplicationEntity): Application {
     slug: entity.slug,
     name: entity.name,
     registrationEnabled: entity.registrationEnabled,
+    updateReportingEnabled: entity.updateReportingEnabled,
     defaultChannelId: entity.defaultChannelId,
     createdAt: entity.createdAt.toISOString(),
   };

@@ -29,6 +29,10 @@ pub struct ShipmapConfig {
     pub download_timeout: Duration,
     /// Largest artifact the SDK will download, whatever the manifest says.
     pub max_artifact_size: u64,
+    /// Report built-in update lifecycle states (download, verification,
+    /// install) to Shipmap. Set to `false` to honor a user opt-out; nothing
+    /// else is ever reported (ADR 0006).
+    pub report_update_attempts: bool,
 }
 
 impl ShipmapConfig {
@@ -53,6 +57,7 @@ impl ShipmapConfig {
             request_timeout: Duration::from_secs(15),
             download_timeout: Duration::from_secs(30 * 60),
             max_artifact_size: 4 * 1024 * 1024 * 1024,
+            report_update_attempts: true,
         }
     }
 }

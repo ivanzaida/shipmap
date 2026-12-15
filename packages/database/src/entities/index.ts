@@ -13,10 +13,12 @@ import { RefreshTokenEntity } from './refresh-token.entity';
 import { ReleaseEntity } from './release.entity';
 import { RolloutEntity } from './rollout.entity';
 import { SigningKeyEntity } from './signing-key.entity';
+import { UpdateAttemptEntity } from './update-attempt.entity';
 import { SystemBootstrapEntity } from './system-bootstrap.entity';
 import { UserEntity } from './user.entity';
 
 export {
+  UpdateAttemptEntity,
   InstallationEntity,
   RolloutEntity,
   ArtifactEntity,
@@ -45,6 +47,7 @@ export type { RolloutStatusValue } from './rollout.entity';
 export type { ChannelVisibility } from './channel.entity';
 
 export const ENTITIES = [
+  UpdateAttemptEntity,
   InstallationEntity,
   RolloutEntity,
   ArtifactEntity,

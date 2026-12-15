@@ -9,12 +9,42 @@ use std::path::{Path, PathBuf};
 
 const STATE_FILE: &str = "shipmap-state.json";
 const MAX_COMPLETED_ATTEMPTS: usize = 32;
+/// Bound on unsent reports; the oldest are dropped first.
+pub const MAX_QUEUED_REPORTS: usize = 200;
+
+/// The attempt in progress, created when a download starts.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveAttempt {
+    pub attempt_id: String,
+    pub release_id: String,
+    pub rollout_id: Option<String>,
+    pub target_version: String,
+}
+
+/// An update lifecycle report waiting to be sent (built-in states only).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedReport {
+    pub attempt_id: String,
+    pub state: String,
+    pub occurred_at: String,
+    pub app_version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rollout_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingAttempt {
     pub attempt_id: String,
     pub release_id: String,
+    #[serde(default)]
+    pub rollout_id: Option<String>,
     pub target_version: String,
     pub started_at_unix: u64,
 }
@@ -48,6 +78,10 @@ pub struct SdkState {
     pub pending_attempt: Option<PendingAttempt>,
     #[serde(default)]
     pub completed_attempts: Vec<CompletedAttempt>,
+    #[serde(default)]
+    pub active_attempt: Option<ActiveAttempt>,
+    #[serde(default)]
+    pub report_queue: Vec<QueuedReport>,
 }
 
 impl SdkState {
@@ -58,6 +92,12 @@ impl SdkState {
             .len()
             .saturating_sub(MAX_COMPLETED_ATTEMPTS);
         self.completed_attempts.drain(..excess);
+    }
+
+    pub fn queue_report(&mut self, report: QueuedReport) {
+        self.report_queue.push(report);
+        let excess = self.report_queue.len().saturating_sub(MAX_QUEUED_REPORTS);
+        self.report_queue.drain(..excess);
     }
 }
 

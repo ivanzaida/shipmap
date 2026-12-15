@@ -34,6 +34,8 @@ export const ApiEnvSchema = z.object({
   REGISTRATION_RATE_LIMIT_PER_HOUR: z.coerce.number().int().min(1).max(100000).default(60),
   /** Minimum interval between last-seen writes for one installation. */
   LAST_SEEN_WRITE_INTERVAL_SECONDS: z.coerce.number().int().min(0).max(86400).default(300),
+  /** Update-attempt report requests per installation per hour (each up to 50 reports). */
+  UPDATE_REPORT_RATE_LIMIT_PER_HOUR: z.coerce.number().int().min(1).max(100000).default(120),
   CORS_ORIGINS: z
     .string()
     .default('http://localhost:5173')

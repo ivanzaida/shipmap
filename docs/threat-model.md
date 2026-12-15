@@ -37,7 +37,7 @@ publish, promote, revoke), manual rollouts and the public client protocol
 | Credential theft / replay             | Argon2id password hashes, short-lived access JWT, rotated hashed refresh tokens, hashed scoped API keys, rate limits                                           | M1: implemented and tested |
 | Malicious or tampered artifacts       | Ed25519 manifest signature over SHA-256 digest and length; server-side finalize verification; client verification before install                               | M4: implemented and tested |
 | Malicious storage/CDN                 | Signatures bind artifact digests, not URLs; pinned trust keys; TLS; never verify against storage responses alone                                               | M4: implemented and tested |
-| Forged or replayed update reports     | Installation-authenticated reporting, attempt-id deduplication, strict built-in schemas, timestamp skew caps; update telemetry never drives security decisions | M3/M5                      |
+| Forged or replayed update reports     | Installation-authenticated reporting, attempt-id deduplication, strict built-in schemas, timestamp skew caps; update telemetry never drives security decisions | M5: implemented and tested |
 | Replay / downgrade                    | Highest-installed-version persisted locally; reject older versions; signed version and monotonic release rules                                                 | M4: implemented and tested |
 | Revoked-release race                  | Short-lived URLs, eligibility recheck before install, revocation stops new offers; documented offline residual risk                                            | M3 server side done; M4    |
 | Object replacement                    | Immutable object keys, digest-verified finalize, no overwrites of published versions                                                                           | M2: implemented and tested |
@@ -119,6 +119,23 @@ publish, promote, revoke), manual rollouts and the public client protocol
 - Manifest signatures do not expire; there is no TUF-style freshness. A
   compromised server can withhold updates or replay an older still-valid
   offer, which the client rejects if it is not newer than what it runs.
+
+## M5 controls and residual risks
+
+- Update reports are authenticated per installation, limited to six built-in
+  states and a bounded error code, and reject any extra property; releases and
+  rollouts must belong to the installation's application. No PII, stack
+  traces or application-defined data can be stored (ADR 0006).
+- A client can still lie about its own attempts (for example report success
+  for failures) or register many installations to skew metrics. Metrics and
+  future health gates are operational signals only and never authorize
+  anything.
+- Ingest is bounded by batch size, request body size and a per-installation
+  rate limit; registration is rate limited per IP. There is no per-application
+  ingest quota yet.
+- The dashboard keeps the refresh token in `sessionStorage`, readable by
+  script in the dashboard origin; an XSS in the dashboard could steal it. The
+  dashboard renders only API data through React (no raw HTML).
 
 ## Residual risks (known from the handover)
 

@@ -12,6 +12,7 @@ pub mod cohort;
 mod config;
 mod error;
 pub mod state;
+mod time;
 
 pub use client::{LaunchReport, ShipmapClient, UpdateCheck, UpdateOffer};
 pub use config::ShipmapConfig;

@@ -23,6 +23,10 @@ export class ApplicationEntity {
   @Column({ name: 'registration_enabled', type: 'boolean', default: true })
   registrationEnabled!: boolean;
 
+  /** Per-application control for update-attempt reporting (ADR 0006). */
+  @Column({ name: 'update_reporting_enabled', type: 'boolean', default: true })
+  updateReportingEnabled!: boolean;
+
   @Column({ name: 'default_channel_id', type: 'uuid', nullable: true })
   defaultChannelId!: string | null;
 

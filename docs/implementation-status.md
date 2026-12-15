@@ -4,13 +4,63 @@ Last updated: 2026-12-15
 
 ## Current milestone
 
-**M4 — SDK, updater and CLI: complete.**
+**M5 — Update telemetry, dashboard and release metrics: complete.**
 
-M0–M4 are implemented and pass against real PostgreSQL and RustFS, including
-an end-to-end run where the CLI publishes signed releases and the Rust SDK
-updates an installation from 1.0.0 to 2.0.0. The dashboard still shows only
-the readiness panel (see "Next tasks"). M5 (update telemetry, dashboard and
-metrics) has not been started.
+M0–M5 are implemented and pass against real PostgreSQL and RustFS. The
+dashboard has sign-in and read-only views and was checked in a real browser.
+M6 (automatic rollouts and hardening) has not been started.
+
+## Completed in M5
+
+- **Domain (`telemetry.ts`):** the six built-in update lifecycle states
+  (ADR 0006), their progress ranks and terminal outcomes
+  (`install.succeeded` = succeeded; `install.failed` and
+  `verification.failed` = failed), and a pure `mergeAttempt` projection that
+  is independent of duplicates and arrival order. If one attempt reports both
+  outcomes, the earliest terminal report wins (ties prefer failure), so every
+  attempt counts once. Client timestamps more than 5 minutes ahead are clamped
+  to the receive time; reports older than 30 days are rejected. Rates are
+  integer basis points and `null` without a denominator. Property tests fold
+  every permutation, with duplicates, to the same projection.
+- **Schema (migration `CreateUpdateTelemetry1797638400000`):** append-only
+  `update_attempt_reports` (unique installation + attempt + state, CHECKed
+  states and bounded error codes), the `update_attempts` projection (one row
+  per attempt, at most one outcome), tenant ids on both, cascade removal with
+  the installation, indexes for window queries, and
+  `applications.update_reporting_enabled`.
+- **Ingest (`POST /v1/client/update-attempts`):** installation credential only;
+  strict schema that rejects any extra property; at most 50 reports per
+  request; per-installation request rate limit; release and rollout ids must
+  belong to the installation's application (and the rollout to the release),
+  otherwise the report is rejected individually; one multi-row insert with
+  `ON CONFLICT DO NOTHING`, then each attempt's projection is folded under a
+  row lock in a consistent order. Responses report accepted, duplicate and
+  rejected reports. Applications can turn reporting off.
+- **Metrics (`GET /v1/applications/:appId/metrics/overview|updates`):** user
+  sessions with `metrics.read` only. Overview: active installations in the
+  window (the denominator), registered installations, version adoption with
+  shares, platforms and channels. Updates: terminal attempts (denominator),
+  succeeded/failed with rates, pending and overdue (silent > 24 h) attempts,
+  per-release breakdown and top error codes, filterable by release or
+  rollout. Every response carries its window and generation time.
+- **Retention:** `purgeExpiredTelemetry` deletes raw reports (default 90 days)
+  and attempts (default 365 days after their last report) in bounded batches;
+  the worker runs it at startup and every `RETENTION_INTERVAL_MINUTES`,
+  never overlapping.
+- **SDK:** each download starts an attempt; the SDK queues
+  `download.started|completed`, `verification.failed` (bounded error codes),
+  `install.started` and, on the next launch, `install.succeeded|failed`, all
+  with the same attempt id. The queue is persisted (bounded to 200), flushed in
+  batches of 50 before each update check, and disabled entirely by
+  `report_update_attempts = false` (user opt-out).
+- **Dashboard (`apps/web`):** sign-in (access token in memory, single-use
+  refresh token in `sessionStorage`, one shared refresh on 401), organization
+  and application switchers, Overview (window 1/7/30 days, adoption with
+  denominators, update health), Releases, Channels (baseline and rollout
+  eligibility, labelled as eligibility, not adoption), Installations and Audit
+  (cursor pagination), with loading, error, empty and permission-denied
+  states and dates in the browser's time zone. Read-only: release, rollout and
+  settings mutations stay in the API/CLI.
 
 ## Completed in M4
 
@@ -259,6 +309,29 @@ by `shipmap-sdk::cohort` in Rust. Domain tests prove exact 0/10000 behavior,
   manages releases, channels and rollouts. The CLI is an optional post-build
   release-operations client, not a build tool.
 
+## M5 verification performed
+
+| Check                                                               | Result                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run lint`, `format:check`, `typecheck`                         | Passed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `npm test` with `TEST_DATABASE_URL`, `TEST_S3_*`, `TEST_RUST_E2E=1` | Passed: 316 tests (contracts 9, domain 168, database 27, API 107 incl. 12 M5 and 4 M4 end-to-end, worker 5)                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `cargo fmt` / `clippy -D warnings` / `cargo test`                   | Passed: 38 Rust tests                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `npm run build` (with `TMP`/`TEMP` in `target/tmp`)                 | Passed, including the web dashboard                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Mutation check                                                      | Making the latest terminal report overwrite the outcome failed 1 domain and 1 M5 test (concurrent conflicting reports); reverted                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Browser check                                                       | Dashboard served by Vite against the built API on the `shipmap_test` database with seeded data: wrong password shows an error; sign-in; Overview shows 6 active installations, adoption 50/33.3/16.7 % "of 6 active", success 83.3 % "5 of 6 finished attempts", 1 failure `msi_1603`; Releases shows the revoked 1.0.0 with its reason; Channels shows baseline 1.1.0 and a running 25 % rollout; Installations and Audit lists render; reload restores the session; sign-out clears the refresh token and returns to sign-in; no console errors besides the deliberate 401 |
+
+The M5 suite (`apps/api/src/m5.integration.test.ts`, 12 tests) covers
+order-independent and duplicate-safe ingestion, three concurrent requests with
+conflicting outcomes for one attempt (counted once), strict schema rejection
+(unknown states, extra properties, free-text error codes, batch bounds),
+foreign/mismatched release and rollout ids, stale and future timestamps, the
+per-installation rate limit, the per-application switch, credential
+separation, update metrics with denominators, pending and overdue attempts,
+adoption within the window, viewer/analyst/CI-key/foreign-member access, and
+60 concurrent batches (3000 reports) ingested in about 3 seconds locally with
+exact counts, then retried with every report reported as a duplicate and no
+change to the metrics.
+
 ## M4 verification performed
 
 | Check                                                                  | Result                                                                                                                                             |
@@ -427,6 +500,13 @@ database, Redis and storage all `ok`.
   install are M4; there is no TUF-style metadata freshness (ADR 0004).
 - Adding a member by email reveals whether that email already has an account
   on the instance (no activation token is returned for existing accounts).
+- M5 gaps: the dashboard is read-only (no release, rollout, member or key
+  management UI) and the permission-denied state was verified through the API
+  tests, not visually; the server does not yet record `update.check.completed`
+  / `update.offered` itself; telemetry per-application quotas beyond the
+  per-installation rate limit are not implemented; metrics are computed on
+  demand from indexed PostgreSQL tables (no pre-aggregation), which was only
+  exercised at test scale.
 - M4 gaps: only the Windows MSI adapter exists and it was not run against a
   real Windows Installer in automated tests (its command and pre-install
   re-verification are tested); no macOS/Linux adapters; the installation
@@ -481,11 +561,11 @@ None. In this development environment, builds that spawn native tools need
 
 ## Next tasks
 
-1. M5: idempotent update-attempt reporting (`POST /v1/client/update-attempts`)
-   and SDK upload of the queued attempts, deduplication and attempt
-   projection, retention, version-adoption and update-health metrics with
-   visible denominators, and the dashboard (sign-in plus release, rollout and
-   metrics views).
+1. M6: persisted rollout stages and policies, a worker scheduler with health
+   gates on update metrics (hold on insufficient or stale data, pause on
+   threshold breaches, idempotent transitions under retries and restarts),
+   dashboard rollout timeline and controls, revocation races, and backup /
+   restore and operational documentation.
 2. Follow-ups: dashboard sign-in and management screens; password change and
    user disabling; `RedisRateLimiter` integration test; garbage collection of
    orphaned staging/artifact objects; moving large-artifact hashing to the

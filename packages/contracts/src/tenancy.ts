@@ -99,6 +99,8 @@ export const ApplicationSchema = z.object({
   slug: z.string(),
   name: z.string(),
   registrationEnabled: z.boolean(),
+  /** Per-application control for update-attempt reporting (ADR 0006). */
+  updateReportingEnabled: z.boolean(),
   defaultChannelId: z.uuid().nullable(),
   createdAt: z.iso.datetime(),
 });
@@ -115,6 +117,7 @@ export const UpdateApplicationRequestSchema = z
   .object({
     name: DisplayNameSchema.optional(),
     registrationEnabled: z.boolean().optional(),
+    updateReportingEnabled: z.boolean().optional(),
     defaultChannelId: z.uuid().optional(),
   })
   .refine((value) => Object.values(value).some((field) => field !== undefined), {

@@ -1,0 +1,43 @@
+import type { DataSource } from 'typeorm';
+import type { WorkerEnv } from './config/env';
+import { RetentionJob } from './retention.job';
+
+const config: WorkerEnv = {
+  NODE_ENV: 'test',
+  DATABASE_URL: 'postgresql://x:y@localhost:5432/z',
+  REDIS_URL: 'redis://localhost:6379',
+  TELEMETRY_RAW_RETENTION_DAYS: 30,
+  UPDATE_ATTEMPT_RETENTION_DAYS: 120,
+  RETENTION_INTERVAL_MINUTES: 60,
+};
+
+describe('RetentionJob', () => {
+  const dataSource = {} as DataSource;
+
+  it('passes the configured retention windows to the purge', async () => {
+    const job = new RetentionJob(dataSource, config);
+    const purge = jest.fn().mockResolvedValue({ reportsDeleted: 3, attemptsDeleted: 1 });
+    job.purge = purge;
+    const now = new Date('2026-12-15T00:00:00Z');
+    await expect(job.runOnce(now)).resolves.toEqual({ reportsDeleted: 3, attemptsDeleted: 1 });
+    expect(purge).toHaveBeenCalledWith(dataSource, { rawReportDays: 30, attemptDays: 120 }, now);
+  });
+
+  it('never runs two purges at once and survives failures', async () => {
+    const job = new RetentionJob(dataSource, config);
+    let release: () => void = () => undefined;
+    job.purge = jest.fn(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ reportsDeleted: 0, attemptsDeleted: 0 });
+        }),
+    );
+    const first = job.runOnce();
+    await expect(job.runOnce()).resolves.toBeNull();
+    release();
+    await first;
+
+    job.purge = jest.fn().mockRejectedValue(new Error('db down'));
+    await expect(job.runOnce()).resolves.toBeNull();
+  });
+});

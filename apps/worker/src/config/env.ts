@@ -4,6 +4,11 @@ export const WorkerEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   DATABASE_URL: z.url(),
   REDIS_URL: z.url(),
+  /** Raw update-attempt reports are kept this many days (HANDOVER §11). */
+  TELEMETRY_RAW_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(90),
+  /** Update-attempt projections are kept this many days after their last report. */
+  UPDATE_ATTEMPT_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(365),
+  RETENTION_INTERVAL_MINUTES: z.coerce.number().int().min(1).max(1440).default(60),
 });
 
 export type WorkerEnv = z.infer<typeof WorkerEnvSchema>;

@@ -8,7 +8,8 @@ info:
     channels, CI API keys and the audit log; M2 adds signing keys, releases,
     artifact uploads, signed publishing, promotion and revocation; M3 adds
     installation registration, the client update protocol under /v1/client
-    (installation credentials `smi_...`) and manual rollouts. Every /v1
+    (installation credentials `smi_...`) and manual rollouts; M5 adds
+    idempotent update-attempt reporting and release metrics. Every /v1
     route except /v1/auth/* requires `Authorization: Bearer <token>`, where the
     token is a user access token or, on release routes only, a CI API key
     (`shm_...`) scoped to that application.
@@ -912,6 +913,62 @@ paths:
         '204': { description: Deleted. }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+  /v1/client/update-attempts:
+    post:
+      operationId: reportUpdateAttempts
+      summary: Report built-in update lifecycle states (idempotent batch)
+      description: Up to 50 reports per request; only the documented fields and states are accepted (ADR 0006). Reports are deduplicated by installation, attempt and state; each attempt's final outcome is counted once regardless of order. Releases and rollouts must belong to the installation's application (rejected per report otherwise). Timestamps more than 5 minutes in the future are clamped; reports older than 30 days are rejected. Rate limited per installation. When the application disabled update reporting, nothing is stored.
+      security: [{ installationAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReportUpdateAttemptsRequest' }
+      responses:
+        '200':
+          description: Per-batch result. Cache-Control no-store.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReportUpdateAttemptsResponse' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /v1/applications/{appId}/metrics/overview:
+    parameters:
+      [{ $ref: '#/components/parameters/AppId' }, { $ref: '#/components/parameters/WindowDays' }]
+    get:
+      operationId: getMetricsOverview
+      summary: Active installations and version adoption (metrics.read, user session)
+      description: Shares are relative to activeInstallations (installations seen in the window).
+      responses:
+        '200':
+          description: Overview.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MetricsOverview' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/applications/{appId}/metrics/updates:
+    parameters:
+      - { $ref: '#/components/parameters/AppId' }
+      - { $ref: '#/components/parameters/WindowDays' }
+      - { name: releaseId, in: query, required: false, schema: { type: string, format: uuid } }
+      - { name: rolloutId, in: query, required: false, schema: { type: string, format: uuid } }
+    get:
+      operationId: getUpdateMetrics
+      summary: Update success, failure and pending attempts (metrics.read, user session)
+      description: Rates use terminalAttempts (distinct attempts with a final outcome in the window) as denominator and are null when it is zero.
+      responses:
+        '200':
+          description: Update health.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UpdateMetrics' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
     bearerAuth:
@@ -936,6 +993,13 @@ components:
     RolloutId: { name: rolloutId, in: path, required: true, schema: { type: string, format: uuid } }
     InstallationId:
       { name: installationId, in: path, required: true, schema: { type: string, format: uuid } }
+    WindowDays:
+      {
+        name: windowDays,
+        in: query,
+        required: false,
+        schema: { type: integer, minimum: 1, maximum: 90, default: 7 },
+      }
     Limit:
       {
         name: limit,
@@ -956,6 +1020,165 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/TokenPair' }
   schemas:
+    UpdateAttemptReport:
+      type: object
+      additionalProperties: false
+      required: [attemptId, state, occurredAt, appVersion]
+      properties:
+        attemptId: { type: string, format: uuid }
+        state:
+          {
+            type: string,
+            enum:
+              [
+                update.download.started,
+                update.download.completed,
+                update.verification.failed,
+                update.install.started,
+                update.install.succeeded,
+                update.install.failed,
+              ],
+          }
+        occurredAt: { type: string, format: date-time }
+        appVersion: { type: string, maxLength: 128 }
+        releaseId: { type: string, format: uuid }
+        rolloutId: { type: string, format: uuid }
+        errorCode: { type: string, pattern: '^[a-z0-9_.-]{1,64}$' }
+    ReportUpdateAttemptsRequest:
+      type: object
+      additionalProperties: false
+      required: [reports]
+      properties:
+        sdkVersion: { type: string, maxLength: 64 }
+        reports:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items: { $ref: '#/components/schemas/UpdateAttemptReport' }
+    ReportUpdateAttemptsResponse:
+      type: object
+      required: [accepted, duplicates, rejected, reportingDisabled]
+      properties:
+        accepted: { type: integer }
+        duplicates: { type: integer }
+        rejected:
+          type: array
+          items:
+            type: object
+            required: [index, code]
+            properties:
+              index: { type: integer }
+              code: { type: string, enum: [too_old, unknown_release, unknown_rollout] }
+        reportingDisabled: { type: boolean }
+    MetricsWindow:
+      type: object
+      required: [from, to, days]
+      properties:
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        days: { type: integer }
+    MetricsOverview:
+      type: object
+      required:
+        [
+          applicationId,
+          generatedAt,
+          window,
+          activeInstallations,
+          registeredInstallations,
+          versions,
+          platforms,
+          channels,
+        ]
+      properties:
+        applicationId: { type: string, format: uuid }
+        generatedAt: { type: string, format: date-time }
+        window: { $ref: '#/components/schemas/MetricsWindow' }
+        activeInstallations:
+          { type: integer, description: Denominator for every share in this response. }
+        registeredInstallations: { type: integer }
+        versions:
+          type: array
+          items:
+            type: object
+            required: [version, installations, shareBps]
+            properties:
+              version: { type: string }
+              installations: { type: integer }
+              shareBps: { type: integer }
+        platforms:
+          type: array
+          items:
+            type: object
+            required: [platform, arch, installations]
+            properties:
+              platform: { type: string }
+              arch: { type: string }
+              installations: { type: integer }
+        channels:
+          type: array
+          items:
+            type: object
+            required: [channelId, slug, installations]
+            properties:
+              channelId: { type: string, format: uuid }
+              slug: { type: string }
+              installations: { type: integer }
+    UpdateMetrics:
+      type: object
+      required:
+        [
+          applicationId,
+          generatedAt,
+          window,
+          filter,
+          terminalAttempts,
+          succeeded,
+          failed,
+          successRateBps,
+          failureRateBps,
+          pendingAttempts,
+          overduePendingAttempts,
+          byRelease,
+          topErrors,
+        ]
+      properties:
+        applicationId: { type: string, format: uuid }
+        generatedAt: { type: string, format: date-time }
+        window: { $ref: '#/components/schemas/MetricsWindow' }
+        filter:
+          type: object
+          required: [releaseId, rolloutId]
+          properties:
+            releaseId: { type: [string, 'null'], format: uuid }
+            rolloutId: { type: [string, 'null'], format: uuid }
+        terminalAttempts: { type: integer, description: Denominator for the rates. }
+        succeeded: { type: integer }
+        failed: { type: integer }
+        successRateBps: { type: [integer, 'null'] }
+        failureRateBps: { type: [integer, 'null'] }
+        pendingAttempts: { type: integer }
+        overduePendingAttempts:
+          { type: integer, description: Pending attempts silent for more than 24 hours. }
+        byRelease:
+          type: array
+          items:
+            type: object
+            required: [releaseId, version, succeeded, failed, pending]
+            properties:
+              releaseId: { type: string, format: uuid }
+              version: { type: string }
+              succeeded: { type: integer }
+              failed: { type: integer }
+              pending: { type: integer }
+        topErrors:
+          type: array
+          items:
+            type: object
+            required: [errorCode, attempts]
+            properties:
+              errorCode: { type: string }
+              attempts: { type: integer }
     RegisterInstallationRequest:
       type: object
       required: [applicationId, platform, arch, packageType, currentVersion]
@@ -1498,13 +1721,25 @@ components:
         role: { $ref: '#/components/schemas/Role' }
     Application:
       type: object
-      required: [id, organizationId, slug, name, registrationEnabled, defaultChannelId, createdAt]
+      required:
+        [
+          id,
+          organizationId,
+          slug,
+          name,
+          registrationEnabled,
+          updateReportingEnabled,
+          defaultChannelId,
+          createdAt,
+        ]
       properties:
         id: { type: string, format: uuid }
         organizationId: { type: string, format: uuid }
         slug: { type: string }
         name: { type: string }
         registrationEnabled: { type: boolean }
+        updateReportingEnabled:
+          { type: boolean, description: Per-application control for update-attempt reporting. }
         defaultChannelId: { type: [string, 'null'], format: uuid }
         createdAt: { $ref: '#/components/schemas/Timestamp' }
     CreateApplicationRequest:
@@ -1520,6 +1755,7 @@ components:
       properties:
         name: { $ref: '#/components/schemas/Name' }
         registrationEnabled: { type: boolean }
+        updateReportingEnabled: { type: boolean }
         defaultChannelId:
           { type: string, format: uuid, description: Must be a channel of the same application. }
     Channel:

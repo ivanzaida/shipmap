@@ -40,6 +40,9 @@ import { RolloutsController } from './rollouts/rollouts.controller';
 import { RolloutsService } from './rollouts/rollouts.service';
 import { ClientController } from './updates/client.controller';
 import { UpdatesService } from './updates/updates.service';
+import { MetricsController } from './metrics/metrics.controller';
+import { MetricsService } from './metrics/metrics.service';
+import { TelemetryService } from './telemetry/telemetry.service';
 import { API_CONFIG, CLOCK, DATA_SOURCE, REDIS, S3_CLIENT, systemClock } from './providers';
 import { createS3Client } from './s3-client';
 
@@ -57,6 +60,7 @@ import { createS3Client } from './s3-client';
     RolloutsController,
     InstallationsController,
     ClientController,
+    MetricsController,
   ],
   providers: [
     { provide: APP_FILTER, useClass: ErrorEnvelopeFilter },
@@ -134,6 +138,8 @@ import { createS3Client } from './s3-client';
     RolloutsService,
     InstallationsService,
     UpdatesService,
+    TelemetryService,
+    MetricsService,
     {
       provide: ARTIFACT_STORAGE,
       useFactory: (s3: ReturnType<typeof createS3Client>, config: ReturnType<typeof parseApiEnv>) =>

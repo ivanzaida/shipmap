@@ -89,6 +89,7 @@ describe('parseApiEnv', () => {
     expect(env.DOWNLOAD_URL_TTL_SECONDS).toBe(300);
     expect(env.REGISTRATION_RATE_LIMIT_PER_HOUR).toBe(60);
     expect(env.LAST_SEEN_WRITE_INTERVAL_SECONDS).toBe(300);
+    expect(env.UPDATE_REPORT_RATE_LIMIT_PER_HOUR).toBe(120);
   });
 
   it('rejects a short or placeholder JWT secret', () => {

@@ -14,10 +14,11 @@ Instructions for AI agents working in this repository.
 
 ## Current phase
 
-M0–M4 are complete: identity and tenancy, releases and artifacts, the client
-protocol and manual rollouts (API level), and the Rust SDK, updater (Windows
-MSI adapter) and CLI. The dashboard sign-in is still pending; M5 (update
-telemetry, metrics and dashboard) is next. Client-side trust rules are fixed
+M0–M5 are complete: identity and tenancy, releases and artifacts, the client
+protocol and manual rollouts, the Rust SDK, updater (Windows MSI adapter) and
+CLI, update-attempt telemetry with release metrics, and a read-only
+dashboard. M6 (automatic rollouts and hardening) is next. Attempt projection
+lives in the pure `mergeAttempt` domain function; never count raw reports. Client-side trust rules are fixed
 by ADR 0010: never let anything but `VerifiedArtifact` reach an installer. Every new resource
 route must resolve its owning tenant through `AccessService` and be added to a
 cross-tenant probe list in the `apps/api/src/m*.integration.test.ts` suites.

@@ -4,17 +4,19 @@
 
 use crate::config::ShipmapConfig;
 use crate::error::SdkError;
-use crate::state::{self, AttemptOutcome, CompletedAttempt, PendingAttempt, SdkState};
+use crate::state::{
+    self, ActiveAttempt, AttemptOutcome, CompletedAttempt, PendingAttempt, QueuedReport, SdkState,
+};
+use crate::time::{format_utc, now_unix};
 use semver::Version;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::json;
 use shipmap_updater::{
-    download_verified, verify_offer, UntrustedOffer, VerificationPolicy, VerifiedArtifact,
-    VerifiedOffer,
+    download_verified, verify_offer, UntrustedOffer, UpdateError, VerificationPolicy,
+    VerifiedArtifact, VerifiedOffer,
 };
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 
 /// What the previous launch's pending update turned into.
@@ -133,11 +135,21 @@ fn validate_endpoint(endpoint: &str, allow_insecure_loopback: bool) -> Result<St
     Ok(endpoint.trim_end_matches('/').to_owned())
 }
 
-fn now_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+const MAX_REPORTS_PER_REQUEST: usize = 50;
+
+/// Bounded error code for a failed verification (never free text).
+fn verification_error_code(error: &UpdateError) -> Option<&'static str> {
+    match error {
+        UpdateError::DigestMismatch => Some("digest_mismatch"),
+        UpdateError::SizeMismatch => Some("size_mismatch"),
+        UpdateError::TooLarge => Some("too_large"),
+        UpdateError::UnsafeDirectory => Some("unsafe_directory"),
+        UpdateError::HttpStatus(_) => Some("download_http_error"),
+        UpdateError::Io(_) => Some("io_error"),
+        // Transport errors are retried within the same attempt: not terminal.
+        UpdateError::Http(_) => None,
+        _ => Some("verification_failed"),
+    }
 }
 
 impl ShipmapClient {
@@ -153,6 +165,9 @@ impl ShipmapClient {
         std::fs::create_dir_all(&config.data_dir).map_err(|e| SdkError::State(e.to_string()))?;
         let mut state = state::load(&config.data_dir)?;
         let report = confirm_previous_launch(&mut state, &config.current_version);
+        if !config.report_update_attempts {
+            state.report_queue.clear();
+        }
         state::save(&config.data_dir, &state)?;
 
         let http = reqwest::Client::builder()
@@ -180,7 +195,9 @@ impl ShipmapClient {
     }
 
     /// Asks Shipmap for an update and verifies any offer before returning it.
+    /// Queued update reports are sent first, best effort.
     pub async fn check_for_update(&self) -> Result<UpdateCheck, SdkError> {
+        let _ = self.flush_reports().await;
         let body = json!({
             "currentVersion": self.config.current_version.to_string(),
             "sdkVersion": crate::VERSION,
@@ -225,22 +242,135 @@ impl ShipmapClient {
                 ))
             }
         };
-        Ok(download_verified(&self.download_http, &url, &offer.verified, directory).await?)
+        let attempt = self.start_attempt(offer).await?;
+        self.queue(&attempt, "update.download.started", None)
+            .await?;
+        match download_verified(&self.download_http, &url, &offer.verified, directory).await {
+            Ok(artifact) => {
+                self.queue(&attempt, "update.download.completed", None)
+                    .await?;
+                Ok(artifact)
+            }
+            Err(error) => {
+                if let Some(code) = verification_error_code(&error) {
+                    self.queue(&attempt, "update.verification.failed", Some(code))
+                        .await?;
+                    let mut state = self.state.lock().await;
+                    state.active_attempt = None;
+                    state::save(&self.config.data_dir, &state)?;
+                }
+                Err(error.into())
+            }
+        }
+    }
+
+    /// Sends queued update reports in bounded batches. Reports the server
+    /// accepted, already had or rejected are removed; on failure they stay
+    /// queued for the next call. Does nothing when reporting is disabled.
+    pub async fn flush_reports(&self) -> Result<usize, SdkError> {
+        if !self.config.report_update_attempts {
+            return Ok(0);
+        }
+        let mut sent = 0;
+        loop {
+            let batch: Vec<QueuedReport> = {
+                let state = self.state.lock().await;
+                state
+                    .report_queue
+                    .iter()
+                    .take(MAX_REPORTS_PER_REQUEST)
+                    .cloned()
+                    .collect()
+            };
+            if batch.is_empty() {
+                return Ok(sent);
+            }
+            let body = json!({ "sdkVersion": crate::VERSION, "reports": batch });
+            let _: serde_json::Value = self
+                .authenticated_post("/v1/client/update-attempts", &body)
+                .await?;
+            let mut state = self.state.lock().await;
+            let count = batch.len().min(state.report_queue.len());
+            state.report_queue.drain(..count);
+            state::save(&self.config.data_dir, &state)?;
+            sent += count;
+        }
+    }
+
+    /// Number of update reports waiting to be sent.
+    pub async fn queued_reports(&self) -> usize {
+        self.state.lock().await.report_queue.len()
+    }
+
+    /// Reuses the active attempt for the same release, or starts a new one.
+    async fn start_attempt(&self, offer: &UpdateOffer) -> Result<ActiveAttempt, SdkError> {
+        let mut state = self.state.lock().await;
+        if let Some(active) = &state.active_attempt {
+            if active.release_id == offer.release_id() {
+                return Ok(active.clone());
+            }
+        }
+        let attempt = ActiveAttempt {
+            attempt_id: uuid::Uuid::new_v4().to_string(),
+            release_id: offer.release_id().to_owned(),
+            rollout_id: offer.rollout_id.clone(),
+            target_version: offer.version().to_string(),
+        };
+        state.active_attempt = Some(attempt.clone());
+        state::save(&self.config.data_dir, &state)?;
+        Ok(attempt)
+    }
+
+    async fn queue(
+        &self,
+        attempt: &ActiveAttempt,
+        report_state: &str,
+        error_code: Option<&str>,
+    ) -> Result<(), SdkError> {
+        if !self.config.report_update_attempts {
+            return Ok(());
+        }
+        let mut state = self.state.lock().await;
+        state.queue_report(QueuedReport {
+            attempt_id: attempt.attempt_id.clone(),
+            state: report_state.to_owned(),
+            occurred_at: format_utc(now_unix()),
+            app_version: self.config.current_version.to_string(),
+            release_id: Some(attempt.release_id.clone()),
+            rollout_id: attempt.rollout_id.clone(),
+            error_code: error_code.map(str::to_owned),
+        });
+        state::save(&self.config.data_dir, &state)
     }
 
     /// Records the attempt before the installer starts, so the next launch can
     /// confirm success. Returns the attempt id.
     pub async fn begin_install(&self, artifact: &VerifiedArtifact) -> Result<String, SdkError> {
-        let attempt_id = uuid::Uuid::new_v4().to_string();
-        let mut state = self.state.lock().await;
-        state.pending_attempt = Some(PendingAttempt {
-            attempt_id: attempt_id.clone(),
+        let active = {
+            let state = self.state.lock().await;
+            state
+                .active_attempt
+                .clone()
+                .filter(|active| active.release_id == artifact.release_id())
+        };
+        let attempt = active.unwrap_or_else(|| ActiveAttempt {
+            attempt_id: uuid::Uuid::new_v4().to_string(),
             release_id: artifact.release_id().to_owned(),
+            rollout_id: None,
+            target_version: artifact.version().to_string(),
+        });
+        self.queue(&attempt, "update.install.started", None).await?;
+        let mut state = self.state.lock().await;
+        state.active_attempt = None;
+        state.pending_attempt = Some(PendingAttempt {
+            attempt_id: attempt.attempt_id.clone(),
+            release_id: attempt.release_id.clone(),
+            rollout_id: attempt.rollout_id.clone(),
             target_version: artifact.version().to_string(),
             started_at_unix: now_unix(),
         });
         state::save(&self.config.data_dir, &state)?;
-        Ok(attempt_id)
+        Ok(attempt.attempt_id)
     }
 
     async fn verify(&self, offer: OfferBody) -> Result<UpdateOffer, SdkError> {
@@ -382,6 +512,23 @@ fn confirm_previous_launch(state: &mut SdkState, current: &Version) -> LaunchRep
             } else {
                 AttemptOutcome::Failed
             };
+            state.queue_report(QueuedReport {
+                attempt_id: pending.attempt_id.clone(),
+                state: if reached {
+                    "update.install.succeeded".into()
+                } else {
+                    "update.install.failed".into()
+                },
+                occurred_at: format_utc(now_unix()),
+                app_version: current.to_string(),
+                release_id: Some(pending.release_id.clone()),
+                rollout_id: pending.rollout_id.clone(),
+                error_code: if reached {
+                    None
+                } else {
+                    Some("not_installed".into())
+                },
+            });
             state.push_completed(CompletedAttempt {
                 attempt_id: pending.attempt_id.clone(),
                 release_id: pending.release_id,
@@ -442,6 +589,7 @@ mod tests {
         let pending = PendingAttempt {
             attempt_id: "a1".into(),
             release_id: "r".into(),
+            rollout_id: None,
             target_version: "2.0.0".into(),
             started_at_unix: 0,
         };
@@ -461,6 +609,7 @@ mod tests {
             state.completed_attempts[0].outcome,
             AttemptOutcome::Succeeded
         );
+        assert_eq!(state.report_queue[0].state, "update.install.succeeded");
 
         let mut failed = SdkState {
             pending_attempt: Some(pending),
@@ -475,6 +624,11 @@ mod tests {
             }
         );
         assert!(failed.pending_attempt.is_none());
+        assert_eq!(failed.report_queue[0].state, "update.install.failed");
+        assert_eq!(
+            failed.report_queue[0].error_code.as_deref(),
+            Some("not_installed")
+        );
     }
 
     #[test]

@@ -9,4 +9,5 @@ export * from './manifest';
 export * from './releases';
 export * from './rollouts';
 export * from './selection';
+export * from './telemetry';
 export * from './versions';
