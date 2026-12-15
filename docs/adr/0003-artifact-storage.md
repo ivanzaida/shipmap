@@ -33,9 +33,9 @@ provider-specific behavior such as an S3 ETag.
   online.
 - The API is the only component that signs or issues artifact URLs; the worker
   does not proxy artifact bytes.
-- Local development uses a local S3-compatible endpoint. The local emulator is
-  an implementation detail of the development stack and not a production
-  storage recommendation (see ADR 0005).
+- Local development uses a local S3-compatible endpoint (RustFS). That local
+  service is an implementation detail of the development stack and not a
+  production storage recommendation (see ADR 0008).
 
 ## Consequences
 

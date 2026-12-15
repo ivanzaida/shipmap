@@ -1,0 +1,46 @@
+import { HttpException, HttpStatus } from '@nestjs/common';
+
+/**
+ * An error that maps directly to the standard `{code,message,requestId,details}`
+ * envelope. Messages must never contain credentials or secrets.
+ */
+export class ApiError extends HttpException {
+  constructor(
+    status: HttpStatus,
+    readonly code: string,
+    message: string,
+    readonly details?: unknown,
+  ) {
+    super(message, status);
+  }
+
+  static validation(details: unknown): ApiError {
+    return new ApiError(
+      HttpStatus.BAD_REQUEST,
+      'validation_failed',
+      'Request validation failed',
+      details,
+    );
+  }
+
+  static unauthorized(code = 'unauthorized', message = 'Authentication required'): ApiError {
+    return new ApiError(HttpStatus.UNAUTHORIZED, code, message);
+  }
+
+  /** Used both for missing resources and for resources in another tenant. */
+  static notFound(resource: string): ApiError {
+    return new ApiError(HttpStatus.NOT_FOUND, 'not_found', `${resource} not found`);
+  }
+
+  static forbidden(code = 'forbidden', message = 'Insufficient permission'): ApiError {
+    return new ApiError(HttpStatus.FORBIDDEN, code, message);
+  }
+
+  static conflict(code: string, message: string): ApiError {
+    return new ApiError(HttpStatus.CONFLICT, code, message);
+  }
+
+  static rateLimited(): ApiError {
+    return new ApiError(HttpStatus.TOO_MANY_REQUESTS, 'rate_limited', 'Too many attempts');
+  }
+}

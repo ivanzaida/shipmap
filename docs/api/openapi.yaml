@@ -3,17 +3,29 @@ info:
   title: Shipmap API
   version: 0.1.0
   description: |
-    Shipmap HTTP contract. M0 defines the liveness/readiness endpoints and the
-    standard error envelope. Business endpoints are added under /v1 as the
-    milestones that implement them land. Product analytics, custom events and
-    crash reporting are not part of this API; only update lifecycle telemetry
-    (update attempts) is collected for release and rollout metrics.
+    Shipmap HTTP contract. Health probes live at the root; everything else is
+    under /v1. M1 adds authentication, organizations, memberships, applications,
+    channels, CI API keys and the audit log. Every /v1 route except /v1/auth/*
+    requires `Authorization: Bearer <access token>`.
+
+    Tenant isolation: a resource that does not exist and a resource owned by an
+    organization the caller is not a member of both return 404 `not_found`.
+    Members lacking the required permission receive 403. Every response carries
+    an `X-Request-Id` header; errors use the `ErrorResponse` envelope. Lists are
+    cursor-paginated (`limit` 1-100, default 50; opaque `cursor`).
+
+    Product analytics, custom events and crash reporting are not part of this
+    API; only update lifecycle telemetry (update attempts) is collected for
+    release and rollout metrics.
 servers:
   - url: /
+security:
+  - bearerAuth: []
 paths:
   /healthz:
     get:
       operationId: liveHealth
+      security: []
       summary: Liveness probe
       responses:
         '200':
@@ -25,6 +37,7 @@ paths:
   /readyz:
     get:
       operationId: readyHealth
+      security: []
       summary: Readiness probe
       responses:
         '200':
@@ -39,8 +52,636 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReadyHealth'
+  /v1/auth/login:
+    post:
+      operationId: login
+      summary: Exchange email and password for a token pair
+      description: Rate limited per account and per client IP. Unknown, inactive and wrong-password logins are indistinguishable.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/TokenPair' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /v1/auth/refresh:
+    post:
+      operationId: refreshTokens
+      summary: Rotate a refresh token
+      description: Each refresh token works once. Replaying a used token revokes the whole session.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RefreshRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/TokenPair' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+  /v1/auth/logout:
+    post:
+      operationId: logout
+      summary: Revoke the session that owns a refresh token
+      description: Idempotent; unknown tokens also return 204. Access tokens of the session stop working immediately.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RefreshRequest' }
+      responses:
+        '204': { description: Session revoked or nothing to revoke. }
+        '400': { $ref: '#/components/responses/Error' }
+  /v1/auth/activate:
+    post:
+      operationId: activateAccount
+      summary: Set the password of a pending account with its one-time activation token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ActivateAccountRequest' }
+      responses:
+        '204': { description: Account activated. }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+  /v1/me:
+    get:
+      operationId: getMe
+      summary: Current user and memberships
+      responses:
+        '200':
+          description: Current identity.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MeResponse' }
+        '401': { $ref: '#/components/responses/Error' }
+  /v1/organizations:
+    get:
+      operationId: listOrganizations
+      summary: Organizations the caller belongs to
+      parameters:
+        [{ $ref: '#/components/parameters/Limit' }, { $ref: '#/components/parameters/Cursor' }]
+      responses:
+        '200':
+          description: Page of organizations.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrganizationPage' }
+        '401': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createOrganization
+      summary: Create an organization; the caller becomes its owner
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateOrganizationRequest' }
+      responses:
+        '201':
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Organization' }
+        '400': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /v1/organizations/{orgId}:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }]
+    get:
+      operationId: getOrganization
+      summary: Organization (organization.read)
+      responses:
+        '200':
+          description: Organization.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Organization' }
+        '404': { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: updateOrganization
+      summary: Rename an organization (owner only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateOrganizationRequest' }
+      responses:
+        '200':
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Organization' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/organizations/{orgId}/members:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }]
+    get:
+      operationId: listMembers
+      summary: Members (members.read)
+      parameters:
+        [{ $ref: '#/components/parameters/Limit' }, { $ref: '#/components/parameters/Cursor' }]
+      responses:
+        '200':
+          description: Page of members.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MemberPage' }
+        '404': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: addMember
+      summary: Add a member (owner/admin)
+      description: Adds an existing account, or creates a pending account and returns a one-time activation token (valid 7 days) to deliver out of band. Only owners may grant the owner role (403 cannot_grant_owner).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AddMemberRequest' }
+      responses:
+        '201':
+          description: Member added.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AddMemberResponse' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /v1/organizations/{orgId}/members/{userId}:
+    parameters:
+      [{ $ref: '#/components/parameters/OrgId' }, { $ref: '#/components/parameters/UserId' }]
+    patch:
+      operationId: updateMemberRole
+      summary: Change a member's role (owner/admin)
+      description: 403 codes cannot_grant_owner, cannot_modify_owner, cannot_change_own_role, insufficient_permission. 409 last_owner when the change would leave the organization without an owner.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateMemberRequest' }
+      responses:
+        '200':
+          description: Updated member.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Member' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: removeMember
+      summary: Remove a member, or leave the organization when userId is the caller
+      responses:
+        '204': { description: Removed. }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /v1/organizations/{orgId}/applications:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }]
+    get:
+      operationId: listApplications
+      summary: Applications (applications.read)
+      parameters:
+        [{ $ref: '#/components/parameters/Limit' }, { $ref: '#/components/parameters/Cursor' }]
+      responses:
+        '200':
+          description: Page of applications.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApplicationPage' }
+        '404': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createApplication
+      summary: Create an application with a default stable channel (owner/admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateApplicationRequest' }
+      responses:
+        '201':
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Application' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /v1/applications/{appId}:
+    parameters: [{ $ref: '#/components/parameters/AppId' }]
+    get:
+      operationId: getApplication
+      summary: Application (applications.read)
+      responses:
+        '200':
+          description: Application.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Application' }
+        '404': { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: updateApplication
+      summary: Update name, registration policy or default channel (owner/admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateApplicationRequest' }
+      responses:
+        '200':
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Application' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/applications/{appId}/channels:
+    parameters: [{ $ref: '#/components/parameters/AppId' }]
+    get:
+      operationId: listChannels
+      summary: Channels (applications.read)
+      parameters:
+        [{ $ref: '#/components/parameters/Limit' }, { $ref: '#/components/parameters/Cursor' }]
+      responses:
+        '200':
+          description: Page of channels.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChannelPage' }
+        '404': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createChannel
+      summary: Create a channel (owner/admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateChannelRequest' }
+      responses:
+        '201':
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Channel' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /v1/channels/{channelId}:
+    parameters: [{ $ref: '#/components/parameters/ChannelId' }]
+    get:
+      operationId: getChannel
+      summary: Channel (applications.read)
+      responses:
+        '200':
+          description: Channel.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Channel' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/applications/{appId}/api-keys:
+    parameters: [{ $ref: '#/components/parameters/AppId' }]
+    get:
+      operationId: listApiKeys
+      summary: CI API keys of an application, without secrets (credentials.manage)
+      parameters:
+        [{ $ref: '#/components/parameters/Limit' }, { $ref: '#/components/parameters/Cursor' }]
+      responses:
+        '200':
+          description: Page of API keys.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiKeyPage' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createApiKey
+      summary: Create a scoped, expiring CI API key (credentials.manage)
+      description: The secret is returned only in this response; Shipmap stores only its SHA-256 hash.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateApiKeyRequest' }
+      responses:
+        '201':
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreateApiKeyResponse' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/api-keys/{apiKeyId}/revoke:
+    parameters: [{ $ref: '#/components/parameters/ApiKeyId' }]
+    post:
+      operationId: revokeApiKey
+      summary: Revoke an API key (idempotent, credentials.manage)
+      responses:
+        '200':
+          description: The revoked key.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiKey' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/organizations/{orgId}/audit:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }]
+    get:
+      operationId: listAuditEntries
+      summary: Audit history, newest first (audit.read)
+      parameters:
+        [{ $ref: '#/components/parameters/Limit' }, { $ref: '#/components/parameters/Cursor' }]
+      responses:
+        '200':
+          description: Page of audit entries.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuditPage' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    OrgId: { name: orgId, in: path, required: true, schema: { type: string, format: uuid } }
+    AppId: { name: appId, in: path, required: true, schema: { type: string, format: uuid } }
+    UserId: { name: userId, in: path, required: true, schema: { type: string, format: uuid } }
+    ChannelId: { name: channelId, in: path, required: true, schema: { type: string, format: uuid } }
+    ApiKeyId: { name: apiKeyId, in: path, required: true, schema: { type: string, format: uuid } }
+    Limit:
+      {
+        name: limit,
+        in: query,
+        required: false,
+        schema: { type: integer, minimum: 1, maximum: 100, default: 50 },
+      }
+    Cursor: { name: cursor, in: query, required: false, schema: { type: string, maxLength: 512 } }
+  responses:
+    Error:
+      description: Standard error envelope.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    TokenPair:
+      description: New access and refresh tokens.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/TokenPair' }
   schemas:
+    Role:
+      type: string
+      enum: [owner, admin, publisher, analyst, viewer]
+    ApiKeyScope:
+      type: string
+      enum: [releases.read, releases.write, releases.publish]
+    Slug:
+      type: string
+      pattern: '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'
+      minLength: 2
+      maxLength: 63
+    Name: { type: string, minLength: 1, maxLength: 200 }
+    Password: { type: string, minLength: 12, maxLength: 256 }
+    Timestamp: { type: string, format: date-time }
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, minLength: 3, maxLength: 254 }
+        password: { type: string, minLength: 1, maxLength: 256 }
+    RefreshRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken: { type: string, minLength: 1, maxLength: 512 }
+    ActivateAccountRequest:
+      type: object
+      required: [activationToken, password]
+      properties:
+        activationToken: { type: string, minLength: 1, maxLength: 512 }
+        password: { $ref: '#/components/schemas/Password' }
+    TokenPair:
+      type: object
+      required: [tokenType, accessToken, accessTokenExpiresAt, refreshToken, refreshTokenExpiresAt]
+      properties:
+        tokenType: { type: string, const: Bearer }
+        accessToken: { type: string }
+        accessTokenExpiresAt: { $ref: '#/components/schemas/Timestamp' }
+        refreshToken: { type: string }
+        refreshTokenExpiresAt: { $ref: '#/components/schemas/Timestamp' }
+    MeResponse:
+      type: object
+      required: [user, memberships]
+      properties:
+        user:
+          type: object
+          required: [id, email, displayName]
+          properties:
+            id: { type: string, format: uuid }
+            email: { type: string }
+            displayName: { type: string }
+        memberships:
+          type: array
+          items:
+            type: object
+            required: [organizationId, organizationSlug, organizationName, role]
+            properties:
+              organizationId: { type: string, format: uuid }
+              organizationSlug: { type: string }
+              organizationName: { type: string }
+              role: { $ref: '#/components/schemas/Role' }
+    Organization:
+      type: object
+      required: [id, slug, name, role, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        role: { $ref: '#/components/schemas/Role' }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+    CreateOrganizationRequest:
+      type: object
+      required: [slug, name]
+      properties:
+        slug: { $ref: '#/components/schemas/Slug' }
+        name: { $ref: '#/components/schemas/Name' }
+    UpdateOrganizationRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { $ref: '#/components/schemas/Name' }
+    Member:
+      type: object
+      required: [userId, email, displayName, status, role, createdAt]
+      properties:
+        userId: { type: string, format: uuid }
+        email: { type: string }
+        displayName: { type: string }
+        status: { type: string, enum: [pending, active, disabled] }
+        role: { $ref: '#/components/schemas/Role' }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+    AddMemberRequest:
+      type: object
+      required: [email, role]
+      properties:
+        email: { type: string, minLength: 3, maxLength: 254 }
+        role: { $ref: '#/components/schemas/Role' }
+        displayName: { $ref: '#/components/schemas/Name' }
+    AddMemberResponse:
+      type: object
+      required: [member]
+      properties:
+        member: { $ref: '#/components/schemas/Member' }
+        activationToken:
+          {
+            type: string,
+            description: Present only when a new pending account was created. Shown once.,
+          }
+        activationExpiresAt: { $ref: '#/components/schemas/Timestamp' }
+    UpdateMemberRequest:
+      type: object
+      required: [role]
+      properties:
+        role: { $ref: '#/components/schemas/Role' }
+    Application:
+      type: object
+      required: [id, organizationId, slug, name, registrationEnabled, defaultChannelId, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        organizationId: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        registrationEnabled: { type: boolean }
+        defaultChannelId: { type: [string, 'null'], format: uuid }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+    CreateApplicationRequest:
+      type: object
+      required: [slug, name]
+      properties:
+        slug: { $ref: '#/components/schemas/Slug' }
+        name: { $ref: '#/components/schemas/Name' }
+        registrationEnabled: { type: boolean, default: true }
+    UpdateApplicationRequest:
+      type: object
+      minProperties: 1
+      properties:
+        name: { $ref: '#/components/schemas/Name' }
+        registrationEnabled: { type: boolean }
+        defaultChannelId:
+          { type: string, format: uuid, description: Must be a channel of the same application. }
+    Channel:
+      type: object
+      required: [id, applicationId, slug, name, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        applicationId: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+    CreateChannelRequest:
+      type: object
+      required: [slug, name]
+      properties:
+        slug: { $ref: '#/components/schemas/Slug' }
+        name: { $ref: '#/components/schemas/Name' }
+    ApiKey:
+      type: object
+      required: [id, applicationId, name, scopes, expiresAt, createdAt, lastUsedAt, revokedAt]
+      properties:
+        id: { type: string, format: uuid }
+        applicationId: { type: string, format: uuid }
+        name: { type: string }
+        scopes: { type: array, items: { $ref: '#/components/schemas/ApiKeyScope' } }
+        expiresAt: { $ref: '#/components/schemas/Timestamp' }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+        lastUsedAt: { type: [string, 'null'], format: date-time }
+        revokedAt: { type: [string, 'null'], format: date-time }
+    CreateApiKeyRequest:
+      type: object
+      required: [name, scopes, expiresInDays]
+      properties:
+        name: { $ref: '#/components/schemas/Name' }
+        scopes:
+          {
+            type: array,
+            minItems: 1,
+            uniqueItems: true,
+            items: { $ref: '#/components/schemas/ApiKeyScope' },
+          }
+        expiresInDays: { type: integer, minimum: 1, maximum: 365 }
+    CreateApiKeyResponse:
+      type: object
+      required: [apiKey, secret]
+      properties:
+        apiKey: { $ref: '#/components/schemas/ApiKey' }
+        secret:
+          {
+            type: string,
+            pattern: '^shm_[0-9a-f]{32}_[A-Za-z0-9_-]{43}$',
+            description: Shown once. Shipmap stores only a hash.,
+          }
+    AuditEntry:
+      type: object
+      required:
+        [id, actorType, actorId, action, resourceType, resourceId, requestId, details, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        actorType: { type: string, enum: [user, api_key, system] }
+        actorId: { type: [string, 'null'], format: uuid }
+        action: { type: string }
+        resourceType: { type: string }
+        resourceId: { type: [string, 'null'], format: uuid }
+        requestId: { type: [string, 'null'] }
+        details: { type: object, additionalProperties: true }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+    OrganizationPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Organization' } }
+        nextCursor: { type: [string, 'null'] }
+    MemberPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Member' } }
+        nextCursor: { type: [string, 'null'] }
+    ApplicationPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Application' } }
+        nextCursor: { type: [string, 'null'] }
+    ChannelPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Channel' } }
+        nextCursor: { type: [string, 'null'] }
+    ApiKeyPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/ApiKey' } }
+        nextCursor: { type: [string, 'null'] }
+    AuditPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/AuditEntry' } }
+        nextCursor: { type: [string, 'null'] }
     DependencyStatus:
       type: string
       enum: [ok, error]

@@ -1,8 +1,9 @@
 # Shipmap threat model (initial)
 
 This document records assets, trust boundaries and threats for the MVP. It is
-expanded and updated as each milestone adds an attack surface. M0 exposes only
-liveness/readiness probes and no authentication or artifact APIs yet.
+expanded and updated as each milestone adds an attack surface. As of M1 the API
+exposes health probes, password authentication and the tenant administration
+routes; no artifact, release or client APIs exist yet.
 
 ## Assets
 
@@ -30,8 +31,8 @@ liveness/readiness probes and no authentication or artifact APIs yet.
 
 | Threat                                | Primary controls                                                                                                                                               | Status                     |
 | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
-| Cross-tenant data leakage             | Membership-scoped authorization before resource lookup result; tenant IDs on high-volume rows; isolation tests                                                 | M0: design only (ADR 0002) |
-| Credential theft / replay             | Argon2id password hashes, short-lived access JWT, rotated hashed refresh tokens, hashed scoped API keys, rate limits                                           | M1                         |
+| Cross-tenant data leakage             | Membership-scoped authorization before resource lookup result; tenant IDs on high-volume rows; isolation tests                                                 | M1: implemented and tested |
+| Credential theft / replay             | Argon2id password hashes, short-lived access JWT, rotated hashed refresh tokens, hashed scoped API keys, rate limits                                           | M1: implemented and tested |
 | Malicious or tampered artifacts       | Ed25519 manifest signature over SHA-256 digest and length; server-side finalize verification; client verification before install                               | M2/M4                      |
 | Malicious storage/CDN                 | Signatures bind artifact digests, not URLs; pinned trust keys; TLS; never verify against storage responses alone                                               | M2/M4                      |
 | Forged or replayed update reports     | Installation-authenticated reporting, attempt-id deduplication, strict built-in schemas, timestamp skew caps; update telemetry never drives security decisions | M3/M5                      |
@@ -42,6 +43,25 @@ liveness/readiness probes and no authentication or artifact APIs yet.
 | Denial of service                     | Request/batch limits, per-installation and per-app quotas/rate limits, bounded timeouts, connection pools                                                      | M1/M5                      |
 | Queue/worker abuse and duplicate jobs | DB-authoritative state, idempotency keys, row locks, transactional outbox                                                                                      | M3/M6                      |
 
+## M1 controls and residual risks
+
+- Access tokens are HS256 JWTs signed with `JWT_ACCESS_SECRET`; anyone holding
+  that secret can mint tokens for any user, but every token must also name a
+  live, unrevoked session of an active user, which is checked per request.
+  Rotate the secret (invalidating all access tokens) if it leaks.
+- A stolen refresh token can be used once before the legitimate client's next
+  refresh detects reuse and revokes the session; a stolen access token remains
+  valid until expiry (default 15 minutes) unless its session is revoked.
+- Login rate limiting is per account and per client IP in Redis. Behind a
+  reverse proxy, the API must be configured to see real client IPs before the
+  per-IP limit is meaningful; without Redis, login fails closed.
+- Activation tokens and API-key secrets are returned once in API responses;
+  delivering activation tokens to users is an out-of-band operator task.
+- Adding a member by email reveals to org admins whether that email already has
+  an account on the instance.
+- Bootstrap is disabled by a database row, not a configuration flag; restoring
+  a database backup taken before bootstrap would re-enable it.
+
 ## Residual risks (known from the handover)
 
 - Revocation cannot uninstall an update, invalidate cached artifacts or stop
@@ -50,5 +70,5 @@ liveness/readiness probes and no authentication or artifact APIs yet.
   higher-version signed build.
 - Telemetry-based rollout gates are operational signals and can be abused by a
   determined client; they are not security controls.
-- Local development uses an S3 emulator and loopback HTTP allowances; neither
-  is a production configuration.
+- Local development uses a local S3-compatible RustFS instance and loopback
+  HTTP allowances; neither is a production configuration.

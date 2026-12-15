@@ -18,7 +18,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run --testTimeout=30000",
+    "test": "vitest run --testTimeout=30000 --no-file-parallelism",
     "migration:run": "tsx src/cli/migrate.ts run",
     "migration:revert": "tsx src/cli/migrate.ts revert",
     "migration:show": "tsx src/cli/migrate.ts show",

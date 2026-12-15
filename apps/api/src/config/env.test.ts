@@ -7,13 +7,14 @@ function validEnv(): NodeJS.ProcessEnv {
     PORT: '3000',
     DATABASE_URL: 'postgresql://shipmap:password@localhost:5432/shipmap',
     REDIS_URL: 'redis://localhost:6379',
-    S3_ENDPOINT: 'http://localhost:4566',
+    S3_ENDPOINT: 'http://localhost:9000',
     S3_REGION: 'us-east-1',
     S3_BUCKET: 'shipmap',
     S3_ACCESS_KEY_ID: 'shipmap',
     S3_SECRET_ACCESS_KEY: 'not-a-real-secret',
     S3_FORCE_PATH_STYLE: 'true',
     CORS_ORIGINS: 'http://localhost:5173',
+    JWT_ACCESS_SECRET: 'test-only-access-secret-0123456789abcdef',
   };
 }
 
@@ -69,6 +70,26 @@ describe('parseApiEnv', () => {
     const message = thrown instanceof Error ? thrown.message : '';
     expect(message).toContain('S3_SECRET_ACCESS_KEY');
     expect(message).not.toContain('not-a-real-secret');
+  });
+
+  it('applies authentication defaults', () => {
+    const env = parseApiEnv(validEnv());
+
+    expect(env.ACCESS_TOKEN_TTL_SECONDS).toBe(900);
+    expect(env.REFRESH_TOKEN_TTL_SECONDS).toBe(1209600);
+    expect(env.SESSION_MAX_AGE_SECONDS).toBe(2592000);
+  });
+
+  it('rejects a short or placeholder JWT secret', () => {
+    expect(() => parseApiEnv({ ...validEnv(), JWT_ACCESS_SECRET: 'short' })).toThrow(
+      EnvironmentValidationError,
+    );
+    expect(() =>
+      parseApiEnv({
+        ...validEnv(),
+        JWT_ACCESS_SECRET: 'replace-with-generated-jwt-secret-xxxxxxxx',
+      }),
+    ).toThrow(EnvironmentValidationError);
   });
 
   it('rejects an out-of-range port', () => {

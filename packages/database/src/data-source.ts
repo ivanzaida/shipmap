@@ -1,13 +1,13 @@
 import 'reflect-metadata';
 import path from 'node:path';
 import { DataSource, type DataSourceOptions } from 'typeorm';
-import { OutboxEntity } from './entities/outbox.entity';
+import { ENTITIES } from './entities';
 
 export function createAppDataSource(databaseUrl: string): DataSource {
   const options: DataSourceOptions = {
     type: 'postgres',
     url: databaseUrl,
-    entities: [OutboxEntity],
+    entities: ENTITIES,
     migrations: [path.join(__dirname, 'migrations', '*.{js,ts}')],
     migrationsTableName: 'shipmap_migrations',
     synchronize: false,

@@ -1,18 +1,53 @@
 import { HeadBucketCommand } from '@aws-sdk/client-s3';
 import { Module } from '@nestjs/common';
+import { APP_FILTER, APP_GUARD } from '@nestjs/core';
 import { createAppDataSource } from '@shipmap/database';
 import Redis from 'ioredis';
+import { AccessService } from './access/access.service';
+import { ApiKeysController } from './api-keys/api-keys.controller';
+import { ApiKeysService } from './api-keys/api-keys.service';
+import { ApplicationsController } from './applications/applications.controller';
+import { ApplicationsService } from './applications/applications.service';
+import { AuditController } from './audit/audit.controller';
+import { AuditService } from './audit/audit.service';
+import { AccessTokenService } from './auth/access-token.service';
+import { AuthController } from './auth/auth.controller';
+import { AuthGuard } from './auth/auth.guard';
+import { AuthService } from './auth/auth.service';
+import { PasswordHasher } from './auth/password-hasher';
+import { RATE_LIMITER, RedisRateLimiter } from './auth/rate-limiter';
+import { ErrorEnvelopeFilter } from './common/error.filter';
 import { parseApiEnv } from './config/env';
 import { ConnectivityService } from './connectivity.service';
 import { HealthController } from './health/health.controller';
 import { HealthService } from './health/health.service';
 import { HEALTH_CHECKS, type DependencyChecks } from './health/health.types';
-import { API_CONFIG, DATA_SOURCE, REDIS, S3_CLIENT } from './providers';
+import { MembersController } from './members/members.controller';
+import { MembersService } from './members/members.service';
+import { OrganizationsController } from './organizations/organizations.controller';
+import { OrganizationsService } from './organizations/organizations.service';
+import { API_CONFIG, CLOCK, DATA_SOURCE, REDIS, S3_CLIENT, systemClock } from './providers';
 import { createS3Client } from './s3-client';
 
 @Module({
-  controllers: [HealthController],
+  controllers: [
+    HealthController,
+    AuthController,
+    OrganizationsController,
+    MembersController,
+    ApplicationsController,
+    ApiKeysController,
+    AuditController,
+  ],
   providers: [
+    { provide: APP_FILTER, useClass: ErrorEnvelopeFilter },
+    { provide: APP_GUARD, useClass: AuthGuard },
+    { provide: CLOCK, useValue: systemClock },
+    {
+      provide: RATE_LIMITER,
+      useFactory: (redis: Redis) => new RedisRateLimiter(redis),
+      inject: [REDIS],
+    },
     {
       provide: API_CONFIG,
       useFactory: () => parseApiEnv(process.env),
@@ -63,6 +98,15 @@ import { createS3Client } from './s3-client';
     },
     ConnectivityService,
     HealthService,
+    PasswordHasher,
+    AccessTokenService,
+    AuthService,
+    AccessService,
+    AuditService,
+    OrganizationsService,
+    MembersService,
+    ApplicationsService,
+    ApiKeysService,
   ],
 })
 export class AppModule {}

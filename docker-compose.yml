@@ -4,9 +4,9 @@ name: shipmap
 # against these services. Production deployments point DATABASE_URL, REDIS_URL
 # and the S3_* settings at managed or self-hosted equivalents.
 #
-# MinIO stopped publishing publicly pullable images in 2026, so the local
-# S3-compatible endpoint is LocalStack's S3 API. See
-# docs/adr/0005-local-s3-emulator.md.
+# Local S3-compatible storage is RustFS. MinIO's public images are no longer
+# directly pullable and LocalStack requires a license token, so RustFS supplies
+# the standard S3 API locally. See docs/adr/0008-local-s3-rustfs.md.
 services:
   postgres:
     image: postgres:17-alpine
@@ -38,23 +38,43 @@ services:
       retries: 10
 
   s3:
-    # Digest of localstack/localstack:stable (multi-arch manifest list).
-    image: localstack/localstack@sha256:e6b9e018ef4198d00bb9e49cdf53a9caa407fd9d0a584bb7bc54fb73a8d21698
+    image: rustfs/rustfs:1.0.7
     environment:
-      SERVICES: s3
-      EAGER_SERVICE_LOADING: '1'
-      DEFAULT_REGION: ${S3_REGION:-us-east-1}
-      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?Run npm run setup to create .env}
-      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?Run npm run setup to create .env}
-      S3_BUCKET: ${S3_BUCKET:?Run npm run setup to create .env}
-      PERSISTENCE: '1'
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID:?Run npm run setup to create .env}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:?Run npm run setup to create .env}
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ':9000'
+      RUSTFS_CONSOLE_ENABLE: 'true'
+      RUSTFS_CONSOLE_ADDRESS: ':9001'
     ports:
-      - '127.0.0.1:${S3_PORT:-4566}:4566'
+      - '127.0.0.1:${S3_PORT:-9000}:9000'
+      - '127.0.0.1:${S3_CONSOLE_PORT:-9001}:9001'
     volumes:
-      - localstack-data:/var/lib/localstack
-      - ./infra/docker/localstack/init:/etc/localstack/init/ready.d:ro
+      - rustfs-data:/data
+    healthcheck:
+      test: ['CMD-SHELL', 'curl -fsS http://127.0.0.1:9000/health/ready >/dev/null || exit 1']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  s3-init:
+    image: rustfs/rc:v0.1.38
+    depends_on:
+      s3:
+        condition: service_healthy
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID:?Run npm run setup to create .env}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:?Run npm run setup to create .env}
+      S3_BUCKET: ${S3_BUCKET:?Run npm run setup to create .env}
+    entrypoint: ['/bin/sh', '-c']
+    command:
+      - |
+        set -eu
+        rc alias set local http://s3:9000 "$$RUSTFS_ACCESS_KEY" "$$RUSTFS_SECRET_KEY"
+        rc bucket create --ignore-existing "local/$$S3_BUCKET"
+    restart: 'no'
 
 volumes:
   postgres-data:
   redis-data:
-  localstack-data:
+  rustfs-data:

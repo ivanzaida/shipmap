@@ -1,9 +1,13 @@
 # ADR 0005: Local S3 emulator instead of MinIO containers
 
-- **Status:** Accepted (revisit when a maintained local image is available)
+- **Status:** Superseded by ADR 0008 (LocalStack requires a license token)
 - **Date:** 2026-12-15
 
 ## Context
+
+> Superseded: when this ADR was implemented, the pinned LocalStack `stable`
+> image exited during startup because no `LOCALSTACK_AUTH_TOKEN` was present.
+> Local development therefore moved to RustFS as recorded in ADR 0008.
 
 The handover proposes MinIO for local development as a default, not an
 immutable requirement. As of December 2026 MinIO no longer publishes publicly

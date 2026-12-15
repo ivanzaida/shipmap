@@ -20,8 +20,8 @@ releases, channels and rollouts. Shipmap does not build, package or modify
 artifacts or configure CI (see
 [ADR 0007](docs/adr/0007-outside-build-pipeline.md)).
 
-> **Status:** M0 foundation is implemented. Identity, releases and rollouts
-> arrive in milestones M1–M6. See [docs/implementation-status.md](docs/implementation-status.md)
+> **Status:** M0 foundation and the M1 identity/tenancy API are implemented.
+> Releases, artifacts, rollouts and the SDK arrive in milestones M2–M6. See [docs/implementation-status.md](docs/implementation-status.md)
 > for what exists, what was verified, and what is next.
 
 Product intent lives in [HANDOVER.md](HANDOVER.md); binding architecture
@@ -50,41 +50,75 @@ Then open:
 | <http://localhost:5173>         | Web dashboard (minimal M0 API readiness view)        |
 | <http://localhost:3000/healthz> | API liveness                                         |
 | <http://localhost:3000/readyz>  | API readiness (PostgreSQL, Redis and storage bucket) |
-| <http://localhost:4566>         | Local S3-compatible endpoint                         |
+| <http://localhost:9000>         | Local S3-compatible endpoint (RustFS)                |
+| <http://localhost:9001>         | RustFS web console                                   |
 
 `npm run setup` refuses to overwrite an existing `.env`. The S3 endpoint is a
-LocalStack emulator for local development only; production deployments should
-set the `S3_*` variables to a real S3-compatible store (see
-[ADR 0005](docs/adr/0005-local-s3-emulator.md)).
+RustFS instance for local development only; production deployments should set
+the `S3_*` variables to a real S3-compatible store (see
+[ADR 0008](docs/adr/0008-local-s3-rustfs.md)). The RustFS console uses the
+`S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` values generated in `.env`.
 
-If the Docker daemon is not available, the unit tests and builds still run;
-database integration tests run only when `TEST_DATABASE_URL` points at a
-reachable PostgreSQL database with the migrations applied by the test suite.
+If the Docker daemon is not available, the unit tests and builds still run.
+Integration tests run only when `TEST_DATABASE_URL` points at a reachable
+PostgreSQL **scratch** database whose name contains `test`: the API suite drops
+and recreates its `public` schema. For example:
+
+```bash
+docker compose exec postgres createdb -U shipmap shipmap_test
+TEST_DATABASE_URL=postgresql://shipmap:<password from .env>@localhost:5432/shipmap_test npm test
+```
+
+## First sign-in
+
+There is no self-registration. Create the first owner and organization once
+per database (the password is read only from the environment):
+
+```bash
+npm run build -w @shipmap/api
+SHIPMAP_BOOTSTRAP_PASSWORD='choose-a-long-password' npm run bootstrap:owner -w @shipmap/api -- \
+  --email you@example.com --name "Your Name" --org-slug acme --org-name "Acme"
+```
+
+Any later run is refused. Then sign in through the API:
+
+```bash
+curl -s localhost:3000/v1/auth/login -H 'content-type: application/json' \
+  -d '{"email":"you@example.com","password":"choose-a-long-password"}'
+```
+
+Use the returned `accessToken` as `Authorization: Bearer …` on `/v1` routes and
+exchange the single-use `refreshToken` at `POST /v1/auth/refresh`. Owners and
+admins add members with `POST /v1/organizations/:orgId/members`; for an email
+without an account the response contains a one-time `activationToken` that the
+new user redeems at `POST /v1/auth/activate`. The full contract is in
+[docs/api/openapi.yaml](docs/api/openapi.yaml). The dashboard has no sign-in
+screen yet.
 
 ## Root commands
 
-| Command                                        | Purpose                                                                    |
-| ---------------------------------------------- | -------------------------------------------------------------------------- |
-| `npm run setup`                                | Create `.env` from `.env.example` with generated local secrets             |
-| `npm run build`                                | Build packages and all apps                                                |
-| `npm run typecheck`                            | Strict TypeScript check across every workspace                             |
-| `npm run lint`                                 | ESLint across the repository                                               |
-| `npm run format` / `npm run format:check`      | Prettier write / verify                                                    |
-| `npm test`                                     | Unit tests plus database integration tests when `TEST_DATABASE_URL` is set |
-| `npm run dev`                                  | Run API, worker and web in watch mode                                      |
-| `npm run db:migrate` / `db:revert` / `db:show` | Migration operations                                                       |
-| `npm run rust:fmt` / `rust:lint` / `rust:test` | Rust formatting, Clippy and tests                                          |
+| Command                                        | Purpose                                                           |
+| ---------------------------------------------- | ----------------------------------------------------------------- |
+| `npm run setup`                                | Create `.env` from `.env.example` with generated local secrets    |
+| `npm run build`                                | Build packages and all apps                                       |
+| `npm run typecheck`                            | Strict TypeScript check across every workspace                    |
+| `npm run lint`                                 | ESLint across the repository                                      |
+| `npm run format` / `npm run format:check`      | Prettier write / verify                                           |
+| `npm test`                                     | Unit tests plus integration tests when `TEST_DATABASE_URL` is set |
+| `npm run dev`                                  | Run API, worker and web in watch mode                             |
+| `npm run db:migrate` / `db:revert` / `db:show` | Migration operations                                              |
+| `npm run rust:fmt` / `rust:lint` / `rust:test` | Rust formatting, Clippy and tests                                 |
 
 ## Repository layout
 
 ```text
 apps/
-  api/                  # NestJS HTTP API (health/readiness in M0)
+  api/                  # NestJS HTTP API: health, auth, tenancy, apps, API keys, audit
   worker/               # background job runner (connection scaffold in M0)
   web/                  # React, Vite, MUI, TanStack Query dashboard
 packages/
   contracts/            # shared zod schemas and inferred types
-  domain/               # framework-independent domain logic (starts in M1)
+  domain/               # framework-independent domain logic (roles and permissions)
   database/             # TypeORM data source, entities and migrations
 crates/
   shipmap-sdk/          # client SDK scaffold (M4)
@@ -95,7 +129,6 @@ docs/
   api/openapi.yaml      # API contract, extended with each endpoint
   implementation-status.md
   threat-model.md
-infra/docker/           # container initialization and deployment assets
 scripts/                # repository tooling
 ```
 

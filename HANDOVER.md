@@ -46,7 +46,7 @@ These are defaults for implementation, not immutable user-approved requirements.
 | Dashboard | React, Vite, MUI, TanStack Query |
 | Database | PostgreSQL, TypeORM migrations |
 | Jobs | Redis + BullMQ; DB remains authoritative |
-| Artifacts | S3-compatible object store; MinIO for local development |
+| Artifacts | S3-compatible object store; RustFS for local development (ADR 0008) |
 | SDK and CLI | Rust workspace; reqwest, serde, tokio, semver, clap |
 | API contracts | OpenAPI; generated TypeScript and Rust-compatible contracts where practical |
 | Auth | Password auth with Argon2id, short-lived access JWT, rotated refresh tokens |
@@ -402,7 +402,7 @@ coverage is satisfied.
 
 ## 14. Operations
 
-Docker Compose services: API, worker, web/reverse proxy, PostgreSQL, Redis and S3-compatible storage for local development (currently a LocalStack emulator; see ADR 0005). Production supports external managed PostgreSQL/Redis/S3-compatible storage and TLS reverse proxy. Define health/readiness endpoints; readiness verifies critical dependencies. Run migrations as a single explicit deployment job. Validate env vars on startup. Do not commit secrets or default production credentials. Configure CORS, upload/download origins, rate limits, request size, bounded timeouts, connection pools and structured logs with request IDs. Monitor queue lag, rollout evaluation failures, update-report rejection rate, database growth and API latency. Back up metadata and artifact storage; test restoration. Bootstrap initial owner via one-time command, then disable bootstrap path.
+Docker Compose services: API, worker, web/reverse proxy, PostgreSQL, Redis and S3-compatible storage for local development (currently RustFS; see ADR 0008). Production supports external managed PostgreSQL/Redis/S3-compatible storage and TLS reverse proxy. Define health/readiness endpoints; readiness verifies critical dependencies. Run migrations as a single explicit deployment job. Validate env vars on startup. Do not commit secrets or default production credentials. Configure CORS, upload/download origins, rate limits, request size, bounded timeouts, connection pools and structured logs with request IDs. Monitor queue lag, rollout evaluation failures, update-report rejection rate, database growth and API latency. Back up metadata and artifact storage; test restoration. Bootstrap initial owner via one-time command, then disable bootstrap path.
 
 ## 15. Delivery plan and acceptance criteria
 

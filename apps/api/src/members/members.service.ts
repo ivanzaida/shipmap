@@ -1,0 +1,274 @@
+import { HttpStatus, Inject, Injectable } from '@nestjs/common';
+import type {
+  AddMemberRequest,
+  AddMemberResponse,
+  Member,
+  Page,
+  PageQuery,
+  UpdateMemberRequest,
+} from '@shipmap/contracts';
+import { MembershipEntity, OrganizationEntity, UserEntity } from '@shipmap/database';
+import {
+  evaluateMembershipChange,
+  isRole,
+  normalizeEmail,
+  type MembershipChangeDenial,
+  type Role,
+} from '@shipmap/domain';
+import type { DataSource, EntityManager } from 'typeorm';
+import { AccessService } from '../access/access.service';
+import { AuditService } from '../audit/audit.service';
+import type { Actor } from '../auth/current.decorator';
+import { ApiError } from '../common/api-error';
+import { toMember } from '../common/mappers';
+import { decodeCursor, toPage } from '../common/pagination';
+import { generateSecret, sha256Hex } from '../common/secrets';
+import { CLOCK, DATA_SOURCE, type Clock } from '../providers';
+
+const ACTIVATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+const DENIAL_MESSAGES: Record<MembershipChangeDenial, string> = {
+  insufficient_permission: 'Insufficient permission',
+  cannot_grant_owner: 'Only owners can grant the owner role',
+  cannot_modify_owner: 'Only owners can change or remove an owner',
+  cannot_change_own_role: 'You cannot change your own role',
+  last_owner: 'An organization must keep at least one owner',
+};
+
+function denialError(denial: MembershipChangeDenial): ApiError {
+  const status = denial === 'last_owner' ? HttpStatus.CONFLICT : HttpStatus.FORBIDDEN;
+  return new ApiError(status, denial, DENIAL_MESSAGES[denial]);
+}
+
+@Injectable()
+export class MembersService {
+  constructor(
+    @Inject(DATA_SOURCE) private readonly dataSource: DataSource,
+    @Inject(CLOCK) private readonly clock: Clock,
+    private readonly access: AccessService,
+    private readonly audit: AuditService,
+  ) {}
+
+  async list(actor: Actor, organizationId: string, query: PageQuery): Promise<Page<Member>> {
+    await this.access.requireOrganization(actor.principal, organizationId, 'members.read');
+    const cursor = decodeCursor(query.cursor);
+    const builder = this.dataSource
+      .getRepository(MembershipEntity)
+      .createQueryBuilder('m')
+      .where('m.organization_id = :organizationId', { organizationId })
+      .orderBy('m.created_at', 'ASC')
+      .addOrderBy('m.id', 'ASC')
+      .limit(query.limit + 1);
+    if (cursor) {
+      builder.andWhere('(m.created_at, m.id) > (:t, :i)', { t: cursor.createdAt, i: cursor.id });
+    }
+    const memberships = await builder.getMany();
+    const users = await this.usersById(
+      this.dataSource.manager,
+      memberships.map((membership) => membership.userId),
+    );
+    return toPage(memberships, query.limit, (membership) =>
+      toMember(membership, this.mustGet(users, membership.userId)),
+    );
+  }
+
+  async add(
+    actor: Actor,
+    organizationId: string,
+    input: AddMemberRequest,
+  ): Promise<AddMemberResponse> {
+    const email = normalizeEmail(input.email);
+    if (!email) {
+      throw ApiError.validation([{ path: 'email', message: 'must be a valid email address' }]);
+    }
+    const now = this.clock.now();
+
+    return this.dataSource.transaction(async (manager) => {
+      const actorRole = await this.lockAndAuthorize(manager, actor, organizationId);
+      const denial = evaluateMembershipChange({
+        actorRole,
+        actorIsTarget: false,
+        targetCurrentRole: null,
+        targetNewRole: input.role,
+        ownerCount: await this.ownerCount(manager, organizationId),
+      });
+      if (denial) {
+        throw denialError(denial);
+      }
+
+      let user = await manager.findOneBy(UserEntity, { emailNormalized: email });
+      let activationToken: string | undefined;
+      let activationExpiresAt: Date | undefined;
+      if (user) {
+        const existing = await manager.findOneBy(MembershipEntity, {
+          organizationId,
+          userId: user.id,
+        });
+        if (existing) {
+          throw ApiError.conflict('already_member', 'User is already a member');
+        }
+      } else {
+        activationToken = generateSecret();
+        activationExpiresAt = new Date(now.getTime() + ACTIVATION_TTL_MS);
+        user = await manager.save(
+          manager.create(UserEntity, {
+            emailNormalized: email,
+            displayName: input.displayName ?? email.slice(0, email.indexOf('@')),
+            passwordHash: null,
+            status: 'pending',
+            activationTokenHash: sha256Hex(activationToken),
+            activationExpiresAt,
+          }),
+        );
+      }
+
+      const membership = await manager.save(
+        manager.create(MembershipEntity, { organizationId, userId: user.id, role: input.role }),
+      );
+      await this.audit.record(manager, {
+        organizationId,
+        actor: { type: 'user', id: actor.principal.userId },
+        action: 'member.added',
+        resourceType: 'membership',
+        resourceId: membership.id,
+        requestId: actor.requestId,
+        details: {
+          userId: user.id,
+          role: input.role,
+          accountCreated: activationToken !== undefined,
+        },
+      });
+
+      const response: AddMemberResponse = { member: toMember(membership, user) };
+      if (activationToken && activationExpiresAt) {
+        response.activationToken = activationToken;
+        response.activationExpiresAt = activationExpiresAt.toISOString();
+      }
+      return response;
+    });
+  }
+
+  async updateRole(
+    actor: Actor,
+    organizationId: string,
+    userId: string,
+    input: UpdateMemberRequest,
+  ): Promise<Member> {
+    return this.dataSource.transaction(async (manager) => {
+      const { membership, user } = await this.changeTarget(
+        manager,
+        actor,
+        organizationId,
+        userId,
+        input.role,
+      );
+      const before = membership.role;
+      if (before === input.role) {
+        return toMember(membership, user);
+      }
+      membership.role = input.role;
+      const saved = await manager.save(membership);
+      await this.audit.record(manager, {
+        organizationId,
+        actor: { type: 'user', id: actor.principal.userId },
+        action: 'member.role_changed',
+        resourceType: 'membership',
+        resourceId: membership.id,
+        requestId: actor.requestId,
+        details: { userId, before: { role: before }, after: { role: input.role } },
+      });
+      return toMember(saved, user);
+    });
+  }
+
+  async remove(actor: Actor, organizationId: string, userId: string): Promise<void> {
+    await this.dataSource.transaction(async (manager) => {
+      const { membership } = await this.changeTarget(manager, actor, organizationId, userId, null);
+      await manager.delete(MembershipEntity, { id: membership.id });
+      await this.audit.record(manager, {
+        organizationId,
+        actor: { type: 'user', id: actor.principal.userId },
+        action: 'member.removed',
+        resourceType: 'membership',
+        resourceId: membership.id,
+        requestId: actor.requestId,
+        details: { userId, role: membership.role },
+      });
+    });
+  }
+
+  /**
+   * Locks the organization row so concurrent membership changes serialize and
+   * the last-owner invariant cannot be broken by racing requests, then
+   * re-reads the actor's role under that lock.
+   */
+  private async lockAndAuthorize(
+    manager: EntityManager,
+    actor: Actor,
+    organizationId: string,
+  ): Promise<Role> {
+    await manager
+      .getRepository(OrganizationEntity)
+      .createQueryBuilder('o')
+      .setLock('pessimistic_write')
+      .where('o.id = :organizationId', { organizationId })
+      .getOne();
+    const { role } = await this.access.requireOrganization(
+      actor.principal,
+      organizationId,
+      'organization.read',
+      manager,
+    );
+    return role;
+  }
+
+  private async changeTarget(
+    manager: EntityManager,
+    actor: Actor,
+    organizationId: string,
+    userId: string,
+    newRole: Role | null,
+  ): Promise<{ membership: MembershipEntity; user: UserEntity }> {
+    const actorRole = await this.lockAndAuthorize(manager, actor, organizationId);
+    const membership = await manager.findOneBy(MembershipEntity, { organizationId, userId });
+    if (!membership || !isRole(membership.role)) {
+      throw ApiError.notFound('Member');
+    }
+    const denial = evaluateMembershipChange({
+      actorRole,
+      actorIsTarget: userId === actor.principal.userId,
+      targetCurrentRole: membership.role,
+      targetNewRole: newRole,
+      ownerCount: await this.ownerCount(manager, organizationId),
+    });
+    if (denial) {
+      throw denialError(denial);
+    }
+    const user = await manager.findOneByOrFail(UserEntity, { id: userId });
+    return { membership, user };
+  }
+
+  private ownerCount(manager: EntityManager, organizationId: string): Promise<number> {
+    return manager.countBy(MembershipEntity, { organizationId, role: 'owner' });
+  }
+
+  private async usersById(manager: EntityManager, ids: string[]): Promise<Map<string, UserEntity>> {
+    if (ids.length === 0) {
+      return new Map();
+    }
+    const users = await manager
+      .getRepository(UserEntity)
+      .createQueryBuilder('u')
+      .where('u.id IN (:...ids)', { ids })
+      .getMany();
+    return new Map(users.map((user) => [user.id, user]));
+  }
+
+  private mustGet(users: Map<string, UserEntity>, id: string): UserEntity {
+    const user = users.get(id);
+    if (!user) {
+      throw new Error(`Membership references missing user ${id}`);
+    }
+    return user;
+  }
+}

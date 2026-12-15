@@ -1,0 +1,184 @@
+import { z } from 'zod';
+
+export const RoleSchema = z.enum(['owner', 'admin', 'publisher', 'analyst', 'viewer']);
+export type RoleName = z.infer<typeof RoleSchema>;
+
+export const ApiKeyScopeSchema = z.enum(['releases.read', 'releases.write', 'releases.publish']);
+export type ApiKeyScopeName = z.infer<typeof ApiKeyScopeSchema>;
+
+export const SlugSchema = z
+  .string()
+  .min(2)
+  .max(63)
+  .regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/, 'must be lowercase letters, digits or hyphens');
+
+export const DisplayNameSchema = z.string().trim().min(1).max(200);
+
+// Organizations -------------------------------------------------------------
+
+export const OrganizationSchema = z.object({
+  id: z.uuid(),
+  slug: z.string(),
+  name: z.string(),
+  role: RoleSchema,
+  createdAt: z.iso.datetime(),
+});
+export type Organization = z.infer<typeof OrganizationSchema>;
+
+export const CreateOrganizationRequestSchema = z.object({
+  slug: SlugSchema,
+  name: DisplayNameSchema,
+});
+export type CreateOrganizationRequest = z.infer<typeof CreateOrganizationRequestSchema>;
+
+export const UpdateOrganizationRequestSchema = z.object({
+  name: DisplayNameSchema,
+});
+export type UpdateOrganizationRequest = z.infer<typeof UpdateOrganizationRequestSchema>;
+
+// Identity ------------------------------------------------------------------
+
+export const MeResponseSchema = z.object({
+  user: z.object({
+    id: z.uuid(),
+    email: z.string(),
+    displayName: z.string(),
+  }),
+  memberships: z.array(
+    z.object({
+      organizationId: z.uuid(),
+      organizationSlug: z.string(),
+      organizationName: z.string(),
+      role: RoleSchema,
+    }),
+  ),
+});
+export type MeResponse = z.infer<typeof MeResponseSchema>;
+
+// Members -------------------------------------------------------------------
+
+export const MemberSchema = z.object({
+  userId: z.uuid(),
+  email: z.string(),
+  displayName: z.string(),
+  status: z.enum(['pending', 'active', 'disabled']),
+  role: RoleSchema,
+  createdAt: z.iso.datetime(),
+});
+export type Member = z.infer<typeof MemberSchema>;
+
+export const AddMemberRequestSchema = z.object({
+  email: z.string().min(3).max(254),
+  role: RoleSchema,
+  /** Used only when the email has no account yet. */
+  displayName: DisplayNameSchema.optional(),
+});
+export type AddMemberRequest = z.infer<typeof AddMemberRequestSchema>;
+
+export const AddMemberResponseSchema = z.object({
+  member: MemberSchema,
+  /**
+   * Present only when a new pending account was created. Shown once; deliver
+   * it to the user out of band so they can set a password.
+   */
+  activationToken: z.string().optional(),
+  activationExpiresAt: z.iso.datetime().optional(),
+});
+export type AddMemberResponse = z.infer<typeof AddMemberResponseSchema>;
+
+export const UpdateMemberRequestSchema = z.object({
+  role: RoleSchema,
+});
+export type UpdateMemberRequest = z.infer<typeof UpdateMemberRequestSchema>;
+
+// Applications and channels ------------------------------------------------
+
+export const ApplicationSchema = z.object({
+  id: z.uuid(),
+  organizationId: z.uuid(),
+  slug: z.string(),
+  name: z.string(),
+  registrationEnabled: z.boolean(),
+  defaultChannelId: z.uuid().nullable(),
+  createdAt: z.iso.datetime(),
+});
+export type Application = z.infer<typeof ApplicationSchema>;
+
+export const CreateApplicationRequestSchema = z.object({
+  slug: SlugSchema,
+  name: DisplayNameSchema,
+  registrationEnabled: z.boolean().default(true),
+});
+export type CreateApplicationRequest = z.infer<typeof CreateApplicationRequestSchema>;
+
+export const UpdateApplicationRequestSchema = z
+  .object({
+    name: DisplayNameSchema.optional(),
+    registrationEnabled: z.boolean().optional(),
+    defaultChannelId: z.uuid().optional(),
+  })
+  .refine((value) => Object.values(value).some((field) => field !== undefined), {
+    message: 'at least one field is required',
+  });
+export type UpdateApplicationRequest = z.infer<typeof UpdateApplicationRequestSchema>;
+
+export const ChannelSchema = z.object({
+  id: z.uuid(),
+  applicationId: z.uuid(),
+  slug: z.string(),
+  name: z.string(),
+  createdAt: z.iso.datetime(),
+});
+export type Channel = z.infer<typeof ChannelSchema>;
+
+export const CreateChannelRequestSchema = z.object({
+  slug: SlugSchema,
+  name: DisplayNameSchema,
+});
+export type CreateChannelRequest = z.infer<typeof CreateChannelRequestSchema>;
+
+// API keys ------------------------------------------------------------------
+
+export const ApiKeySchema = z.object({
+  id: z.uuid(),
+  applicationId: z.uuid(),
+  name: z.string(),
+  scopes: z.array(ApiKeyScopeSchema),
+  expiresAt: z.iso.datetime(),
+  createdAt: z.iso.datetime(),
+  lastUsedAt: z.iso.datetime().nullable(),
+  revokedAt: z.iso.datetime().nullable(),
+});
+export type ApiKey = z.infer<typeof ApiKeySchema>;
+
+export const CreateApiKeyRequestSchema = z.object({
+  name: DisplayNameSchema,
+  scopes: z
+    .array(ApiKeyScopeSchema)
+    .min(1)
+    .refine((scopes) => new Set(scopes).size === scopes.length, 'scopes must be unique'),
+  expiresInDays: z.number().int().min(1).max(365),
+});
+export type CreateApiKeyRequest = z.infer<typeof CreateApiKeyRequestSchema>;
+
+export const CreateApiKeyResponseSchema = z.object({
+  apiKey: ApiKeySchema,
+  /** The full secret. Shown once; only its hash is stored. */
+  secret: z.string(),
+});
+export type CreateApiKeyResponse = z.infer<typeof CreateApiKeyResponseSchema>;
+
+// Audit ---------------------------------------------------------------------
+
+export const AuditEntrySchema = z.object({
+  id: z.uuid(),
+  actorType: z.enum(['user', 'api_key', 'system']),
+  actorId: z.uuid().nullable(),
+  action: z.string(),
+  resourceType: z.string(),
+  resourceId: z.uuid().nullable(),
+  requestId: z.string().nullable(),
+  details: z.record(z.string(), z.unknown()),
+  createdAt: z.iso.datetime(),
+});
+export type AuditEntry = z.infer<typeof AuditEntrySchema>;

@@ -26,6 +26,25 @@ export const ApiEnvSchema = z.object({
         .map((origin) => origin.trim())
         .filter((origin) => origin.length > 0),
     ),
+  JWT_ACCESS_SECRET: z
+    .string()
+    .min(32, 'must be at least 32 characters')
+    .refine((value) => !value.startsWith('replace-with-'), 'must be generated, not a placeholder'),
+  ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
+  REFRESH_TOKEN_TTL_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(300)
+    .max(60 * 60 * 24 * 90)
+    .default(60 * 60 * 24 * 14),
+  SESSION_MAX_AGE_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(300)
+    .max(60 * 60 * 24 * 365)
+    .default(60 * 60 * 24 * 30),
+  LOGIN_RATE_LIMIT_ATTEMPTS: z.coerce.number().int().min(1).max(1000).default(10),
+  LOGIN_RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().min(1).max(86400).default(900),
 });
 
 export type ApiEnv = z.infer<typeof ApiEnvSchema>;

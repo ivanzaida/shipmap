@@ -14,10 +14,13 @@ Instructions for AI agents working in this repository.
 
 ## Current phase
 
-The repository implements **M0 only**: workspace and tooling, minimal
-API/worker/web and Rust scaffolds, local dependencies, environment validation,
-health/readiness, migration infrastructure, CI and documentation. Do not start
-UI polish or speculative abstractions before the next milestone calls for them.
+M0 (foundation) is complete and **M1 (identity, tenants and apps) is
+implemented at the API level**: authentication, sessions, organizations,
+memberships/RBAC, applications, channels, CI API keys, audit and bootstrap.
+The dashboard sign-in is still pending. Every new resource route must resolve
+its owning tenant through `AccessService` and be added to the cross-tenant
+probe list in `apps/api/src/m1.integration.test.ts` (or its successor). Do not
+start UI polish or speculative abstractions before a milestone calls for them.
 
 Product analytics, session tracking, custom events and crash reporting are out
 of scope. Only the minimal update lifecycle telemetry required for update

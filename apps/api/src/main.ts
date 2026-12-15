@@ -1,7 +1,9 @@
 import 'reflect-metadata';
-import { Logger, RequestMethod } from '@nestjs/common';
+import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
+import { configureApp } from './app.setup';
 import { parseApiEnv } from './config/env';
 import { loadRootDotenv } from './config/load-env';
 
@@ -9,16 +11,8 @@ async function bootstrap(): Promise<void> {
   loadRootDotenv();
   const env = parseApiEnv(process.env);
 
-  const app = await NestFactory.create(AppModule);
-  app.setGlobalPrefix('v1', {
-    exclude: [
-      { path: 'healthz', method: RequestMethod.GET },
-      { path: 'readyz', method: RequestMethod.GET },
-    ],
-  });
-  app.enableCors({
-    origin: env.CORS_ORIGINS.length > 0 ? env.CORS_ORIGINS : false,
-  });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { bodyParser: false });
+  configureApp(app, env);
   app.enableShutdownHooks();
 
   await app.listen(env.PORT, env.HOST);
