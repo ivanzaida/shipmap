@@ -198,7 +198,10 @@ according to the signed-in role (the API remains the authority):
 - **Settings:** application name, registration and update-reporting switches,
   default channel; channels and their visibility; members, roles and
   activation tokens; CI API keys (secret shown once) and signing public keys,
-  each with revocation; new applications and organizations.
+  each with revocation; incoming webhooks (event, channel, optional body
+  signature; the full URL shown once, rotate, disable) and Events (URLs and
+  subscribed events, secret shown once, delivery history and a test event),
+  both for owners and admins; new applications and organizations.
 - **Releases:** global revocation with a required reason and the version typed
   to confirm. Releases themselves are still created and signed by the CLI.
 - **Channels:** start a rollout (fixed percentage or a staged policy with an

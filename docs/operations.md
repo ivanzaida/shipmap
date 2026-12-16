@@ -101,9 +101,10 @@ A manual advance past the gates requires a written reason and is recorded.
 ### A crash tool reports a spike in a new release
 
 1. If the crash tool's alert calls an incoming webhook, the rollout is already
-   paused (decision history shows `Incoming webhook "<name>"`). Otherwise
+   paused (decision history shows `Crash spike reported via incoming webhook "<name>"`). Otherwise
    pause it on Channels. If it did not pause, check the incoming webhook's
-   last call: `rejected_signature` means the client secret does not match.
+   last call in Settings → Incoming webhooks: `rejected_signature` means the
+   signature header or shared secret does not match the tool's.
 2. Pausing only stops expansion. If the release is broken, cancel the rollout
    (stops offers in that channel) or revoke the release (stops it everywhere
    and tells installations running it), then publish a fixed version.

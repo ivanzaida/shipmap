@@ -4,6 +4,8 @@ import type { ReactNode } from 'react';
 import { can } from '../auth/permissions';
 import { ApplicationSettings, NewApplication } from './settings/ApplicationSettings';
 import { ChannelSettings } from './settings/ChannelSettings';
+import { EventSettings } from './settings/EventSettings';
+import { IncomingWebhookSettings } from './settings/IncomingWebhookSettings';
 import { ApiKeySettings, SigningKeySettings } from './settings/KeySettings';
 import { MemberSettings } from './settings/MemberSettings';
 
@@ -50,6 +52,16 @@ export function SettingsPage({
           <Section title="Signing keys">
             <SigningKeySettings appId={appId} canManage={manageApps} />
           </Section>
+          {manageApps && (
+            <>
+              <Section title="Incoming webhooks">
+                <IncomingWebhookSettings appId={appId} />
+              </Section>
+              <Section title="Events">
+                <EventSettings appId={appId} />
+              </Section>
+            </>
+          )}
         </>
       )}
       <Section title="Members">

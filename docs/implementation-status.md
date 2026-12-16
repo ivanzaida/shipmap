@@ -82,6 +82,17 @@ integration points and stores no crash data.
 - **Design:** Settings · Integrations now separates **Incoming webhooks** and
   **Events** (outgoing webhooks); the Channels page map and pause screen were
   corrected (a pause does not stop offers).
+- **Dashboard:** Settings has **Incoming webhooks** (table of event → action,
+  verification and last call; create with event type, channel and optional
+  signature header and secret; the full URL — dashboard origin plus the
+  returned path — shown once; edit name, channel and signature
+  keep/change/stop; enable switch; new URL and delete with confirmations)
+  and **Events** (URL, subscribed events grouped by release and rollout,
+  enable switch, edit, secret shown once on create and rotation, delete,
+  delivery history with status, attempts, last response and next attempt,
+  test event and refresh). Both sections are shown to owners and admins
+  only, matching the API's `applications.manage`; inputs are validated with
+  the shared contract schemas before sending.
 
 ## Crash-tool integration verification performed
 
@@ -95,7 +106,12 @@ integration points and stores no crash data.
 
 Not verified: delivery to a real external receiver over the internet (tests
 use a local receiver with private targets allowed), behavior with many
-endpoints under load, and a dashboard for webhooks (API only so far).
+endpoints under load. The dashboard sections have no automated UI tests (the
+web app has no test runner); they were checked by hand in the browser against
+the built API and worker: create with signature, URL shown once with the
+origin, unsigned call 401 and signed call 200 `no_running_rollout` reflected
+as the last call, switching to URL token only; Events create with secret once,
+test event retried with `ENOTFOUND` visible in the delivery history.
 
 ## Completed after M6: production readiness
 
@@ -797,6 +813,4 @@ None. In this development environment, builds that spawn native tools need
 2. Follow-ups: password reset and user disabling (both need an instance-level
    administrator role, which does not exist yet); moving large-artifact hashing
    to the worker; a per-application installation registration cap; running
-   the workflow on GitHub; the Settings · Integrations tab (incoming webhooks
-   and events) in the
-   design and the dashboard.
+   the workflow on GitHub.
