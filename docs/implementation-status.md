@@ -63,9 +63,23 @@ in a browser. Remaining gaps are listed under "Not verified / known gaps".
 - **Settings:** tabs; Integrations as designed (row menus, last call / last
   delivery, the URL and secret dialogs with what to do next, event presets,
   delivery history as a sub-page with a failing-receiver banner, and the
-  SDK tagging snippet).
-- Not designed yet and only restyled by the theme: sign-in, Installations,
-  Audit log and the non-Integrations Settings tabs. The dashboard has no
+  SDK tagging snippet). General, Channels, Members, API keys and Signing keys
+  follow the design's Settings row and page map: setting rows (switches flip
+  at once and roll back with the reason under the row; turning update reports
+  off asks first), the organization's name for owners, channels with what
+  each offers now, rename and a new-channel dialog (`slug_taken` on the
+  field), members with a role menu (owner only for owners, none on your own
+  row), a role guide, add-member and one-time activation-token dialogs, API
+  keys with scope cards, lifetime presets, an amber expiry under 14 days and
+  the one-time secret, signing keys with signed-release counts (from the
+  newest 100 releases) and a key id preview computed like `signingKeyId`.
+  Sign-in has **Activate an account** (`POST /v1/auth/activate`).
+- Proposed in the design but not built: a new activation token for a pending
+  member whose token expired (needs an API change; adding the email again
+  issues none) and the activation expiry in the member list (not in the
+  member API).
+- Not designed yet and only restyled by the theme: sign-in, Installations and
+  Audit log. The dashboard has no
   automated UI tests; it was checked by hand in the browser against the demo stack at 1024 px
   width: every page, the revoke and start-rollout dialogs, starting a staged
   rollout and its card, the rollout health scope, Integrations with the

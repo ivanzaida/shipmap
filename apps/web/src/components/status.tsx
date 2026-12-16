@@ -1,4 +1,4 @@
-import { Alert, Box, CircularProgress, Stack, Typography } from '@mui/material';
+import { Alert, Box, Button, CircularProgress, Stack, Typography } from '@mui/material';
 import type { UseQueryResult } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { isForbidden } from '../api/client';
@@ -25,7 +25,16 @@ export function QueryState<T>({
     return isForbidden(query.error) ? (
       <Alert severity="warning">You do not have permission to view this.</Alert>
     ) : (
-      <Alert severity="error">{query.error.message}</Alert>
+      <Alert
+        severity="error"
+        action={
+          <Button color="inherit" size="small" onClick={() => void query.refetch()}>
+            Retry
+          </Button>
+        }
+      >
+        {query.error.message}
+      </Alert>
     );
   }
   if (empty?.(query.data)) {

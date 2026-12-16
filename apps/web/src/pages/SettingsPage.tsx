@@ -1,18 +1,17 @@
 import { Box, Stack, Tab, Tabs, Typography, type TabsActions } from '@mui/material';
 import type { Application, RoleName, WebhookEndpoint } from '@shipmap/contracts';
 import { Copy } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { can } from '../auth/permissions';
 import { PageBody, PageHeader, Panel } from '../components/ui';
 import { tokens } from '../theme';
-import { ApplicationSettings } from './settings/ApplicationSettings';
+import { ApplicationSettings, OrganizationSettings } from './settings/ApplicationSettings';
 import { ChannelSettings } from './settings/ChannelSettings';
 import { DeliveriesView, EventSettings } from './settings/EventSettings';
 import { IncomingWebhookSettings } from './settings/IncomingWebhookSettings';
 import { ApiKeySettings, SigningKeySettings } from './settings/KeySettings';
 import { MemberSettings } from './settings/MemberSettings';
 import { CodeBlock } from './settings/parts';
-import { SectionHeading } from './settings/SectionHeading';
 
 export type SettingsTab =
   'general' | 'channels' | 'members' | 'api-keys' | 'signing-keys' | 'integrations';
@@ -33,23 +32,6 @@ const TAGGING_CODE = [
   'if let Some(rollout) = &ctx.rollout_id { crash_tool.set_tag("shipmap.rollout", rollout); }',
   'if let Some(channel) = &ctx.channel { crash_tool.set_tag("shipmap.channel", channel); }',
 ];
-
-function Section({
-  title,
-  help,
-  children,
-}: {
-  title: string;
-  help?: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <Stack spacing={1.75}>
-      <SectionHeading title={title} help={help} />
-      <Panel padded>{children}</Panel>
-    </Stack>
-  );
-}
 
 function Tagging() {
   return (
@@ -128,18 +110,24 @@ function Integrations({ appId }: { appId: string }) {
 
 export function SettingsPage({
   orgId,
+  orgName,
+  orgSlug,
   app,
   role,
   tab,
   onTab,
   currentUserId,
+  onOpenChannels,
 }: {
   orgId: string;
+  orgName: string;
+  orgSlug: string;
   app: Application;
   role: RoleName | null;
   tab: SettingsTab;
   onTab: (tab: SettingsTab) => void;
   currentUserId: string;
+  onOpenChannels: () => void;
 }) {
   const manageApps = can(role, 'applications.manage');
   const visible = TABS.filter(
@@ -168,48 +156,38 @@ export function SettingsPage({
           ))}
         </Tabs>
       </PageHeader>
-      <PageBody>
+      <PageBody gap={28}>
         {current === 'general' && (
-          <Section
-            title="Application"
-            help="Name, new installations, update reports and the default channel. The slug and ID never change."
-          >
-            <ApplicationSettings appId={app.id} canManage={manageApps} />
-          </Section>
+          <>
+            <ApplicationSettings appId={app.id} orgSlug={orgSlug} canManage={manageApps} />
+            <OrganizationSettings
+              orgId={orgId}
+              name={orgName}
+              slug={orgSlug}
+              canManage={can(role, 'organization.manage')}
+            />
+          </>
         )}
         {current === 'channels' && (
-          <Section
-            title="Channels"
-            help="Installations follow one channel. Public channels can be chosen by the app; private ones only by assignment."
-          >
-            <ChannelSettings appId={app.id} canManage={manageApps} />
-          </Section>
+          <ChannelSettings
+            appId={app.id}
+            appName={app.name}
+            canManage={manageApps}
+            onOpenChannels={onOpenChannels}
+          />
         )}
         {current === 'members' && (
-          <Section
-            title="Members"
-            help="Members and roles belong to the organization and apply to all of its applications."
-          >
-            <MemberSettings
-              orgId={orgId}
-              canManage={can(role, 'members.manage')}
-              currentUserId={currentUserId}
-            />
-          </Section>
+          <MemberSettings
+            orgId={orgId}
+            orgName={orgName}
+            appName={app.name}
+            role={role}
+            canManage={can(role, 'members.manage')}
+            currentUserId={currentUserId}
+          />
         )}
-        {current === 'api-keys' && (
-          <Section
-            title="CI API keys"
-            help="Keys for the build pipeline's shipmap CLI. Each key belongs to this application only."
-          >
-            <ApiKeySettings appId={app.id} />
-          </Section>
-        )}
-        {current === 'signing-keys' && (
-          <Section title="Signing keys">
-            <SigningKeySettings appId={app.id} canManage={manageApps} />
-          </Section>
-        )}
+        {current === 'api-keys' && <ApiKeySettings appId={app.id} appName={app.name} />}
+        {current === 'signing-keys' && <SigningKeySettings appId={app.id} canManage={manageApps} />}
         {current === 'integrations' && <Integrations appId={app.id} />}
       </PageBody>
     </>

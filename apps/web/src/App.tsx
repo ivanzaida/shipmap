@@ -308,11 +308,14 @@ function Dashboard() {
         ) : (
           <SettingsPage
             orgId={orgId}
+            orgName={membership.organizationName}
+            orgSlug={membership.organizationSlug}
             app={app}
             role={role}
             tab={settingsTab}
             onTab={setSettingsTab}
             currentUserId={data.user.id}
+            onOpenChannels={() => setPage('channels')}
           />
         )}
       </Box>

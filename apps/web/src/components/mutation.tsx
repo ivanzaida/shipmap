@@ -83,6 +83,7 @@ export function ConfirmDialog({
   title,
   children,
   confirmLabel,
+  cancelLabel = 'Keep as is',
   typeToConfirm,
   confirmDisabled,
   busy,
@@ -93,6 +94,7 @@ export function ConfirmDialog({
   title: string;
   children: ReactNode;
   confirmLabel: string;
+  cancelLabel?: string;
   typeToConfirm?: string;
   /** Extra readiness condition, e.g. a required reason field. */
   confirmDisabled?: boolean;
@@ -131,7 +133,7 @@ export function ConfirmDialog({
             onClose();
           }}
         >
-          Keep as is
+          {cancelLabel}
         </Button>
         <Button
           color="error"
@@ -143,51 +145,6 @@ export function ConfirmDialog({
           }}
         >
           {confirmLabel}
-        </Button>
-      </DialogActions>
-    </Dialog>
-  );
-}
-
-/** Shows a secret exactly once with a clear warning. */
-export function SecretDialog({
-  secret,
-  title,
-  description,
-  onClose,
-}: {
-  secret: string | null;
-  title: string;
-  description: string;
-  onClose: () => void;
-}) {
-  return (
-    <Dialog open={secret !== null} onClose={onClose} maxWidth="sm" fullWidth>
-      <DialogTitle>{title}</DialogTitle>
-      <DialogContent>
-        <Alert severity="warning" sx={{ mb: 2 }}>
-          {description} It is shown only once and cannot be retrieved later.
-        </Alert>
-        <TextField
-          fullWidth
-          multiline
-          value={secret ?? ''}
-          slotProps={{ input: { readOnly: true, sx: { fontFamily: 'monospace' } } }}
-          onFocus={(event) => event.target.select()}
-        />
-      </DialogContent>
-      <DialogActions>
-        <Button
-          onClick={() => {
-            if (secret) {
-              void navigator.clipboard?.writeText(secret);
-            }
-          }}
-        >
-          Copy
-        </Button>
-        <Button variant="contained" onClick={onClose}>
-          I have stored it
         </Button>
       </DialogActions>
     </Dialog>
