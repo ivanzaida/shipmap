@@ -47,19 +47,23 @@ See [`.env.example`](../.env.example). Secrets (`POSTGRES_PASSWORD`,
 `S3_SECRET_ACCESS_KEY`, `JWT_ACCESS_SECRET`) must come from a secret store,
 never from committed files. Telemetry retention is set on the worker with
 `TELEMETRY_RAW_RETENTION_DAYS` (default 90) and
-`UPDATE_ATTEMPT_RETENTION_DAYS` (default 365).
+`UPDATE_ATTEMPT_RETENTION_DAYS` (default 365). The API caps valid update
+reports per application with `UPDATE_REPORT_QUOTA_PER_APPLICATION_PER_DAY`
+(default 500000 per 24 hours); raise it for very large fleets.
 
 ## Monitoring
 
-| Signal                    | How to observe                                                                                                                                         | Act when                                   |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------ |
-| Scheduler lag             | `SELECT count(*), min(next_evaluation_at) FROM rollouts WHERE status IN ('scheduled','running') AND next_evaluation_at < now() - interval '5 minutes'` | Any rows: the worker is down or failing    |
-| Held / paused rollouts    | Dashboard → Channels (alerts); `rollout_decisions` with `decision IN ('held','paused')`                                                                | A health-gate pause needs a human decision |
-| Rollout evaluation errors | Worker log lines `Rollout evaluation failed`                                                                                                           | Repeated failures                          |
-| Update-report rejections  | API responses with `rejected` entries or HTTP 400/429 on `/v1/client/update-attempts`                                                                  | Sudden increase (bad SDK release or abuse) |
-| Update health             | Dashboard → Overview, `GET /v1/applications/:appId/metrics/updates`                                                                                    | Failure rate rising, many overdue attempts |
-| Database growth           | Size of `update_attempt_reports`, `update_attempts`, `audit_logs`                                                                                      | Growth beyond the retention model          |
-| API latency and errors    | Reverse-proxy metrics; API logs carry `requestId` for every 5xx                                                                                        | p95 latency or 5xx rate above your SLO     |
+| Signal                    | How to observe                                                                                                                                         | Act when                                     |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- |
+| Scheduler lag             | `SELECT count(*), min(next_evaluation_at) FROM rollouts WHERE status IN ('scheduled','running') AND next_evaluation_at < now() - interval '5 minutes'` | Any rows: the worker is down or failing      |
+| Held / paused rollouts    | Dashboard → Channels (alerts); `rollout_decisions` with `decision IN ('held','paused')`                                                                | A health-gate pause needs a human decision   |
+| Rollout evaluation errors | Worker log lines `Rollout evaluation failed`                                                                                                           | Repeated failures                            |
+| Update-report rejections  | API responses with `rejected` entries or HTTP 400/429 on `/v1/client/update-attempts`                                                                  | Sudden increase (bad SDK release or abuse)   |
+| Report quota reached      | HTTP 429 `report_quota_exceeded` on `/v1/client/update-attempts`                                                                                       | Abuse, or the quota is too low for the fleet |
+| Orphaned storage          | `npm run storage:gc -w @shipmap/api` (dry run) reports orphan count and bytes                                                                          | Orphans keep accumulating                    |
+| Update health             | Dashboard → Overview, `GET /v1/applications/:appId/metrics/updates`                                                                                    | Failure rate rising, many overdue attempts   |
+| Database growth           | Size of `update_attempt_reports`, `update_attempts`, `audit_logs`                                                                                      | Growth beyond the retention model            |
+| API latency and errors    | Reverse-proxy metrics; API logs carry `requestId` for every 5xx                                                                                        | p95 latency or 5xx rate above your SLO       |
 
 ## Runbooks
 
@@ -109,6 +113,28 @@ queued update reports are sent later. Automatic rollouts resume from their
 stored state; a rollout overdue for evaluation advances by at most one stage
 per evaluation and every stage still observes its minimum duration from the
 time it is entered.
+
+### Reclaim orphaned storage
+
+Interrupted uploads, failed cleanups and crashes can leave objects that no
+artifact row needs. Collection is an explicit operation, never automatic:
+
+```bash
+npm run build -w @shipmap/api
+npm run storage:gc -w @shipmap/api                 # dry run: lists orphans
+npm run storage:gc -w @shipmap/api -- --apply      # delete them
+```
+
+Options: `--grace-hours <n>` (default 24, minimum 1; newer objects are never
+touched, which protects uploads and finalizes in flight), `--application <id>`
+(one application only) and `--json`. Only keys under `staging/` and
+`artifacts/` in the layouts Shipmap writes are considered; anything else in the
+bucket is left alone. Objects referenced by an artifact row (every published
+release, revoked ones included) and staging objects of pending uploads are
+kept. Deletions are re-checked against the database just before they happen
+and recorded per application as `storage.orphans_deleted` in the audit log. Run
+it after a backup when storage grows unexpectedly; it needs the API's
+`DATABASE_URL` and `S3_*` settings.
 
 ## Backup and restore
 

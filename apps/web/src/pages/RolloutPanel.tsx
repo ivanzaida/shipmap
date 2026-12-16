@@ -8,7 +8,9 @@ import {
   DialogContentText,
   DialogTitle,
   LinearProgress,
+  MenuItem,
   Stack,
+  TextField,
   Typography,
 } from '@mui/material';
 import { RolloutDecisionSchema, RolloutSchema, pageSchema, type Rollout } from '@shipmap/contracts';
@@ -47,9 +49,11 @@ const CONFIRM: Record<Action, { title: string; text: string }> = {
 };
 
 /** Stage timeline, scheduler decisions, health alerts and rollout controls. */
-export function RolloutPanel({ rollout }: { rollout: Rollout }) {
+export function RolloutPanel({ rollout, canPublish }: { rollout: Rollout; canPublish: boolean }) {
   const queryClient = useQueryClient();
   const [confirm, setConfirm] = useState<Action | null>(null);
+  const [advanceTo, setAdvanceTo] = useState('');
+  const [advanceReason, setAdvanceReason] = useState('');
   const decisions = useQuery({
     queryKey: ['rollout-decisions', rollout.id],
     refetchInterval: 15_000,
@@ -65,6 +69,30 @@ export function RolloutPanel({ rollout }: { rollout: Rollout }) {
       void queryClient.invalidateQueries({ queryKey: ['rollout-decisions', rollout.id] });
     },
   });
+
+  const advance = useMutation({
+    mutationFn: () =>
+      api.post(
+        `/v1/rollouts/${rollout.id}/advance`,
+        {
+          percentageBps: Math.round(Number(advanceTo) * 100),
+          ...(advanceReason.trim() ? { reason: advanceReason.trim() } : {}),
+        },
+        RolloutSchema,
+      ),
+    onSuccess: () => {
+      setAdvanceTo('');
+      setAdvanceReason('');
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ['distribution'] });
+      void queryClient.invalidateQueries({ queryKey: ['rollout-decisions', rollout.id] });
+    },
+  });
+  const laterStages =
+    rollout.policy?.stages.filter(
+      (stage, index) => rollout.currentStage !== null && index > rollout.currentStage,
+    ) ?? [];
 
   const latest = decisions.data?.items[0];
   const gatePaused =
@@ -134,20 +162,77 @@ export function RolloutPanel({ rollout }: { rollout: Rollout }) {
         . Eligibility is not adoption: see Overview for installed versions.
       </Typography>
 
+      {canPublish && rollout.status === 'running' && (
+        <Stack
+          direction="row"
+          spacing={1}
+          sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+          useFlexGap
+        >
+          {rollout.policy ? (
+            <TextField
+              select
+              size="small"
+              label="Advance to stage"
+              value={advanceTo}
+              onChange={(event) => setAdvanceTo(event.target.value)}
+              sx={{ minWidth: 170 }}
+            >
+              {laterStages.map((stage) => (
+                <MenuItem key={stage.targetBps} value={String(stage.targetBps / 100)}>
+                  {formatBps(stage.targetBps)}
+                </MenuItem>
+              ))}
+            </TextField>
+          ) : (
+            <TextField
+              size="small"
+              type="number"
+              label="Advance to %"
+              value={advanceTo}
+              onChange={(event) => setAdvanceTo(event.target.value)}
+              sx={{ width: 140 }}
+            />
+          )}
+          <TextField
+            size="small"
+            label={
+              rollout.policy ? 'Reason (required: bypasses health gates)' : 'Reason (optional)'
+            }
+            value={advanceReason}
+            onChange={(event) => setAdvanceReason(event.target.value)}
+            sx={{ minWidth: 300 }}
+          />
+          <Button
+            size="small"
+            variant="outlined"
+            disabled={
+              !advanceTo || (rollout.policy !== null && !advanceReason.trim()) || advance.isPending
+            }
+            onClick={() => advance.mutate()}
+          >
+            Advance
+          </Button>
+        </Stack>
+      )}
+      {advance.isError && <Alert severity="error">{advance.error.message}</Alert>}
+
       <Stack direction="row" spacing={1}>
-        {rollout.status === 'running' && (
+        {canPublish && rollout.status === 'running' && (
           <Button size="small" variant="outlined" onClick={() => setConfirm('pause')}>
             Pause
           </Button>
         )}
-        {rollout.status === 'paused' && (
+        {canPublish && rollout.status === 'paused' && (
           <Button size="small" variant="outlined" onClick={() => setConfirm('resume')}>
             Resume
           </Button>
         )}
-        <Button size="small" color="error" onClick={() => setConfirm('cancel')}>
-          Cancel rollout
-        </Button>
+        {canPublish && (
+          <Button size="small" color="error" onClick={() => setConfirm('cancel')}>
+            Cancel rollout
+          </Button>
+        )}
       </Stack>
       {mutation.isError && <Alert severity="error">{mutation.error.message}</Alert>}
 

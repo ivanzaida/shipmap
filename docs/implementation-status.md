@@ -1,6 +1,6 @@
 # Implementation status
 
-Last updated: 2026-12-15
+Last updated: 2026-12-16
 
 ## Current milestone
 
@@ -10,6 +10,104 @@ are implemented.**
 Everything passes against real PostgreSQL and RustFS; the automatic rollout
 path was additionally exercised end to end with the real worker and checked
 in a browser. Remaining gaps are listed under "Not verified / known gaps".
+
+## Completed after M6: dashboard management (HANDOVER §12)
+
+- **API:** exact-match filters on `GET /v1/organizations/:orgId/audit`
+  (`action`, `actorType`, `actorId`, `resourceType`, `resourceId`) and
+  `GET /v1/applications/:appId/installations` (`platform`, `channelId`,
+  `version`), validated by `AuditQuerySchema` / `InstallationQuerySchema`;
+  invalid values are 400. No new routes, so tenant isolation is unchanged
+  (existing probes cover both routes). Suite `m7.integration.test.ts`.
+- **Web:** Settings tab (application, channels, members, CI API keys, signing
+  keys, new application, new organization); release revocation with reason
+  and type-to-confirm; rollout start (fixed percentage or staged policy JSON,
+  optional start time) and manual advance; channel withdrawal; audit and
+  installation filters. Shared `useApiMutation` / `ConfirmDialog` /
+  `SecretDialog` helpers; one-time secrets are shown in a dialog and never
+  stored. Controls follow a UI-only role map (`auth/permissions.ts`); the
+  server still enforces every permission. Tabs a role cannot read (Audit,
+  Installations, Overview metrics) are hidden or explained.
+
+## Completed after M6: production readiness
+
+- **Rate limiter:** `RateLimiter.consume` takes an optional cost (Redis
+  `INCRBY`); invalid costs are rejected. New
+  `rate-limiter.redis.integration.test.ts` runs the production
+  `RedisRateLimiter` against real Redis (`TEST_REDIS_URL`): exact limit,
+  per-key independence, window expiry, expiry not extended by retries (`NX`),
+  50 concurrent attempts admitting exactly the limit, and costs.
+- **Storage garbage collection:** `npm run storage:gc -w @shipmap/api`
+  (`apps/api/src/cli/storage-gc.ts`, logic in `storage/storage-gc.ts`): dry
+  run by default, `--apply` to delete, grace period (default 24 h, minimum
+  1 h), optional `--application`. Collects staging objects without a pending
+  artifact, staging copies of finalized artifacts and finalized-layout objects
+  no row references; never touches referenced objects, pending uploads, recent
+  objects or keys outside the two layouts. Re-checks the database before each
+  deletion and audits `storage.orphans_deleted` per application (actor
+  `system`). `ArtifactStorage.list` pages through `ListObjectsV2`.
+- **Report quota:** `UPDATE_REPORT_QUOTA_PER_APPLICATION_PER_DAY` (default 500000) caps valid update reports per application per 24-hour window across
+  installations; a batch that would exceed it is refused whole with 429
+  `report_quota_exceeded` and stores nothing; invalid reports are not charged.
+- **CI:** the Node job gains a Redis service and `TEST_REDIS_URL`.
+
+## Production readiness verification performed
+
+| Check                                                                                                                                                                           | Result                      |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
+| `rate-limiter.redis.integration.test.ts` against local Redis 7 (4 tests)                                                                                                        | passed                      |
+| Mutation: dropping `NX` from the expiry                                                                                                                                         | caught (1 test fails)       |
+| `storage-gc.test.ts` unit tests (5) and `storage-gc.integration.test.ts` against PostgreSQL + RustFS (3)                                                                        | passed                      |
+| Mutations: deleting pending-upload staging; ignoring row references                                                                                                             | caught (4 and 3 tests fail) |
+| Report quota test in `m7.integration.test.ts` (across installations, whole-batch refusal, invalid reports not charged, per-application)                                         | passed                      |
+| CI emulation: RustFS 1.0.7 started exactly as the CI service (no volume, CI credentials) became healthy; full `npm test` against it, from an empty store, with `TEST_REDIS_URL` | passed                      |
+
+Not verified: the workflow itself on GitHub (needs a push); `storage:gc`
+against a large bucket (paging uses `ListObjectsV2` continuation tokens but
+was only exercised with a few objects); a per-application registration cap is
+not implemented.
+
+## Completed after M6: account security
+
+- **API:** `POST /v1/me/password` (current password required; per-user rate
+  limit shared with the login limits; 403 `invalid_current_password`, 422
+  `password_unchanged`; revokes every other session, keeps the caller's) and
+  `POST /v1/me/sessions/revoke-others`. Both accept only user sessions (API
+  keys get 403). Contracts `ChangePasswordRequestSchema`,
+  `RevokedSessionsResponseSchema`. Not audited: the audit log is per
+  organization and these are user-level actions.
+- **Web:** account dialog (click the email in the header) with password change
+  and "sign out other sessions". The start-rollout form now hides releases
+  withdrawn from the channel and resets after a successful start.
+- **Tests:** 4 new cases in `m7.integration.test.ts` (wrong/unchanged/short
+  password, other sessions and refresh tokens revoked, old password rejected;
+  rate limit; revoke-others scope including another user's session; API key
+  and anonymous rejection). Mutation checks: skipping the current-password
+  check fails 2 tests; skipping session revocation fails 1.
+- **Browser:** wrong current password shows the error without signing out;
+  mismatched confirmation keeps the button disabled; a successful change
+  reported "1 other session was signed out" and the API confirmed that session
+  got 401 and only the new password logs in; "sign out other sessions"
+  revoked one session and the dashboard stayed signed in after reload; the
+  start-rollout form offered only 1.1.0 after 1.0.0 was withdrawn (the API
+  answers 409 when such a start is attempted).
+
+## Dashboard management verification performed
+
+| Check                                                                                                                                               | Result |
+| --------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| `m7.integration.test.ts` (filters, 400 on invalid values)                                                                                           | passed |
+| Browser, owner: create application, CI key (shown once), register signing key; CLI publishes 1.0.0 and 1.1.0 with them                              | passed |
+| Browser: staged rollout start, manual advance 5% → 30% with reason recorded in decision history                                                     | passed |
+| Browser: revoke 1.1.0 (button disabled until reason and version entered); rollout ends; revoked release no longer selectable                        | passed |
+| Browser: 100% fixed rollout of 1.0.0 becomes baseline; withdraw returns channel to no baseline                                                      | passed |
+| Browser: audit filter `action=release.revoked` returns exactly one entry                                                                            | passed |
+| Browser, viewer (added and activated through Settings): Audit and Installations hidden, metrics explained, settings read-only, only "leave" offered | passed |
+
+Not verified in the browser: installation filters with real installations
+(covered by the integration test), member role change and removal, signing key
+and API key revocation dialogs, scheduled rollout start time, and the
+new-organization dialog.
 
 ## Completed in M6
 
@@ -545,8 +643,9 @@ database, Redis and storage all `ok`.
 - The GitHub Actions configuration added in M1/M2 (database `shipmap_test`,
   RustFS service container and `TEST_S3_*`) has not run on GitHub; the RustFS
   service definition in particular is unverified in that environment.
-- Not implemented in M1: password change/reset, disabling users, session
-  listing and deleting organizations/applications/channels.
+- Not implemented: password reset (forgot password), disabling users, session
+  listing and deleting organizations/applications/channels. Password change
+  and "sign out other sessions" were added after M6.
 - M2 gaps: finalize hashes the artifact synchronously inside the API request
   (fine for the 4 GiB default bound, but a worker job would be better for very
   large files); abandoned staging objects and objects of deleted draft
@@ -622,13 +721,12 @@ None. In this development environment, builds that spawn native tools need
 
 ## Next tasks
 
-1. Post-MVP candidates (none started): dashboard management screens
-   (releases, members, keys, rollout start with a policy); macOS and Linux
+1. Post-MVP candidates (none started): macOS and Linux
    updater adapters; OS credential storage in the SDK; notifications for
    health-gate pauses; per-application telemetry quotas; enabling the Rust
    end-to-end suite and the RustFS service in GitHub Actions; evaluating TUF
    for metadata freshness.
-2. Follow-ups: dashboard sign-in and management screens; password change and
-   user disabling; `RedisRateLimiter` integration test; garbage collection of
-   orphaned staging/artifact objects; moving large-artifact hashing to the
-   worker.
+2. Follow-ups: password reset and user disabling (both need an instance-level
+   administrator role, which does not exist yet); moving large-artifact hashing
+   to the worker; a per-application installation registration cap; running
+   the workflow on GitHub.

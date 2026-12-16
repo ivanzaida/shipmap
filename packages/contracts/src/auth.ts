@@ -34,3 +34,15 @@ export const TokenPairSchema = z.object({
   refreshTokenExpiresAt: z.iso.datetime(),
 });
 export type TokenPair = z.infer<typeof TokenPairSchema>;
+
+export const ChangePasswordRequestSchema = z.object({
+  currentPassword: z.string().min(1).max(256),
+  newPassword: PasswordSchema,
+});
+export type ChangePasswordRequest = z.infer<typeof ChangePasswordRequestSchema>;
+
+/** Result of an operation that signs the caller out of their other sessions. */
+export const RevokedSessionsResponseSchema = z.object({
+  revokedSessions: z.number().int().nonnegative(),
+});
+export type RevokedSessionsResponse = z.infer<typeof RevokedSessionsResponseSchema>;

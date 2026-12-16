@@ -5,6 +5,7 @@ import {
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  ListObjectsV2Command,
   NotFound,
   PutObjectCommand,
   S3Client,
@@ -13,6 +14,12 @@ import {
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 export const ARTIFACT_STORAGE = Symbol('ARTIFACT_STORAGE');
+
+export interface StoredObject {
+  key: string;
+  size: number;
+  lastModified: Date;
+}
 
 export interface PresignedUpload {
   method: 'PUT';
@@ -39,6 +46,8 @@ export interface ArtifactStorage {
   /** Streams the object and returns its byte length and SHA-256 (hex). */
   digest(key: string): Promise<{ size: number; sha256: string }>;
   delete(key: string): Promise<void>;
+  /** Every object whose key starts with `prefix`, page by page. */
+  list(prefix: string): AsyncIterable<StoredObject>;
 }
 
 export class S3ArtifactStorage implements ArtifactStorage {
@@ -121,6 +130,25 @@ export class S3ArtifactStorage implements ArtifactStorage {
 
   async delete(key: string): Promise<void> {
     await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
+  }
+
+  async *list(prefix: string): AsyncIterable<StoredObject> {
+    let continuationToken: string | undefined;
+    do {
+      const page = await this.client.send(
+        new ListObjectsV2Command({
+          Bucket: this.bucket,
+          Prefix: prefix,
+          ContinuationToken: continuationToken,
+        }),
+      );
+      for (const object of page.Contents ?? []) {
+        if (object.Key !== undefined && object.LastModified !== undefined) {
+          yield { key: object.Key, size: object.Size ?? 0, lastModified: object.LastModified };
+        }
+      }
+      continuationToken = page.IsTruncated ? page.NextContinuationToken : undefined;
+    } while (continuationToken);
   }
 }
 

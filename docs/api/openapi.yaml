@@ -130,6 +130,53 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/MeResponse' }
         '401': { $ref: '#/components/responses/Error' }
+  /v1/me/password:
+    post:
+      operationId: changePassword
+      summary: Change the caller's password (user session only)
+      description: >-
+        Requires the current password and is rate-limited per user. On success
+        every other session of the user is revoked; the calling session stays
+        signed in. A wrong current password is 403 so clients do not treat it as
+        an expired session.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChangePasswordRequest' }
+      responses:
+        '200':
+          description: Password changed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RevokedSessionsResponse' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403':
+          description: >-
+            `invalid_current_password`, or `user_credentials_required` for API
+            keys.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          description: '`password_unchanged`: the new password equals the current one.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '429': { $ref: '#/components/responses/Error' }
+  /v1/me/sessions/revoke-others:
+    post:
+      operationId: revokeOtherSessions
+      summary: Sign out every session of the caller except the current one
+      responses:
+        '200':
+          description: Other sessions revoked.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RevokedSessionsResponse' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
   /v1/organizations:
     get:
       operationId: listOrganizations
@@ -424,8 +471,24 @@ paths:
     get:
       operationId: listAuditEntries
       summary: Audit history, newest first (audit.read)
+      description: Optional filters are combined with AND and match exactly.
       parameters:
-        [{ $ref: '#/components/parameters/Limit' }, { $ref: '#/components/parameters/Cursor' }]
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Cursor' }
+        - name: action
+          in: query
+          required: false
+          schema: { type: string, pattern: '^[a-z_.]{1,100}$', example: release.revoked }
+        - name: actorType
+          in: query
+          required: false
+          schema: { type: string, enum: [user, api_key, system] }
+        - { name: actorId, in: query, required: false, schema: { type: string, format: uuid } }
+        - name: resourceType
+          in: query
+          required: false
+          schema: { type: string, pattern: '^[a-z_]{1,64}$', example: rollout }
+        - { name: resourceId, in: query, required: false, schema: { type: string, format: uuid } }
       responses:
         '200':
           description: Page of audit entries.
@@ -895,8 +958,20 @@ paths:
     get:
       operationId: listInstallations
       summary: Installations of an application (metrics.read, user session)
+      description: Optional filters are combined with AND and match exactly.
       parameters:
-        [{ $ref: '#/components/parameters/Limit' }, { $ref: '#/components/parameters/Cursor' }]
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Cursor' }
+        - name: platform
+          in: query
+          required: false
+          schema: { type: string, enum: [windows, macos, linux] }
+        - { name: channelId, in: query, required: false, schema: { type: string, format: uuid } }
+        - name: version
+          in: query
+          required: false
+          description: Exact current version reported by the installation.
+          schema: { type: string, minLength: 1, maxLength: 128 }
       responses:
         '200':
           description: Page of installations.
@@ -935,7 +1010,7 @@ paths:
     post:
       operationId: reportUpdateAttempts
       summary: Report built-in update lifecycle states (idempotent batch)
-      description: Up to 50 reports per request; only the documented fields and states are accepted (ADR 0006). Reports are deduplicated by installation, attempt and state; each attempt's final outcome is counted once regardless of order. Releases and rollouts must belong to the installation's application (rejected per report otherwise). Timestamps more than 5 minutes in the future are clamped; reports older than 30 days are rejected. Rate limited per installation. When the application disabled update reporting, nothing is stored.
+      description: Up to 50 reports per request; only the documented fields and states are accepted (ADR 0006). Reports are deduplicated by installation, attempt and state; each attempt's final outcome is counted once regardless of order. Releases and rollouts must belong to the installation's application (rejected per report otherwise). Timestamps more than 5 minutes in the future are clamped; reports older than 30 days are rejected. Rate limited per installation (`rate_limited`) and capped per application at `UPDATE_REPORT_QUOTA_PER_APPLICATION_PER_DAY` valid reports per 24-hour window across all installations (`report_quota_exceeded`; the whole batch is refused and nothing is stored, so clients keep it queued). Invalid reports are not charged. When the application disabled update reporting, nothing is stored.
       security: [{ installationAuth: [] }]
       requestBody:
         required: true
@@ -1773,6 +1848,17 @@ components:
       properties:
         activationToken: { type: string, minLength: 1, maxLength: 512 }
         password: { $ref: '#/components/schemas/Password' }
+    ChangePasswordRequest:
+      type: object
+      required: [currentPassword, newPassword]
+      properties:
+        currentPassword: { type: string, minLength: 1, maxLength: 256 }
+        newPassword: { $ref: '#/components/schemas/Password' }
+    RevokedSessionsResponse:
+      type: object
+      required: [revokedSessions]
+      properties:
+        revokedSessions: { type: integer, minimum: 0 }
     TokenPair:
       type: object
       required: [tokenType, accessToken, accessTokenExpiresAt, refreshToken, refreshTokenExpiresAt]

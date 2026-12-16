@@ -11,6 +11,8 @@ import { ApplicationsService } from './applications/applications.service';
 import { AuditController } from './audit/audit.controller';
 import { AuditService } from './audit/audit.service';
 import { AccessTokenService } from './auth/access-token.service';
+import { AccountController } from './auth/account.controller';
+import { AccountService } from './auth/account.service';
 import { AuthController } from './auth/auth.controller';
 import { AuthGuard } from './auth/auth.guard';
 import { AuthService } from './auth/auth.service';
@@ -50,6 +52,7 @@ import { createS3Client } from './s3-client';
   controllers: [
     HealthController,
     AuthController,
+    AccountController,
     OrganizationsController,
     MembersController,
     ApplicationsController,
@@ -124,6 +127,7 @@ import { createS3Client } from './s3-client';
     PasswordHasher,
     AccessTokenService,
     AuthService,
+    AccountService,
     AccessService,
     AuditService,
     OrganizationsService,

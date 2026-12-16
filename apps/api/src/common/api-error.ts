@@ -45,7 +45,7 @@ export class ApiError extends HttpException {
     return new ApiError(HttpStatus.UNPROCESSABLE_ENTITY, code, message, details);
   }
 
-  static rateLimited(): ApiError {
-    return new ApiError(HttpStatus.TOO_MANY_REQUESTS, 'rate_limited', 'Too many attempts');
+  static rateLimited(code = 'rate_limited', message = 'Too many attempts'): ApiError {
+    return new ApiError(HttpStatus.TOO_MANY_REQUESTS, code, message);
   }
 }

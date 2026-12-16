@@ -29,7 +29,9 @@ cross-tenant probe list in the `apps/api/src/m*.integration.test.ts` suites.
 The signed manifest format is fixed by ADR 0009 and the cohort function by
 HANDOVER §8; never edit the files in `docs/test-vectors/` to make an
 implementation pass. Update selection lives in the pure `selectUpdate` domain
-function; keep eligibility rules there, not in services. Do not
+function; keep eligibility rules there, not in services. The dashboard's
+`apps/web/src/auth/permissions.ts` only hides controls; never rely on it for
+authorization, and keep it in step with the API's role permissions. Do not
 start UI polish or speculative abstractions before a milestone calls for them.
 
 Product analytics, session tracking, custom events and crash reporting are out
@@ -78,7 +80,8 @@ cargo test --workspace
 
 `npm test` runs the database integration test only when `TEST_DATABASE_URL` is
 set; the release/rollout suites also need `TEST_S3_*`, and the Rust end-to-end
-suite additionally `TEST_RUST_E2E=1`. If native builds fail with access errors
+suite additionally `TEST_RUST_E2E=1`; the Redis rate-limiter test needs
+`TEST_REDIS_URL`. If native builds fail with access errors
 on temporary files, point `TMP`/`TEMP` at `target/tmp`. For a real PostgreSQL database, run the migration suite against a scratch
 database:
 

@@ -1,5 +1,5 @@
 import { ErrorResponseSchema, TokenPairSchema, type TokenPair } from '@shipmap/contracts';
-import type { z } from 'zod';
+import { z } from 'zod';
 
 const REFRESH_KEY = 'shipmap.refreshToken';
 
@@ -73,7 +73,19 @@ export class ApiClient {
   }
 
   async post<T extends z.ZodType>(path: string, body: object, schema: T): Promise<z.infer<T>> {
-    return this.request(path, schema, undefined, true, body);
+    return this.parse(await this.raw('POST', path, undefined, body), schema);
+  }
+
+  async patch<T extends z.ZodType>(path: string, body: object, schema: T): Promise<z.infer<T>> {
+    return this.parse(await this.raw('PATCH', path, undefined, body), schema);
+  }
+
+  /** For endpoints that answer 204 No Content. */
+  async send(method: 'POST' | 'DELETE', path: string, body?: object): Promise<void> {
+    const response = await this.raw(method, path, undefined, body);
+    if (!response.ok) {
+      await this.parse(response, z.unknown());
+    }
   }
 
   private async request<T extends z.ZodType>(
@@ -81,12 +93,22 @@ export class ApiClient {
     schema: T,
     signal: AbortSignal | undefined,
     retry: boolean,
-    body?: object,
   ): Promise<z.infer<T>> {
+    return this.parse(await this.raw('GET', path, signal, undefined, retry), schema);
+  }
+
+  /** Performs the request, refreshing the session once on 401. */
+  private async raw(
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+    path: string,
+    signal: AbortSignal | undefined,
+    body?: object,
+    retry = true,
+  ): Promise<Response> {
     const response = await fetch(path, {
       signal,
       cache: 'no-store',
-      method: body ? 'POST' : 'GET',
+      method,
       headers: {
         Accept: 'application/json',
         ...(body ? { 'Content-Type': 'application/json' } : {}),
@@ -95,9 +117,9 @@ export class ApiClient {
       body: body ? JSON.stringify(body) : undefined,
     });
     if (response.status === 401 && retry && (await this.refresh())) {
-      return this.request(path, schema, signal, false, body);
+      return this.raw(method, path, signal, body, false);
     }
-    return this.parse(response, schema);
+    return response;
   }
 
   private refresh(): Promise<boolean> {

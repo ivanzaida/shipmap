@@ -72,6 +72,21 @@ export class TelemetryService {
     if (valid.length === 0) {
       return { accepted: 0, duplicates: 0, rejected, reportingDisabled: false };
     }
+    // Charged per valid report, so a flood of installations cannot grow the
+    // tables without bound. Exhaustion only delays health data, and health
+    // gates hold rather than advance without data.
+    const withinQuota = await this.rateLimiter.consume(
+      `reports:application:${applicationId}`,
+      this.config.UPDATE_REPORT_QUOTA_PER_APPLICATION_PER_DAY,
+      86_400,
+      valid.length,
+    );
+    if (!withinQuota) {
+      throw ApiError.rateLimited(
+        'report_quota_exceeded',
+        'The application has reached its daily update report quota',
+      );
+    }
 
     const accepted = await this.dataSource.transaction(async (manager) => {
       const installation = await manager.findOneBy(InstallationEntity, { id: installationId });

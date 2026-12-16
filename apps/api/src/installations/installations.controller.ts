@@ -11,7 +11,7 @@ import {
 } from '@nestjs/common';
 import {
   AssignInstallationChannelRequestSchema,
-  PageQuerySchema,
+  InstallationQuerySchema,
   type Installation,
   type Page,
 } from '@shipmap/contracts';
@@ -31,7 +31,7 @@ export class InstallationsController {
     @Param('appId', uuidParam('appId')) appId: string,
     @Query() query: unknown,
   ): Promise<Page<Installation>> {
-    return this.installations.list(actor, appId, parseInput(PageQuerySchema, query));
+    return this.installations.list(actor, appId, parseInput(InstallationQuerySchema, query));
   }
 
   @Patch('installations/:installationId')

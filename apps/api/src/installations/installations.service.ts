@@ -4,7 +4,7 @@ import type {
   AssignInstallationChannelRequest,
   Installation,
   Page,
-  PageQuery,
+  InstallationQuery,
   RegisterInstallationRequest,
   RegisterInstallationResponse,
 } from '@shipmap/contracts';
@@ -138,7 +138,11 @@ export class InstallationsService {
     };
   }
 
-  async list(actor: Actor, applicationId: string, query: PageQuery): Promise<Page<Installation>> {
+  async list(
+    actor: Actor,
+    applicationId: string,
+    query: InstallationQuery,
+  ): Promise<Page<Installation>> {
     await this.access.requireApplication(actor.principal, applicationId, 'metrics.read');
     const cursor = decodeCursor(query.cursor);
     const builder = this.dataSource
@@ -150,6 +154,15 @@ export class InstallationsService {
       .limit(query.limit + 1);
     if (cursor) {
       builder.andWhere('(i.created_at, i.id) > (:t, :i)', { t: cursor.createdAt, i: cursor.id });
+    }
+    if (query.platform) {
+      builder.andWhere('i.platform = :platform', { platform: query.platform });
+    }
+    if (query.channelId) {
+      builder.andWhere('i.channel_id = :channelId', { channelId: query.channelId });
+    }
+    if (query.version) {
+      builder.andWhere('i.current_version = :version', { version: query.version });
     }
     return toPage(await builder.getMany(), query.limit, toInstallation);
   }

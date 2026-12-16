@@ -10,7 +10,8 @@
     "start": "node dist/main.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "jest --runInBand",
-    "bootstrap:owner": "node dist/cli/bootstrap-owner.js"
+    "bootstrap:owner": "node dist/cli/bootstrap-owner.js",
+    "storage:gc": "node dist/cli/storage-gc.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1190.0",

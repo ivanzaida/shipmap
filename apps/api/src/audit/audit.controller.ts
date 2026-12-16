@@ -1,5 +1,5 @@
 import { Controller, Get, Inject, Param, Query } from '@nestjs/common';
-import { PageQuerySchema, type AuditEntry, type Page } from '@shipmap/contracts';
+import { AuditQuerySchema, type AuditEntry, type AuditQuery, type Page } from '@shipmap/contracts';
 import { AuditLogEntity } from '@shipmap/database';
 import type { DataSource } from 'typeorm';
 import { AccessService } from '../access/access.service';
@@ -24,7 +24,7 @@ export class AuditController {
     @Param('orgId', uuidParam('orgId')) orgId: string,
     @Query() rawQuery: unknown,
   ): Promise<Page<AuditEntry>> {
-    const query = parseInput(PageQuerySchema, rawQuery);
+    const query = parseInput(AuditQuerySchema, rawQuery);
     await this.access.requireOrganization(actor.principal, orgId, 'audit.read');
     const cursor = decodeCursor(query.cursor);
     const builder = this.dataSource
@@ -36,6 +36,19 @@ export class AuditController {
       .limit(query.limit + 1);
     if (cursor) {
       builder.andWhere('(l.created_at, l.id) < (:t, :i)', { t: cursor.createdAt, i: cursor.id });
+    }
+    const filters: [keyof Omit<AuditQuery, 'limit' | 'cursor'>, string][] = [
+      ['action', 'l.action'],
+      ['actorType', 'l.actor_type'],
+      ['actorId', 'l.actor_id'],
+      ['resourceType', 'l.resource_type'],
+      ['resourceId', 'l.resource_id'],
+    ];
+    for (const [field, column] of filters) {
+      const value = query[field];
+      if (value !== undefined) {
+        builder.andWhere(`${column} = :${field}`, { [field]: value });
+      }
     }
     return toPage(await builder.getMany(), query.limit, toAuditEntry);
   }

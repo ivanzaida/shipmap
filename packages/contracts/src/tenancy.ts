@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PageQuerySchema } from './pagination';
 
 export const RoleSchema = z.enum(['owner', 'admin', 'publisher', 'analyst', 'viewer']);
 export type RoleName = z.infer<typeof RoleSchema>;
@@ -200,3 +201,19 @@ export const AuditEntrySchema = z.object({
   createdAt: z.iso.datetime(),
 });
 export type AuditEntry = z.infer<typeof AuditEntrySchema>;
+
+/** Audit log filters (all optional, combined with AND). */
+export const AuditQuerySchema = PageQuerySchema.extend({
+  action: z
+    .string()
+    .regex(/^[a-z_.]{1,100}$/, 'must be an action name such as release.revoked')
+    .optional(),
+  actorType: z.enum(['user', 'api_key', 'system']).optional(),
+  actorId: z.uuid().optional(),
+  resourceType: z
+    .string()
+    .regex(/^[a-z_]{1,64}$/)
+    .optional(),
+  resourceId: z.uuid().optional(),
+});
+export type AuditQuery = z.infer<typeof AuditQuerySchema>;

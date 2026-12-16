@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PageQuerySchema } from './pagination';
 import { ArchSchema, PackageTypeSchema, PlatformSchema } from './releases';
 
 export const BpsSchema = z.number().int().min(0).max(10000);
@@ -144,3 +145,11 @@ export const RolloutDecisionSchema = z.object({
   details: z.record(z.string(), z.unknown()),
 });
 export type RolloutDecision = z.infer<typeof RolloutDecisionSchema>;
+
+/** Installation list filters (all optional, combined with AND). */
+export const InstallationQuerySchema = PageQuerySchema.extend({
+  platform: PlatformSchema.optional(),
+  channelId: z.uuid().optional(),
+  version: z.string().min(1).max(128).optional(),
+});
+export type InstallationQuery = z.infer<typeof InstallationQuerySchema>;

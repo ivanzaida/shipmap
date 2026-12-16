@@ -13,4 +13,15 @@ describe('InMemoryRateLimiter', () => {
     now = 10_000;
     expect(await limiter.consume('k', 2, 10)).toBe(true);
   });
+
+  it('charges a cost per call and rejects invalid costs', async () => {
+    const limiter = new InMemoryRateLimiter(() => 0);
+    expect(await limiter.consume('k', 10, 60, 6)).toBe(true);
+    expect(await limiter.consume('k', 10, 60, 4)).toBe(true);
+    expect(await limiter.consume('k', 10, 60, 1)).toBe(false);
+    expect(await limiter.consume('big', 10, 60, 11)).toBe(false);
+    for (const cost of [0, -1, 1.5, Number.NaN]) {
+      await expect(limiter.consume('k', 10, 60, cost)).rejects.toThrow(RangeError);
+    }
+  });
 });

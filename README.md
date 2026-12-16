@@ -50,7 +50,7 @@ Then open:
 
 | URL                             | What                                                 |
 | ------------------------------- | ---------------------------------------------------- |
-| <http://localhost:5173>         | Web dashboard (minimal M0 API readiness view)        |
+| <http://localhost:5173>         | Web dashboard                                        |
 | <http://localhost:3000/healthz> | API liveness                                         |
 | <http://localhost:3000/readyz>  | API readiness (PostgreSQL, Redis and storage bucket) |
 | <http://localhost:9000>         | Local S3-compatible endpoint (RustFS)                |
@@ -75,7 +75,9 @@ TEST_S3_SECRET_ACCESS_KEY=<S3_SECRET_ACCESS_KEY> TEST_S3_BUCKET=shipmap-test npm
 ```
 
 The release/artifact suite also needs the `TEST_S3_*` variables (it creates
-the `shipmap-test` bucket if missing) and is skipped without them.
+the `shipmap-test` bucket if missing) and is skipped without them. Set
+`TEST_REDIS_URL=redis://localhost:6379` to also test the production rate
+limiter against real Redis.
 
 ## First sign-in
 
@@ -100,8 +102,16 @@ exchange the single-use `refreshToken` at `POST /v1/auth/refresh`. Owners and
 admins add members with `POST /v1/organizations/:orgId/members`; for an email
 without an account the response contains a one-time `activationToken` that the
 new user redeems at `POST /v1/auth/activate`. The full contract is in
-[docs/api/openapi.yaml](docs/api/openapi.yaml). The dashboard has no sign-in
-screen yet.
+[docs/api/openapi.yaml](docs/api/openapi.yaml). The dashboard's Settings tab
+does the same and shows the activation token once.
+
+Signed-in users change their password with `POST /v1/me/password` (current
+password required, rate-limited) and sign out their other sessions with
+`POST /v1/me/sessions/revoke-others`; both are under the account menu (click
+your email) in the dashboard. A password change also signs out every other
+session. There is no password recovery yet: a forgotten password cannot be
+reset through the API or dashboard (see the next tasks in
+[docs/implementation-status.md](docs/implementation-status.md)).
 
 ## Publishing a release (M2)
 
@@ -182,6 +192,22 @@ Shipmap account (see "First sign-in"). It shows version adoption and update
 health with their denominators, releases, channel baselines and rollout
 eligibility, installations and the audit log.
 
+The dashboard also covers day-to-day release operations, with controls shown
+according to the signed-in role (the API remains the authority):
+
+- **Settings:** application name, registration and update-reporting switches,
+  default channel; channels and their visibility; members, roles and
+  activation tokens; CI API keys (secret shown once) and signing public keys,
+  each with revocation; new applications and organizations.
+- **Releases:** global revocation with a required reason and the version typed
+  to confirm. Releases themselves are still created and signed by the CLI.
+- **Channels:** start a rollout (fixed percentage or a staged policy with an
+  optional start time), advance it manually (a reason is required for
+  policies, as it bypasses health gates), pause, resume, cancel, and withdraw
+  the baseline release from the channel.
+- **Audit and installations:** exact-match filters (`action`, `actorType`,
+  `actorId`, `resourceType`, `resourceId`; `platform`, `channelId`, `version`).
+
 The SDK reports only the built-in update lifecycle (download, verification,
 install, next-launch outcome) to `POST /v1/client/update-attempts`; set
 `report_update_attempts = false` in `ShipmapConfig` to honor a user opt-out,
@@ -189,6 +215,16 @@ or turn reporting off per application with
 `PATCH /v1/applications/:appId {"updateReportingEnabled": false}`. The worker
 deletes raw reports after `TELEMETRY_RAW_RETENTION_DAYS` (90) and attempts
 after `UPDATE_ATTEMPT_RETENTION_DAYS` (365).
+
+## Storage and telemetry limits
+
+- `npm run storage:gc -w @shipmap/api` reports objects in the artifact bucket
+  that no artifact row needs (abandoned uploads, stale staging copies, objects
+  of rows that are gone); add `-- --apply` to delete them. See
+  [docs/operations.md](docs/operations.md#reclaim-orphaned-storage).
+- Update reports are capped per application at
+  `UPDATE_REPORT_QUOTA_PER_APPLICATION_PER_DAY` (default 500000 per 24 hours)
+  in addition to the per-installation rate limit.
 
 ## Root commands
 

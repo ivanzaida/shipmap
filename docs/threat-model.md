@@ -54,6 +54,10 @@ publish, promote, revoke), manual rollouts and the public client protocol
 - A stolen refresh token can be used once before the legitimate client's next
   refresh detects reuse and revokes the session; a stolen access token remains
   valid until expiry (default 15 minutes) unless its session is revoked.
+- Changing the password requires the current password (rate-limited per user,
+  so a stolen access token cannot guess it or lock the owner out) and revokes
+  every other session; users can also revoke their other sessions directly.
+  There is no email-based reset, so there is no reset-token flow to attack.
 - Login rate limiting is per account and per client IP in Redis. Behind a
   reverse proxy, the API must be configured to see real client IPs before the
   per-IP limit is meaningful; without Redis, login fails closed.
@@ -131,8 +135,11 @@ publish, promote, revoke), manual rollouts and the public client protocol
   future health gates are operational signals only and never authorize
   anything.
 - Ingest is bounded by batch size, request body size and a per-installation
-  rate limit; registration is rate limited per IP. There is no per-application
-  ingest quota yet.
+  rate limit; registration is rate limited per IP; valid reports are capped
+  per application per 24 hours. Exhausting the quota (for example with many
+  registered installations) only delays health data: refused batches stay
+  queued on clients, and health gates hold rather than advance without data.
+  It does not cap registrations per application.
 - The dashboard keeps the refresh token in `sessionStorage`, readable by
   script in the dashboard origin; an XSS in the dashboard could steal it. The
   dashboard renders only API data through React (no raw HTML).

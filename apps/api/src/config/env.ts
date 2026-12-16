@@ -36,6 +36,17 @@ export const ApiEnvSchema = z.object({
   LAST_SEEN_WRITE_INTERVAL_SECONDS: z.coerce.number().int().min(0).max(86400).default(300),
   /** Update-attempt report requests per installation per hour (each up to 50 reports). */
   UPDATE_REPORT_RATE_LIMIT_PER_HOUR: z.coerce.number().int().min(1).max(100000).default(120),
+  /**
+   * Valid update-attempt reports accepted per application per 24-hour window,
+   * across all its installations. Bounds what mass-registered or misbehaving
+   * installations can write; clients keep refused reports queued.
+   */
+  UPDATE_REPORT_QUOTA_PER_APPLICATION_PER_DAY: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(1_000_000_000)
+    .default(500_000),
   CORS_ORIGINS: z
     .string()
     .default('http://localhost:5173')
