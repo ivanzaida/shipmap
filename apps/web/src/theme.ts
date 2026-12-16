@@ -174,9 +174,37 @@ export const theme = createTheme({
       },
     },
     MuiAlert: { styleOverrides: { root: { borderRadius: 0, fontSize: 12 } } },
+    // Design switch: square 32×18 track, round white knob.
     MuiSwitch: {
       styleOverrides: {
-        switchBase: { '&.Mui-checked + .MuiSwitch-track': { opacity: 1 } },
+        root: {
+          width: 32,
+          height: 18,
+          padding: 0,
+          overflow: 'visible',
+          '& .MuiSwitch-switchBase': {
+            padding: 2,
+            color: '#FFFFFF',
+            '&.Mui-checked': {
+              transform: 'translateX(14px)',
+              color: '#FFFFFF',
+              '& + .MuiSwitch-track': { backgroundColor: tokens.accent, opacity: 1 },
+            },
+            '&.Mui-disabled + .MuiSwitch-track': { opacity: 0.45 },
+            '&.Mui-disabled .MuiSwitch-thumb': { color: '#FFFFFF' },
+            '&.Mui-focusVisible + .MuiSwitch-track': {
+              outline: `2px solid ${tokens.accentSoft}`,
+              outlineOffset: 1,
+            },
+          },
+          '& .MuiSwitch-thumb': { width: 14, height: 14, boxShadow: 'none' },
+          '& .MuiSwitch-track': {
+            borderRadius: 0,
+            backgroundColor: tokens.borderStrong,
+            opacity: 1,
+            transition: 'background-color 150ms',
+          },
+        },
       },
     },
     MuiTooltip: { styleOverrides: { tooltip: { borderRadius: 0, fontSize: 11 } } },

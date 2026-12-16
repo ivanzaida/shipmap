@@ -29,6 +29,47 @@ export function useApiMutation<TInput, TResult>(
   });
 }
 
+/**
+ * A mutation whose effect is shown at once: `apply` updates the cached query
+ * data before the request, the change is rolled back if the request fails, and
+ * the query is refetched afterwards. Use it for toggles, so a click flips the
+ * control immediately instead of waiting for the server.
+ */
+export function useOptimisticMutation<TInput, TData, TResult>({
+  queryKey,
+  mutationFn,
+  apply,
+  invalidate = [],
+}: {
+  queryKey: QueryKey;
+  mutationFn: (input: TInput) => Promise<TResult>;
+  apply: (data: TData, input: TInput) => TData;
+  invalidate?: QueryKey[];
+}) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn,
+    onMutate: async (input: TInput) => {
+      await queryClient.cancelQueries({ queryKey });
+      const previous = queryClient.getQueryData<TData>(queryKey);
+      if (previous !== undefined) {
+        queryClient.setQueryData<TData>(queryKey, apply(previous, input));
+      }
+      return { previous };
+    },
+    onError: (_error, _input, context) => {
+      if (context?.previous !== undefined) {
+        queryClient.setQueryData<TData>(queryKey, context.previous);
+      }
+    },
+    onSettled: () => {
+      for (const key of [queryKey, ...invalidate]) {
+        void queryClient.invalidateQueries({ queryKey: key });
+      }
+    },
+  });
+}
+
 export function MutationError({ error }: { error: Error | null }) {
   return error ? <Alert severity="error">{error.message}</Alert> : null;
 }

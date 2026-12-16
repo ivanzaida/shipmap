@@ -10,11 +10,11 @@ import {
   TableRow,
   TextField,
 } from '@mui/material';
-import { ChannelSchema, pageSchema } from '@shipmap/contracts';
+import { ChannelSchema, pageSchema, type Channel, type Page } from '@shipmap/contracts';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api } from '../../api/client';
-import { MutationError, useApiMutation } from '../../components/mutation';
+import { MutationError, useApiMutation, useOptimisticMutation } from '../../components/mutation';
 import { QueryState } from '../../components/status';
 
 const ChannelPage = pageSchema(ChannelSchema);
@@ -36,11 +36,17 @@ export function ChannelSettings({ appId, canManage }: { appId: string; canManage
       setName('');
     },
   );
-  const toggle = useApiMutation(
-    (input: { id: string; visibility: 'public' | 'private' }) =>
+  const toggle = useOptimisticMutation({
+    queryKey: ['channels', appId],
+    mutationFn: (input: { id: string; visibility: Channel['visibility'] }) =>
       api.patch(`/v1/channels/${input.id}`, { visibility: input.visibility }, ChannelSchema),
-    [['channels', appId]],
-  );
+    apply: (page: Page<Channel>, input) => ({
+      ...page,
+      items: page.items.map((channel) =>
+        channel.id === input.id ? { ...channel, visibility: input.visibility } : channel,
+      ),
+    }),
+  });
 
   return (
     <Stack spacing={2}>
@@ -63,14 +69,14 @@ export function ChannelSettings({ appId, canManage }: { appId: string; canManage
                     <Switch
                       size="small"
                       checked={channel.visibility === 'public'}
-                      disabled={!canManage || toggle.isPending}
+                      disabled={!canManage}
                       onChange={(event) =>
                         toggle.mutate({
                           id: channel.id,
                           visibility: event.target.checked ? 'public' : 'private',
                         })
                       }
-                      inputProps={{ 'aria-label': `${channel.slug} is public` }}
+                      slotProps={{ input: { 'aria-label': `${channel.slug} is public` } }}
                     />
                   </TableCell>
                 </TableRow>

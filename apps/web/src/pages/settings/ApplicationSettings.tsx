@@ -7,11 +7,17 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import { ApplicationSchema, ChannelSchema, pageSchema, type Application } from '@shipmap/contracts';
+import {
+  ApplicationSchema,
+  ChannelSchema,
+  pageSchema,
+  type Application,
+  type UpdateApplicationRequest,
+} from '@shipmap/contracts';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api } from '../../api/client';
-import { MutationError, useApiMutation } from '../../components/mutation';
+import { MutationError, useApiMutation, useOptimisticMutation } from '../../components/mutation';
 import { QueryState } from '../../components/status';
 
 const ChannelPage = pageSchema(ChannelSchema);
@@ -34,6 +40,14 @@ function ApplicationForm({
       api.patch(`/v1/applications/${application.id}`, body, ApplicationSchema),
     [['application', application.id], ['applications']],
   );
+  const toggle = useOptimisticMutation({
+    queryKey: ['application', application.id],
+    mutationFn: (
+      body: Pick<UpdateApplicationRequest, 'registrationEnabled' | 'updateReportingEnabled'>,
+    ) => api.patch(`/v1/applications/${application.id}`, body, ApplicationSchema),
+    apply: (data: Application, body) => ({ ...data, ...body }),
+    invalidate: [['applications']],
+  });
   return (
     <Stack spacing={2} sx={{ maxWidth: 520 }}>
       <Stack direction="row" spacing={1}>
@@ -62,8 +76,8 @@ function ApplicationForm({
         control={
           <Switch
             checked={application.registrationEnabled}
-            disabled={!canManage || update.isPending}
-            onChange={(event) => update.mutate({ registrationEnabled: event.target.checked })}
+            disabled={!canManage}
+            onChange={(event) => toggle.mutate({ registrationEnabled: event.target.checked })}
           />
         }
         label="Accept new installations"
@@ -72,8 +86,8 @@ function ApplicationForm({
         control={
           <Switch
             checked={application.updateReportingEnabled}
-            disabled={!canManage || update.isPending}
-            onChange={(event) => update.mutate({ updateReportingEnabled: event.target.checked })}
+            disabled={!canManage}
+            onChange={(event) => toggle.mutate({ updateReportingEnabled: event.target.checked })}
           />
         }
         label="Store update-attempt reports (update telemetry)"
@@ -96,7 +110,7 @@ function ApplicationForm({
           </TextField>
         )}
       </QueryState>
-      <MutationError error={update.error} />
+      <MutationError error={update.error ?? toggle.error} />
     </Stack>
   );
 }
