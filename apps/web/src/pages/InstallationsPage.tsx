@@ -63,7 +63,6 @@ export function InstallationsPage({ appId }: { appId: string }) {
         />
       </Stack>
       <CursorTable
-        title="Installations"
         queryKey={['installations', appId, query]}
         path={`/v1/applications/${appId}/installations${query ? `?${query}` : ''}`}
         item={InstallationSchema}

@@ -29,6 +29,48 @@ in a browser. Remaining gaps are listed under "Not verified / known gaps".
   server still enforces every permission. Tabs a role cannot read (Audit,
   Installations, Overview metrics) are hidden or explained.
 
+## Completed after M6: dashboard matches the design
+
+- **Shell:** dark sidebar from `design/design.pen` (brand, organization menu
+  with New organization, Applications, application menu with All applications
+  and New application, the application's pages, account menu with password
+  and sign-out); page headers with breadcrumbs; Geist fonts and design tokens
+  in `apps/web/src/theme.ts`; lucide icons; shared primitives in
+  `components/ui.tsx` (panels, status badges, fields with labels above,
+  segmented control, toast).
+- **Applications:** list with application ID (copy), default channel, new
+  installations and created date; new-application dialog with a slug
+  suggested from the name, live validation with the contract's `SlugSchema`,
+  `slug_taken` marked on the field, and the registration switch; after
+  creating, Overview shows the first-release checklist (CI key, signing key,
+  first publish, first rollout) with steps marked done from real data, until
+  the application has a published release.
+- **Overview:** adoption bar and legend with revoked / rolling-out tags,
+  platform and channel breakdowns, update health with a scope filter (all,
+  a release, or a rollout opened from Channels), a hint under 30 finished
+  attempts, a banner when update reporting is off, and Retry per panel.
+- **Releases:** CLI hint, where each release is live (baseline or rollout per
+  channel), revocation dialog with the consequence list and a toast, empty
+  state with the CLI steps, refetch on focus.
+- **Channels:** cards per channel; the active rollout shows eligibility, the
+  stage track, the health gate of the current stage (from the latest gate
+  decision) and pending attempts; advance as a dialog; pause, resume and
+  cancel confirmations; a banner when the gate paused it, with a link to
+  Releases; decision history in a side column with actor e-mails; New channel
+  in the header (opens Settings · Channels); the start dialog has a stage
+  editor, gate fields and Now / At a set time instead of a JSON policy; a
+  failed refresh keeps the last data and says so.
+- **Settings:** tabs; Integrations as designed (row menus, last call / last
+  delivery, the URL and secret dialogs with what to do next, event presets,
+  delivery history as a sub-page with a failing-receiver banner, and the
+  SDK tagging snippet).
+- Not designed yet and only restyled by the theme: sign-in, Installations,
+  Audit log and the non-Integrations Settings tabs. The dashboard has no
+  automated UI tests; it was checked by hand in the browser against the demo stack at 1024 px
+  width: every page, the revoke and start-rollout dialogs, starting a staged
+  rollout and its card, the rollout health scope, Integrations with the
+  delivery sub-page, the new-application dialog and the switcher menus.
+
 ## Completed after M6: synchronous SDK
 
 - `shipmap-sdk` no longer forces async: `check_for_update`, `download`,

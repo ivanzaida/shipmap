@@ -13,9 +13,12 @@
   "dependencies": {
     "@emotion/react": "^11.14.0",
     "@emotion/styled": "^11.14.1",
+    "@fontsource/geist-mono": "^5.3.1",
+    "@fontsource/geist-sans": "^5.3.1",
     "@mui/material": "^7.3.11",
     "@shipmap/contracts": "0.0.0",
     "@tanstack/react-query": "^5.108.7",
+    "lucide-react": "^1.93.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "zod": "^4.6.7"

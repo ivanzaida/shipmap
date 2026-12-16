@@ -1,12 +1,12 @@
 import {
   Alert,
+  Box,
   Button,
-  Chip,
   Dialog,
   DialogActions,
   DialogContent,
-  DialogTitle,
-  FormControlLabel,
+  IconButton,
+  Menu,
   MenuItem,
   Stack,
   Switch,
@@ -15,7 +15,6 @@ import {
   TableCell,
   TableHead,
   TableRow,
-  TextField,
   Typography,
 } from '@mui/material';
 import {
@@ -29,45 +28,89 @@ import {
   type Channel,
   type IncomingEventTypeName,
   type IncomingWebhook,
-  type IncomingWebhookTokenResponse,
 } from '@shipmap/contracts';
 import { useQuery } from '@tanstack/react-query';
+import {
+  CircleAlert,
+  CircleDashed,
+  CirclePause,
+  CircleSlash,
+  Copy,
+  Ellipsis,
+  Pause,
+  Plus,
+} from 'lucide-react';
 import { useState } from 'react';
 import { z } from 'zod';
 import { api } from '../../api/client';
-import {
-  ConfirmDialog,
-  MutationError,
-  SecretDialog,
-  useApiMutation,
-} from '../../components/mutation';
-import { QueryState, formatDate } from '../../components/status';
+import { ConfirmDialog, MutationError, useApiMutation } from '../../components/mutation';
+import { QueryState } from '../../components/status';
+import { Field, Mono, Panel, StatusBadge } from '../../components/ui';
+import { tokens } from '../../theme';
+import { CodeBlock, DialogHeader, shortWhen } from './parts';
+import { SectionHeading } from './SectionHeading';
 
 const IncomingWebhookList = z.array(IncomingWebhookSchema);
 const ChannelPage = pageSchema(ChannelSchema);
+const SignatureChangeSchema = z.enum(['keep', 'set', 'off']);
+type SignatureChange = z.infer<typeof SignatureChangeSchema>;
 
 /** What each typed event does; the action is fixed per type (ADR 0011). */
-const EVENT_TYPES: Record<IncomingEventTypeName, { label: string; action: string }> = {
-  crash_spike: { label: 'Crash spike', action: 'pause the running rollout in' },
-};
-
-const RESULT_LABELS: Record<NonNullable<IncomingWebhook['lastResult']>, string> = {
-  paused: 'Paused the rollout',
-  already_paused: 'Already paused',
-  no_running_rollout: 'No running rollout',
-  rejected_signature: 'Rejected: bad signature',
-};
-
+const EVENT_LABEL: Record<IncomingEventTypeName, string> = { crash_spike: 'Crash spike' };
 const EXAMPLE_HEADER = 'Sentry-Hook-Signature';
-
-/** The dashboard is served from the same origin as /v1 (docs/operations.md). */
-const fullUrl = (response: IncomingWebhookTokenResponse): string =>
-  `${window.location.origin}${response.path}`;
 
 const firstIssue = (error: z.ZodError): string => {
   const issue = error.issues[0];
   return issue ? `${issue.path.join('.') || 'value'}: ${issue.message}` : 'Invalid input';
 };
+
+function LastCall({ hook }: { hook: IncomingWebhook }) {
+  const result = hook.lastResult;
+  const look =
+    result === 'paused'
+      ? { icon: <CirclePause size={14} color={tokens.warning} />, text: 'Paused the rollout' }
+      : result === 'already_paused'
+        ? { icon: <CirclePause size={14} color={tokens.textSecondary} />, text: 'Already paused' }
+        : result === 'no_running_rollout'
+          ? {
+              icon: <CircleSlash size={14} color={tokens.textSecondary} />,
+              text: 'No running rollout',
+            }
+          : result === 'rejected_signature'
+            ? {
+                icon: <CircleAlert size={14} color={tokens.danger} />,
+                text: 'Rejected: bad signature',
+              }
+            : {
+                icon: <CircleDashed size={14} color={tokens.textTertiary} />,
+                text: 'Never called',
+              };
+  return (
+    <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+      {look.icon}
+      <Stack spacing={0.25}>
+        <Typography
+          sx={{
+            fontSize: 12,
+            color:
+              result === 'rejected_signature'
+                ? tokens.danger
+                : result
+                  ? tokens.ink
+                  : tokens.textSecondary,
+          }}
+        >
+          {look.text}
+        </Typography>
+        <Typography sx={{ fontSize: 11, color: tokens.textTertiary }}>
+          {hook.lastCalledAt
+            ? shortWhen(hook.lastCalledAt)
+            : `created ${shortWhen(hook.createdAt)}`}
+        </Typography>
+      </Stack>
+    </Stack>
+  );
+}
 
 export function IncomingWebhookSettings({ appId }: { appId: string }) {
   const key = ['incoming-webhooks', appId];
@@ -82,9 +125,10 @@ export function IncomingWebhookSettings({ appId }: { appId: string }) {
       api.get(`/v1/applications/${appId}/channels?limit=100`, ChannelPage, signal),
   });
   const channelList = channels.data?.items ?? [];
-  const channelName = (id: string) => channelList.find((c) => c.id === id)?.slug ?? 'a channel';
+  const channelSlug = (id: string) => channelList.find((c) => c.id === id)?.slug ?? 'a channel';
 
   const [creating, setCreating] = useState(false);
+  const [menu, setMenu] = useState<{ anchor: HTMLElement; hook: IncomingWebhook } | null>(null);
   const [editing, setEditing] = useState<IncomingWebhook | null>(null);
   const [rotating, setRotating] = useState<IncomingWebhook | null>(null);
   const [deleting, setDeleting] = useState<IncomingWebhook | null>(null);
@@ -105,7 +149,8 @@ export function IncomingWebhookSettings({ appId }: { appId: string }) {
     [key],
     (result) => {
       setRotating(null);
-      setUrl(fullUrl(result));
+      // The dashboard is served from the same origin as /v1 (docs/operations.md).
+      setUrl(`${window.location.origin}${result.path}`);
     },
   );
   const remove = useApiMutation(
@@ -113,120 +158,143 @@ export function IncomingWebhookSettings({ appId }: { appId: string }) {
     [key],
     () => setDeleting(null),
   );
+  const close = () => setMenu(null);
 
   return (
-    <Stack spacing={2}>
-      <Typography variant="body2" color="text.secondary">
-        URLs an outside tool calls to report a typed event. A crash spike — decided by your crash
-        tool's own alert threshold — pauses the running rollout of one channel. Pausing stops
-        expansion; installations already eligible can still get the release. Shipmap never stores
-        the request body.
-      </Typography>
+    <Stack spacing={1.75}>
+      <SectionHeading
+        title="Incoming webhooks"
+        help="Paste a URL from here into your crash tool's alert. When the alert fires, Shipmap pauses the running rollout of the chosen channel. The alert's body is ignored and never stored."
+        action={
+          <Button
+            variant="contained"
+            startIcon={<Plus />}
+            disabled={channelList.length === 0}
+            onClick={() => setCreating(true)}
+          >
+            Add incoming webhook
+          </Button>
+        }
+      />
       <QueryState query={webhooks}>
-        {(items) =>
-          items.length === 0 ? (
-            <Typography color="text.secondary">
-              No incoming webhooks yet. Create one and paste its URL into your crash tool's alert.
-            </Typography>
-          ) : (
-            <Table size="small">
-              <TableHead>
-                <TableRow>
-                  <TableCell>Name</TableCell>
-                  <TableCell>Event → action</TableCell>
-                  <TableCell>Verification</TableCell>
-                  <TableCell>Last call</TableCell>
-                  <TableCell>Enabled</TableCell>
-                  <TableCell />
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {items.map((hook) => (
-                  <TableRow key={hook.id}>
-                    <TableCell>{hook.name}</TableCell>
-                    <TableCell>
-                      {EVENT_TYPES[hook.eventType].label} → pause{' '}
-                      <code>{channelName(hook.channelId)}</code>
-                    </TableCell>
-                    <TableCell>
-                      {hook.signatureHeader ? (
-                        <Chip
-                          size="small"
-                          color="success"
-                          variant="outlined"
-                          label={`HMAC · ${hook.signatureHeader}`}
-                        />
-                      ) : (
-                        <Chip size="small" variant="outlined" label="URL token only" />
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      {hook.lastResult ? (
-                        <Stack spacing={0.5}>
-                          <Typography
-                            variant="body2"
-                            color={
-                              hook.lastResult === 'rejected_signature' ? 'error' : 'text.primary'
-                            }
-                          >
-                            {RESULT_LABELS[hook.lastResult]}
-                          </Typography>
-                          <Typography variant="caption" color="text.secondary">
-                            {formatDate(hook.lastCalledAt)}
+        {(items) => (
+          <Panel>
+            {items.length === 0 ? (
+              <Typography sx={{ px: 2.5, py: 2.5, color: tokens.textSecondary }}>
+                No incoming webhooks yet. Add one and paste its URL into your crash tool's alert.
+              </Typography>
+            ) : (
+              <Table>
+                <TableHead>
+                  <TableRow>
+                    <TableCell>Name</TableCell>
+                    <TableCell sx={{ width: 230 }}>Event → action</TableCell>
+                    <TableCell sx={{ width: 200 }}>Verification</TableCell>
+                    <TableCell sx={{ width: 220 }}>Last call</TableCell>
+                    <TableCell sx={{ width: 40 }} />
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {items.map((hook) => (
+                    <TableRow key={hook.id} sx={{ height: 58, opacity: hook.enabled ? 1 : 0.6 }}>
+                      <TableCell>
+                        <Stack spacing={0.375}>
+                          <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                            <Typography sx={{ fontWeight: 600 }}>{hook.name}</Typography>
+                            {!hook.enabled && <StatusBadge tone="neutral" label="disabled" />}
+                          </Stack>
+                          <Mono size={11} color={tokens.textTertiary}>
+                            …/v1/hooks/in/whin_••••
+                          </Mono>
+                        </Stack>
+                      </TableCell>
+                      <TableCell>
+                        <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                          <Pause size={14} color={tokens.textSecondary} />
+                          <Typography sx={{ fontSize: 12 }}>
+                            {EVENT_LABEL[hook.eventType]} → pause {channelSlug(hook.channelId)}
                           </Typography>
                         </Stack>
-                      ) : (
-                        <Typography variant="body2" color="text.secondary">
-                          Never called
-                        </Typography>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <Switch
-                        size="small"
-                        checked={hook.enabled}
-                        disabled={toggle.isPending}
-                        slotProps={{ input: { 'aria-label': `Enable ${hook.name}` } }}
-                        onChange={(event) =>
-                          toggle.mutate({ id: hook.id, enabled: event.target.checked })
-                        }
-                      />
-                    </TableCell>
-                    <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                      <Button size="small" onClick={() => setEditing(hook)}>
-                        Edit
-                      </Button>
-                      <Button size="small" onClick={() => setRotating(hook)}>
-                        New URL
-                      </Button>
-                      <Button size="small" color="error" onClick={() => setDeleting(hook)}>
-                        Delete
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )
-        }
+                      </TableCell>
+                      <TableCell>
+                        {hook.signatureHeader ? (
+                          <StatusBadge tone="success" label={`HMAC · ${hook.signatureHeader}`} />
+                        ) : (
+                          <StatusBadge tone="neutral" label="URL token only" />
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <LastCall hook={hook} />
+                      </TableCell>
+                      <TableCell align="right">
+                        <IconButton
+                          size="small"
+                          aria-label={`Actions for ${hook.name}`}
+                          onClick={(event) => setMenu({ anchor: event.currentTarget, hook })}
+                        >
+                          <Ellipsis size={16} />
+                        </IconButton>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </Panel>
+        )}
       </QueryState>
-      <Button
-        variant="outlined"
-        sx={{ alignSelf: 'flex-start' }}
-        disabled={channelList.length === 0}
-        onClick={() => setCreating(true)}
-      >
-        Add incoming webhook
-      </Button>
       <MutationError error={toggle.error ?? rotate.error ?? remove.error} />
+
+      <Menu anchorEl={menu?.anchor} open={menu !== null} onClose={close}>
+        {menu && [
+          <MenuItem
+            key="edit"
+            onClick={() => {
+              setEditing(menu.hook);
+              close();
+            }}
+          >
+            Edit
+          </MenuItem>,
+          <MenuItem
+            key="toggle"
+            onClick={() => {
+              toggle.mutate({ id: menu.hook.id, enabled: !menu.hook.enabled });
+              close();
+            }}
+          >
+            {menu.hook.enabled ? 'Disable' : 'Enable'}
+          </MenuItem>,
+          <MenuItem
+            key="rotate"
+            onClick={() => {
+              setRotating(menu.hook);
+              close();
+            }}
+          >
+            New URL…
+          </MenuItem>,
+          <MenuItem
+            key="delete"
+            sx={{ color: tokens.danger }}
+            onClick={() => {
+              setDeleting(menu.hook);
+              close();
+            }}
+          >
+            Delete…
+          </MenuItem>,
+        ]}
+      </Menu>
+
       {creating && (
         <CreateIncomingDialog
           appId={appId}
           channels={channelList}
           onClose={() => setCreating(false)}
-          onCreated={(result) => {
+          onCreated={(path) => {
             setCreating(false);
-            setUrl(fullUrl(result));
+            setUrl(`${window.location.origin}${path}`);
           }}
         />
       )}
@@ -260,13 +328,82 @@ export function IncomingWebhookSettings({ appId }: { appId: string }) {
         Calls to the URL of “{deleting?.name}” will answer 404 and pause nothing. Rollouts it
         already paused stay paused.
       </ConfirmDialog>
-      <SecretDialog
-        secret={url}
-        title="Incoming webhook URL"
-        description="Paste this URL as the webhook of the alert in your crash tool that fires on a crash spike (for example a Sentry alert). The URL itself is the credential."
-        onClose={() => setUrl(null)}
-      />
+      {url && <UrlDialog url={url} onClose={() => setUrl(null)} />}
     </Stack>
+  );
+}
+
+/** Shows the full URL exactly once, with what the crash tool must do. */
+function UrlDialog({ url, onClose }: { url: string; onClose: () => void }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <Dialog open onClose={onClose} maxWidth={false} slotProps={{ paper: { sx: { width: 600 } } }}>
+      <DialogHeader
+        title="Copy the incoming webhook URL"
+        summary="Paste it as the webhook URL of your crash tool's alert. It is shown only now; rotate it if it is lost or leaked."
+      />
+      <DialogContent>
+        <Stack spacing={2.5} sx={{ pt: 1 }}>
+          <Stack
+            direction="row"
+            sx={{ border: `1px solid ${tokens.borderStrong}`, bgcolor: tokens.surfaceSunken }}
+          >
+            <Box sx={{ flexGrow: 1, px: 1.5, py: 1.125, minWidth: 0, wordBreak: 'break-all' }}>
+              <Mono size={12}>{url}</Mono>
+            </Box>
+            <Button
+              startIcon={<Copy />}
+              onClick={() => void navigator.clipboard?.writeText(url).then(() => setCopied(true))}
+              sx={{ borderLeft: `1px solid ${tokens.borderStrong}` }}
+            >
+              {copied ? 'Copied' : 'Copy'}
+            </Button>
+          </Stack>
+          <Stack spacing={1.25}>
+            <Typography sx={{ fontSize: 12, fontWeight: 600, color: tokens.textSecondary }}>
+              In your crash tool (for example a Sentry alert)
+            </Typography>
+            {[
+              "Use this URL as the webhook of the alert that fires on a crash spike; the tool's own threshold decides when.",
+              'If signature verification is on, the tool must sign the body with the same secret in the same header.',
+              'Send a test notification: the last call here should read Paused the rollout or No running rollout.',
+            ].map((text, index) => (
+              <Stack key={text} direction="row" spacing={1.25}>
+                <Box
+                  sx={{
+                    width: 20,
+                    height: 20,
+                    flexShrink: 0,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    border: `1px solid ${tokens.borderStrong}`,
+                  }}
+                >
+                  <Mono size={11} color={tokens.textSecondary}>
+                    {index + 1}
+                  </Mono>
+                </Box>
+                <Typography sx={{ fontSize: 12, color: tokens.textSecondary }}>{text}</Typography>
+              </Stack>
+            ))}
+          </Stack>
+          <CodeBlock
+            lines={[
+              '# What the crash tool gets back',
+              '200 { "eventType": "crash_spike", "result": "paused" }',
+              '200 { …, "result": "already_paused" | "no_running_rollout" }',
+              '401 bad signature · 404 unknown or disabled URL',
+            ]}
+          />
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button variant="contained" onClick={onClose}>
+          I have stored it
+        </Button>
+      </DialogActions>
+    </Dialog>
   );
 }
 
@@ -283,22 +420,20 @@ function SignatureFields({
 }) {
   return (
     <>
-      <TextField
-        size="small"
+      <Field
         label="Signature header"
         value={header}
         placeholder={EXAMPLE_HEADER}
-        helperText={`Header carrying the hex HMAC-SHA256 of the raw body, e.g. ${EXAMPLE_HEADER}.`}
+        help={`Header carrying the hex HMAC-SHA256 of the raw body, e.g. ${EXAMPLE_HEADER}.`}
         onChange={(event) => onHeader(event.target.value)}
-        slotProps={{ htmlInput: { style: { fontFamily: 'monospace' } } }}
+        slotProps={{ htmlInput: { style: { fontFamily: tokens.fontData } } }}
       />
-      <TextField
-        size="small"
+      <Field
         label="Shared secret"
         type="password"
         autoComplete="off"
         value={secret}
-        helperText="The same secret the tool signs with (8–256 characters). It is never shown again."
+        help="The same secret the tool signs with (8–256 characters). It is never shown again."
         onChange={(event) => onSecret(event.target.value)}
       />
     </>
@@ -315,11 +450,11 @@ function ChannelSelect({
   onChange: (value: string) => void;
 }) {
   return (
-    <TextField
+    <Field
       select
-      size="small"
       label="Action: pause the running rollout in"
       value={value}
+      help="Pausing stops expansion only; installations already eligible can still get the release."
       onChange={(event) => onChange(event.target.value)}
     >
       {channels.map((channel) => (
@@ -327,7 +462,7 @@ function ChannelSelect({
           {channel.name} ({channel.slug})
         </MenuItem>
       ))}
-    </TextField>
+    </Field>
   );
 }
 
@@ -340,7 +475,7 @@ function CreateIncomingDialog({
   appId: string;
   channels: Channel[];
   onClose: () => void;
-  onCreated: (result: IncomingWebhookTokenResponse) => void;
+  onCreated: (path: string) => void;
 }) {
   const [name, setName] = useState('');
   const [eventType, setEventType] = useState<IncomingEventTypeName>('crash_spike');
@@ -366,30 +501,28 @@ function CreateIncomingDialog({
       );
     },
     [['incoming-webhooks', appId]],
-    onCreated,
+    (result) => onCreated(result.path),
   );
   return (
-    <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
-      <DialogTitle>Add incoming webhook</DialogTitle>
+    <Dialog open onClose={onClose} maxWidth={false} slotProps={{ paper: { sx: { width: 520 } } }}>
+      <DialogHeader
+        title="Add incoming webhook"
+        summary="Shipmap gives you a URL for your crash tool's alert. Calling it can do exactly one thing: pause a channel's running rollout."
+      />
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
-          <Typography variant="body2" color="text.secondary">
-            Shipmap gives you a URL for your crash tool's alert. Calling it can do exactly one
-            thing: pause a channel's running rollout.
-          </Typography>
-          <TextField
-            size="small"
+          <Field
             label="Name"
             value={name}
             placeholder="Sentry crash spike"
+            autoFocus
             onChange={(event) => setName(event.target.value)}
           />
-          <TextField
+          <Field
             select
-            size="small"
             label="Incoming event"
             value={eventType}
-            helperText="Your tool decides when a crash spike happened (its own threshold, e.g. crash-free sessions below 95%). Each event type has one fixed action."
+            help="Your tool decides when a crash spike happened (its own threshold, e.g. crash-free sessions below 95%). Each event type has one fixed action."
             onChange={(event) => {
               const next = IncomingEventTypeSchema.safeParse(event.target.value);
               if (next.success) {
@@ -397,39 +530,47 @@ function CreateIncomingDialog({
               }
             }}
           >
-            {Object.entries(EVENT_TYPES).map(([value, type]) => (
-              <MenuItem key={value} value={value}>
-                {type.label} <code style={{ marginLeft: 8, opacity: 0.6 }}>{value}</code>
+            {IncomingEventTypeSchema.options.map((value) => (
+              <MenuItem key={value} value={value} sx={{ gap: 1 }}>
+                {EVENT_LABEL[value]}
+                <Mono size={11} color={tokens.textTertiary}>
+                  {value}
+                </Mono>
               </MenuItem>
             ))}
-          </TextField>
+          </Field>
           <ChannelSelect channels={channels} value={channelId} onChange={setChannelId} />
-          <FormControlLabel
-            control={<Switch checked={verify} onChange={(e) => setVerify(e.target.checked)} />}
-            label="Verify a body signature"
-          />
-          {verify ? (
+          <Stack direction="row" spacing={1.5} sx={{ alignItems: 'flex-start' }}>
+            <Switch
+              size="small"
+              checked={verify}
+              onChange={(event) => setVerify(event.target.checked)}
+              slotProps={{ input: { 'aria-label': 'Verify a body signature' } }}
+            />
+            <Stack spacing={0.25}>
+              <Typography sx={{ fontWeight: 500 }}>Verify a body signature</Typography>
+              <Typography sx={{ fontSize: 11, color: tokens.textTertiary }}>
+                Calls must carry the hex HMAC-SHA256 of the raw body in the header below. Sentry,
+                for example, sends it as Sentry-Hook-Signature. Without it, the URL token alone
+                authorizes the call.
+              </Typography>
+            </Stack>
+          </Stack>
+          {verify && (
             <SignatureFields
               header={header}
               secret={secret}
               onHeader={setHeader}
               onSecret={setSecret}
             />
-          ) : (
-            <Typography variant="caption" color="text.secondary">
-              Without a signature, the URL token alone authorizes calls.
-            </Typography>
-          )}
-          {!parsed.success && name !== '' && (
-            <Typography variant="caption" color="text.secondary">
-              {firstIssue(parsed.error)}
-            </Typography>
           )}
           <MutationError error={create.error} />
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose}>Cancel</Button>
+        <Button variant="outlined" onClick={onClose}>
+          Cancel
+        </Button>
         <Button
           variant="contained"
           disabled={!parsed.success || create.isPending}
@@ -441,9 +582,6 @@ function CreateIncomingDialog({
     </Dialog>
   );
 }
-
-const SignatureChangeSchema = z.enum(['keep', 'set', 'off']);
-type SignatureChange = z.infer<typeof SignatureChangeSchema>;
 
 function EditIncomingDialog({
   appId,
@@ -479,27 +617,20 @@ function EditIncomingDialog({
     onClose,
   );
   return (
-    <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
-      <DialogTitle>Edit “{webhook.name}”</DialogTitle>
+    <Dialog open onClose={onClose} maxWidth={false} slotProps={{ paper: { sx: { width: 520 } } }}>
+      <DialogHeader title={`Edit “${webhook.name}”`} />
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
-          <TextField
-            size="small"
-            label="Name"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-          />
-          <TextField
-            size="small"
+          <Field label="Name" value={name} onChange={(event) => setName(event.target.value)} />
+          <Field
             label="Incoming event"
-            value={EVENT_TYPES[webhook.eventType].label}
+            value={EVENT_LABEL[webhook.eventType]}
             disabled
-            helperText="The event type is fixed; create another webhook for a different event."
+            help="The event type is fixed; add another webhook for a different event."
           />
           <ChannelSelect channels={channels} value={channelId} onChange={setChannelId} />
-          <TextField
+          <Field
             select
-            size="small"
             label="Body signature"
             value={change}
             onChange={(event) => {
@@ -518,7 +649,7 @@ function EditIncomingDialog({
             <MenuItem value="off">
               {originallyOff ? 'Not verified (URL token only)' : 'Stop verifying'}
             </MenuItem>
-          </TextField>
+          </Field>
           {change === 'set' && (
             <SignatureFields
               header={header}
@@ -536,7 +667,9 @@ function EditIncomingDialog({
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose}>Cancel</Button>
+        <Button variant="outlined" onClick={onClose}>
+          Cancel
+        </Button>
         <Button
           variant="contained"
           disabled={!parsed.success || save.isPending}

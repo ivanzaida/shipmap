@@ -45,7 +45,6 @@ export function AuditPage({ orgId }: { orgId: string }) {
         />
       </Stack>
       <CursorTable
-        title="Audit log"
         queryKey={['audit', orgId, query]}
         path={`/v1/organizations/${orgId}/audit${query ? `?${query}` : ''}`}
         item={AuditEntrySchema}

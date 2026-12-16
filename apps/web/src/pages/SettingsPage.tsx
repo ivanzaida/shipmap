@@ -1,81 +1,211 @@
-import { Divider, Stack, Typography } from '@mui/material';
-import type { RoleName } from '@shipmap/contracts';
-import type { ReactNode } from 'react';
+import { Box, Stack, Tab, Tabs, Typography } from '@mui/material';
+import type { Application, RoleName, WebhookEndpoint } from '@shipmap/contracts';
+import { Copy } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { can } from '../auth/permissions';
-import { ApplicationSettings, NewApplication } from './settings/ApplicationSettings';
+import { PageBody, PageHeader, Panel } from '../components/ui';
+import { tokens } from '../theme';
+import { ApplicationSettings } from './settings/ApplicationSettings';
 import { ChannelSettings } from './settings/ChannelSettings';
-import { EventSettings } from './settings/EventSettings';
+import { DeliveriesView, EventSettings } from './settings/EventSettings';
 import { IncomingWebhookSettings } from './settings/IncomingWebhookSettings';
 import { ApiKeySettings, SigningKeySettings } from './settings/KeySettings';
 import { MemberSettings } from './settings/MemberSettings';
+import { CodeBlock } from './settings/parts';
+import { SectionHeading } from './settings/SectionHeading';
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+export type SettingsTab =
+  'general' | 'channels' | 'members' | 'api-keys' | 'signing-keys' | 'integrations';
+
+const TABS: { value: SettingsTab; label: string }[] = [
+  { value: 'general', label: 'General' },
+  { value: 'channels', label: 'Channels' },
+  { value: 'members', label: 'Members' },
+  { value: 'api-keys', label: 'API keys' },
+  { value: 'signing-keys', label: 'Signing keys' },
+  { value: 'integrations', label: 'Integrations' },
+];
+
+const TAGGING_CODE = [
+  '// Local, synchronous, no network call',
+  'let ctx = shipmap.update_context();',
+  'if let Some(release) = &ctx.release_id { crash_tool.set_tag("shipmap.release", release); }',
+  'if let Some(rollout) = &ctx.rollout_id { crash_tool.set_tag("shipmap.rollout", rollout); }',
+  'if let Some(channel) = &ctx.channel { crash_tool.set_tag("shipmap.channel", channel); }',
+];
+
+function Section({
+  title,
+  help,
+  children,
+}: {
+  title: string;
+  help?: ReactNode;
+  children: ReactNode;
+}) {
   return (
-    <Stack spacing={1.5}>
-      <Typography variant="subtitle1">{title}</Typography>
-      {children}
-      <Divider />
+    <Stack spacing={1.75}>
+      <SectionHeading title={title} help={help} />
+      <Panel padded>{children}</Panel>
+    </Stack>
+  );
+}
+
+function Tagging() {
+  return (
+    <Panel sx={{ px: 2.5, py: 2.25 }}>
+      <Stack direction="row" spacing={3}>
+        <Stack spacing={0.75} sx={{ width: 340, flexShrink: 0 }}>
+          <Typography sx={{ fontSize: 14, fontWeight: 600 }}>
+            Tag crash reports in the app
+          </Typography>
+          <Typography sx={{ fontSize: 12, color: tokens.textSecondary }}>
+            The SDK knows which release and rollout installed the running build. Attach it to your
+            crash tool's reports; nothing is sent to Shipmap.
+          </Typography>
+        </Stack>
+        <Box sx={{ flexGrow: 1, minWidth: 0, bgcolor: tokens.sidebar }}>
+          <Stack
+            direction="row"
+            sx={{
+              px: 1.75,
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              borderBottom: '1px solid #262C36',
+            }}
+          >
+            <Typography
+              sx={{
+                py: 1,
+                fontSize: 12,
+                fontWeight: 500,
+                color: '#FFFFFF',
+                borderBottom: `2px solid ${tokens.accent}`,
+              }}
+            >
+              Rust SDK
+            </Typography>
+            <Box
+              component="button"
+              type="button"
+              onClick={() => void navigator.clipboard?.writeText(TAGGING_CODE.join('\n'))}
+              sx={{
+                display: 'flex',
+                gap: 0.75,
+                alignItems: 'center',
+                bgcolor: 'transparent',
+                border: 0,
+                cursor: 'pointer',
+                color: '#7E8794',
+                fontFamily: tokens.fontUi,
+                fontSize: 11,
+              }}
+            >
+              <Copy size={12} /> Copy
+            </Box>
+          </Stack>
+          <CodeBlock lines={TAGGING_CODE} />
+        </Box>
+      </Stack>
+    </Panel>
+  );
+}
+
+function Integrations({ appId }: { appId: string }) {
+  const [viewing, setViewing] = useState<WebhookEndpoint | null>(null);
+  useEffect(() => setViewing(null), [appId]);
+  if (viewing) {
+    return <DeliveriesView endpoint={viewing} onBack={() => setViewing(null)} />;
+  }
+  return (
+    <Stack spacing={3.5}>
+      <IncomingWebhookSettings appId={appId} />
+      <EventSettings appId={appId} onOpen={setViewing} />
+      <Tagging />
     </Stack>
   );
 }
 
 export function SettingsPage({
   orgId,
-  appId,
+  app,
   role,
+  tab,
+  onTab,
   currentUserId,
-  onApplicationCreated,
 }: {
   orgId: string;
-  appId: string | null;
+  app: Application;
   role: RoleName | null;
+  tab: SettingsTab;
+  onTab: (tab: SettingsTab) => void;
   currentUserId: string;
-  onApplicationCreated: (id: string) => void;
 }) {
   const manageApps = can(role, 'applications.manage');
+  const visible = TABS.filter(
+    (item) =>
+      (item.value !== 'api-keys' || can(role, 'credentials.manage')) &&
+      (item.value !== 'integrations' || manageApps),
+  );
+  const current = visible.some((item) => item.value === tab) ? tab : 'general';
+
   return (
-    <Stack spacing={3}>
-      <Typography variant="h6">Settings</Typography>
-      {appId && (
-        <>
-          <Section title="Application">
-            <ApplicationSettings appId={appId} canManage={manageApps} />
+    <>
+      <PageHeader breadcrumb={`${app.name}  /  Settings`} title="Settings">
+        <Tabs
+          value={current}
+          onChange={(_event, value: SettingsTab) => onTab(value)}
+          variant="scrollable"
+        >
+          {visible.map((item) => (
+            <Tab key={item.value} value={item.value} label={item.label} />
+          ))}
+        </Tabs>
+      </PageHeader>
+      <PageBody>
+        {current === 'general' && (
+          <Section
+            title="Application"
+            help="Name, new installations, update reports and the default channel. The slug and ID never change."
+          >
+            <ApplicationSettings appId={app.id} canManage={manageApps} />
           </Section>
-          <Section title="Channels">
-            <ChannelSettings appId={appId} canManage={manageApps} />
+        )}
+        {current === 'channels' && (
+          <Section
+            title="Channels"
+            help="Installations follow one channel. Public channels can be chosen by the app; private ones only by assignment."
+          >
+            <ChannelSettings appId={app.id} canManage={manageApps} />
           </Section>
-          {can(role, 'credentials.manage') && (
-            <Section title="CI API keys">
-              <ApiKeySettings appId={appId} />
-            </Section>
-          )}
+        )}
+        {current === 'members' && (
+          <Section
+            title="Members"
+            help="Members and roles belong to the organization and apply to all of its applications."
+          >
+            <MemberSettings
+              orgId={orgId}
+              canManage={can(role, 'members.manage')}
+              currentUserId={currentUserId}
+            />
+          </Section>
+        )}
+        {current === 'api-keys' && (
+          <Section
+            title="CI API keys"
+            help="Keys for the build pipeline's shipmap CLI. Each key belongs to this application only."
+          >
+            <ApiKeySettings appId={app.id} />
+          </Section>
+        )}
+        {current === 'signing-keys' && (
           <Section title="Signing keys">
-            <SigningKeySettings appId={appId} canManage={manageApps} />
+            <SigningKeySettings appId={app.id} canManage={manageApps} />
           </Section>
-          {manageApps && (
-            <>
-              <Section title="Incoming webhooks">
-                <IncomingWebhookSettings appId={appId} />
-              </Section>
-              <Section title="Events">
-                <EventSettings appId={appId} />
-              </Section>
-            </>
-          )}
-        </>
-      )}
-      <Section title="Members">
-        <MemberSettings
-          orgId={orgId}
-          canManage={can(role, 'members.manage')}
-          currentUserId={currentUserId}
-        />
-      </Section>
-      {manageApps && (
-        <Section title="New application">
-          <NewApplication orgId={orgId} onCreated={onApplicationCreated} />
-        </Section>
-      )}
-    </Stack>
+        )}
+        {current === 'integrations' && <Integrations appId={app.id} />}
+      </PageBody>
+    </>
   );
 }

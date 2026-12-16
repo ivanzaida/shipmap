@@ -192,8 +192,14 @@ Shipmap account (see "First sign-in"). It shows version adoption and update
 health with their denominators, releases, channel baselines and rollout
 eligibility, installations and the audit log.
 
-The dashboard also covers day-to-day release operations, with controls shown
-according to the signed-in role (the API remains the authority):
+The dashboard follows the Pencil design in `design/design.pen`: a dark
+sidebar with the organization and application switchers, an Applications page
+(list, new application with a suggested slug, a first-release checklist on the
+new application's Overview), and per-application Overview, Releases, Channels,
+Installations, Audit log and Settings (tabs General, Channels, Members, API
+keys, Signing keys, Integrations). It covers day-to-day release operations,
+with controls shown according to the signed-in role (the API remains the
+authority):
 
 - **Settings:** application name, registration and update-reporting switches,
   default channel; channels and their visibility; members, roles and
@@ -201,11 +207,17 @@ according to the signed-in role (the API remains the authority):
   each with revocation; incoming webhooks (event, channel, optional body
   signature; the full URL shown once, rotate, disable) and Events (URLs and
   subscribed events, secret shown once, delivery history and a test event),
-  both for owners and admins; new applications and organizations.
+  both for owners and admins, plus the SDK snippet for tagging crash reports.
+  New applications and organizations are created from the sidebar switchers
+  and the Applications page.
 - **Releases:** global revocation with a required reason and the version typed
   to confirm. Releases themselves are still created and signed by the CLI.
-- **Channels:** start a rollout (fixed percentage or a staged policy with an
-  optional start time), advance it manually (a reason is required for
+- **Overview:** version adoption with the revoked and rolling-out tags,
+  platforms and channels, update health with a release or rollout scope, a
+  small-sample hint and a banner when update reporting is off.
+- **Channels:** start a rollout (fixed percentage, or a staged policy built in
+  a stage editor with its health gate and an optional start time), advance it
+  manually (a reason is required for
   policies, as it bypasses health gates), pause, resume, cancel, and withdraw
   the baseline release from the channel.
 - **Audit and installations:** exact-match filters (`action`, `actorType`,

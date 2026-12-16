@@ -1,20 +1,11 @@
 import {
-  AppBar,
   Box,
   Button,
   CircularProgress,
-  Container,
   Dialog,
   DialogActions,
   DialogContent,
-  DialogTitle,
-  MenuItem,
-  Paper,
   Stack,
-  Tab,
-  Tabs,
-  TextField,
-  Toolbar,
   Typography,
 } from '@mui/material';
 import {
@@ -22,6 +13,7 @@ import {
   MeResponseSchema,
   OrganizationSchema,
   pageSchema,
+  type Application,
 } from '@shipmap/contracts';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
@@ -30,18 +22,21 @@ import { can } from './auth/permissions';
 import { useSession } from './auth/session';
 import { AccountDialog } from './components/AccountDialog';
 import { MutationError, useApiMutation } from './components/mutation';
-import { QueryState } from './components/status';
+import { Sidebar, type PageName } from './components/Sidebar';
+import { useToast } from './components/toast';
+import { Field, PageBody, PageHeader, Panel } from './components/ui';
+import { ApplicationsPage, NewApplicationDialog } from './pages/ApplicationsPage';
 import { AuditPage } from './pages/AuditPage';
 import { ChannelsPage } from './pages/ChannelsPage';
 import { InstallationsPage } from './pages/InstallationsPage';
 import { LoginPage } from './pages/LoginPage';
-import { OverviewPage } from './pages/OverviewPage';
+import { OverviewPage, type HealthScope } from './pages/OverviewPage';
 import { ReleasesPage } from './pages/ReleasesPage';
-import { SettingsPage } from './pages/SettingsPage';
+import { SettingsPage, type SettingsTab } from './pages/SettingsPage';
+import { tokens } from './theme';
 
 const ApplicationPage = pageSchema(ApplicationSchema);
-const TABS = ['overview', 'releases', 'channels', 'installations', 'audit', 'settings'] as const;
-type TabName = (typeof TABS)[number];
+const APP_KEY = 'shipmap.application';
 
 function NewOrganizationDialog({
   open,
@@ -65,33 +60,40 @@ function NewOrganizationDialog({
     },
   );
   return (
-    <Dialog open={open} onClose={onClose}>
-      <DialogTitle>New organization</DialogTitle>
+    <Dialog
+      open={open}
+      onClose={onClose}
+      maxWidth={false}
+      slotProps={{ paper: { sx: { width: 460 } } }}
+    >
+      <Stack spacing={0.75} sx={{ px: 3.5, pt: 3, pb: 1 }}>
+        <Typography sx={{ fontSize: 18, fontWeight: 600 }}>New organization</Typography>
+        <Typography sx={{ fontSize: 12, color: tokens.textSecondary }}>
+          Separate members, applications and audit log. You become its owner.
+        </Typography>
+      </Stack>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
-          <TextField
-            size="small"
+          <Field label="Name" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+          <Field
             label="Slug"
             value={slug}
+            help="Lowercase letters, digits and hyphens."
             onChange={(e) => setSlug(e.target.value)}
-          />
-          <TextField
-            size="small"
-            label="Name"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
           />
           <MutationError error={create.error} />
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose}>Cancel</Button>
+        <Button variant="outlined" onClick={onClose}>
+          Cancel
+        </Button>
         <Button
           variant="contained"
           disabled={!slug || !name || create.isPending}
           onClick={() => create.mutate(undefined)}
         >
-          Create
+          Create organization
         </Button>
       </DialogActions>
     </Dialog>
@@ -100,14 +102,19 @@ function NewOrganizationDialog({
 
 function Dashboard() {
   const { logout } = useSession();
+  const toast = useToast();
   const me = useQuery({
     queryKey: ['me'],
     queryFn: ({ signal }) => api.get('/v1/me', MeResponseSchema, signal),
   });
   const [orgId, setOrgId] = useState<string | null>(null);
-  const [appId, setAppId] = useState<string | null>(null);
-  const [tab, setTab] = useState<TabName>('overview');
+  const [appId, setAppId] = useState<string | null>(() => localStorage.getItem(APP_KEY));
+  const [page, setPage] = useState<PageName>('overview');
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
   const [creatingOrg, setCreatingOrg] = useState(false);
+  const [creatingApp, setCreatingApp] = useState(false);
+  const [justCreated, setJustCreated] = useState<string | null>(null);
+  const [healthScope, setHealthScope] = useState<HealthScope>({ kind: 'all' });
   const [accountOpen, setAccountOpen] = useState(false);
 
   const memberships = me.data?.memberships ?? [];
@@ -117,7 +124,8 @@ function Dashboard() {
       setOrgId(firstOrg);
     }
   }, [orgId, firstOrg, memberships]);
-  const role = memberships.find((m) => m.organizationId === orgId)?.role ?? null;
+  const membership = memberships.find((m) => m.organizationId === orgId);
+  const role = membership?.role ?? null;
 
   const apps = useQuery({
     queryKey: ['applications', orgId],
@@ -125,163 +133,212 @@ function Dashboard() {
     queryFn: ({ signal }) =>
       api.get(`/v1/organizations/${orgId ?? ''}/applications?limit=100`, ApplicationPage, signal),
   });
-  const firstApp = apps.data?.items[0]?.id ?? null;
+  const applications = apps.data?.items ?? [];
+  const firstApp = applications[0]?.id ?? null;
   useEffect(() => {
     if (apps.data && !apps.data.items.some((app) => app.id === appId)) {
       setAppId(firstApp);
+      if (firstApp === null) {
+        setPage('applications');
+      }
     }
   }, [apps.data, appId, firstApp]);
+  useEffect(() => {
+    if (appId) {
+      localStorage.setItem(APP_KEY, appId);
+    }
+  }, [appId]);
+  const app = applications.find((item) => item.id === appId) ?? null;
+  useEffect(() => {
+    setHealthScope({ kind: 'all' });
+  }, [appId]);
 
-  const visibleTabs = TABS.filter(
-    (name) =>
-      (name !== 'audit' || can(role, 'audit.read')) &&
-      (name !== 'installations' || can(role, 'metrics.read')),
-  );
+  const visiblePages: PageName[] = [
+    'overview',
+    'releases',
+    'channels',
+    ...(can(role, 'metrics.read') ? (['installations'] as const) : []),
+    ...(can(role, 'audit.read') ? (['audit'] as const) : []),
+    'settings',
+  ];
+  const current: PageName =
+    page === 'applications' || !app
+      ? 'applications'
+      : visiblePages.includes(page)
+        ? page
+        : 'overview';
 
+  const openSettings = (tab: SettingsTab) => {
+    setSettingsTab(tab);
+    setPage('settings');
+  };
+  const created = (application: Application) => {
+    setCreatingApp(false);
+    setAppId(application.id);
+    setJustCreated(application.id);
+    setPage('overview');
+    toast('Application created with a stable channel');
+  };
+
+  if (me.isPending) {
+    return (
+      <Stack sx={{ minHeight: '100vh', alignItems: 'center', justifyContent: 'center' }}>
+        <CircularProgress />
+      </Stack>
+    );
+  }
+  if (me.isError) {
+    return (
+      <Stack sx={{ minHeight: '100vh', alignItems: 'center', justifyContent: 'center', gap: 2 }}>
+        <Typography color="error">{me.error.message}</Typography>
+        <Button variant="outlined" onClick={() => void me.refetch()}>
+          Retry
+        </Button>
+      </Stack>
+    );
+  }
+
+  const data = me.data;
   return (
-    <Box sx={{ minHeight: '100vh', bgcolor: 'grey.50' }}>
-      <AppBar position="static" elevation={0}>
-        <Toolbar sx={{ gap: 2 }}>
-          <Typography variant="h6" component="h1" sx={{ flexGrow: 1 }}>
-            Shipmap
-          </Typography>
-          {me.data && memberships.length > 0 && (
-            <TextField
-              select
-              size="small"
-              label="Organization"
-              value={orgId ?? ''}
-              onChange={(event) => {
-                if (event.target.value === '__new__') {
-                  setCreatingOrg(true);
-                } else {
-                  setOrgId(event.target.value);
-                }
-              }}
-              sx={{ minWidth: 180, bgcolor: 'background.paper', borderRadius: 1 }}
-            >
-              {memberships.map((m) => (
-                <MenuItem key={m.organizationId} value={m.organizationId}>
-                  {m.organizationName} · {m.role}
-                </MenuItem>
-              ))}
-              <MenuItem value="__new__">+ New organization</MenuItem>
-            </TextField>
-          )}
-          {apps.data && apps.data.items.length > 0 && (
-            <TextField
-              select
-              size="small"
-              label="Application"
-              value={appId ?? ''}
-              onChange={(event) => setAppId(event.target.value)}
-              sx={{ minWidth: 180, bgcolor: 'background.paper', borderRadius: 1 }}
-            >
-              {apps.data.items.map((app) => (
-                <MenuItem key={app.id} value={app.id}>
-                  {app.name}
-                </MenuItem>
-              ))}
-            </TextField>
-          )}
-          <Button
-            color="inherit"
-            sx={{ textTransform: 'none' }}
-            onClick={() => setAccountOpen(true)}
-          >
-            {me.data?.user.email}
-          </Button>
-          <Button color="inherit" onClick={() => void logout()}>
-            Sign out
-          </Button>
-        </Toolbar>
-      </AppBar>
-      <Container maxWidth="lg" sx={{ py: 3 }}>
-        <QueryState query={me}>
-          {(data) =>
-            data.memberships.length === 0 ? (
-              <Paper variant="outlined" sx={{ p: 3 }}>
-                <Stack spacing={2}>
+    <Box sx={{ display: 'flex', minHeight: '100vh', bgcolor: tokens.bg }}>
+      <Sidebar
+        me={data}
+        orgId={orgId}
+        role={role}
+        applications={applications}
+        appId={app?.id ?? null}
+        page={current}
+        visiblePages={visiblePages}
+        canCreateApplication={can(role, 'applications.manage')}
+        onPage={(next) => {
+          setJustCreated(null);
+          setPage(next);
+        }}
+        onOrganization={(id) => {
+          if (id !== orgId) {
+            setOrgId(id);
+            setAppId(null);
+            setPage('applications');
+          }
+        }}
+        onApplication={(id) => {
+          setJustCreated(null);
+          setAppId(id);
+          if (page === 'applications') {
+            setPage('overview');
+          }
+        }}
+        onNewOrganization={() => setCreatingOrg(true)}
+        onNewApplication={() => setCreatingApp(true)}
+        onAccount={() => setAccountOpen(true)}
+        onSignOut={() => void logout()}
+      />
+      <Box component="main" sx={{ flexGrow: 1, minWidth: 0 }}>
+        {data.memberships.length === 0 || !orgId || !membership ? (
+          <>
+            <PageHeader breadcrumb="Shipmap" title="Welcome" />
+            <PageBody>
+              <Panel padded>
+                <Stack spacing={2} sx={{ alignItems: 'flex-start' }}>
                   <Typography>You are not a member of any organization yet.</Typography>
-                  <Button
-                    variant="contained"
-                    sx={{ alignSelf: 'flex-start' }}
-                    onClick={() => setCreatingOrg(true)}
-                  >
+                  <Button variant="contained" onClick={() => setCreatingOrg(true)}>
                     Create an organization
                   </Button>
                 </Stack>
-              </Paper>
-            ) : (
-              <Paper variant="outlined">
-                <Tabs
-                  value={visibleTabs.includes(tab) ? tab : 'overview'}
-                  onChange={(_event, value: TabName) => setTab(value)}
-                  variant="scrollable"
-                >
-                  {visibleTabs.map((name) => (
-                    <Tab key={name} value={name} label={name[0]?.toUpperCase() + name.slice(1)} />
-                  ))}
-                </Tabs>
-                <Box sx={{ p: 3 }}>
-                  {tab === 'audit' && orgId && can(role, 'audit.read') ? (
-                    <AuditPage orgId={orgId} />
-                  ) : tab === 'settings' && orgId ? (
-                    <SettingsPage
-                      orgId={orgId}
-                      appId={appId}
-                      role={role}
-                      currentUserId={data.user.id}
-                      onApplicationCreated={setAppId}
-                    />
-                  ) : appId ? (
-                    <>
-                      {tab === 'overview' &&
-                        (can(role, 'metrics.read') ? (
-                          <OverviewPage appId={appId} />
-                        ) : (
-                          <Typography color="text.secondary">
-                            Update metrics are available to analysts, publishers, admins and owners.
-                            Your role ({role ?? 'none'}) can browse releases, channels and
-                            installations.
-                          </Typography>
-                        ))}
-                      {tab === 'releases' && (
-                        <ReleasesPage appId={appId} canPublish={can(role, 'releases.publish')} />
-                      )}
-                      {tab === 'channels' && (
-                        <ChannelsPage appId={appId} canPublish={can(role, 'releases.publish')} />
-                      )}
-                      {tab === 'installations' && can(role, 'metrics.read') && (
-                        <InstallationsPage appId={appId} />
-                      )}
-                    </>
-                  ) : (
-                    <QueryState query={apps}>
-                      {() => (
-                        <Typography color="text.secondary">
-                          This organization has no applications yet
-                          {can(role, 'applications.manage') ? ': create one under Settings.' : '.'}
-                        </Typography>
-                      )}
-                    </QueryState>
-                  )}
-                </Box>
-              </Paper>
-            )
-          }
-        </QueryState>
-      </Container>
+              </Panel>
+            </PageBody>
+          </>
+        ) : current === 'applications' || !app ? (
+          <ApplicationsPage
+            organizationName={membership.organizationName}
+            applications={apps}
+            appId={app?.id ?? null}
+            canCreate={can(role, 'applications.manage')}
+            onOpen={(id) => {
+              setAppId(id);
+              setJustCreated(null);
+              setPage('overview');
+            }}
+            onNew={() => setCreatingApp(true)}
+          />
+        ) : current === 'overview' ? (
+          <OverviewPage
+            app={app}
+            role={role}
+            justCreated={justCreated === app.id}
+            scope={healthScope}
+            onScope={setHealthScope}
+            onOpenSettings={openSettings}
+            onOpenChannels={() => setPage('channels')}
+          />
+        ) : current === 'releases' ? (
+          <ReleasesPage app={app} canPublish={can(role, 'releases.publish')} />
+        ) : current === 'channels' ? (
+          <ChannelsPage
+            app={app}
+            orgId={orgId}
+            onOpenReleases={() => setPage('releases')}
+            canPublish={can(role, 'releases.publish')}
+            canManage={can(role, 'applications.manage')}
+            onNewChannel={() => openSettings('channels')}
+            onViewHealth={(rollout, channel) => {
+              setHealthScope({
+                kind: 'rollout',
+                id: rollout.id,
+                version: rollout.version,
+                channel,
+              });
+              setPage('overview');
+            }}
+          />
+        ) : current === 'installations' ? (
+          <>
+            <PageHeader breadcrumb={`${app.name}  /  Installations`} title="Installations" />
+            <PageBody>
+              <InstallationsPage appId={app.id} />
+            </PageBody>
+          </>
+        ) : current === 'audit' ? (
+          <>
+            <PageHeader breadcrumb={membership.organizationName} title="Audit log" />
+            <PageBody>
+              <AuditPage orgId={orgId} />
+            </PageBody>
+          </>
+        ) : (
+          <SettingsPage
+            orgId={orgId}
+            app={app}
+            role={role}
+            tab={settingsTab}
+            onTab={setSettingsTab}
+            currentUserId={data.user.id}
+          />
+        )}
+      </Box>
       <AccountDialog
         open={accountOpen}
-        email={me.data?.user.email ?? ''}
+        email={data.user.email}
         onClose={() => setAccountOpen(false)}
       />
       <NewOrganizationDialog
         open={creatingOrg}
         onClose={() => setCreatingOrg(false)}
-        onCreated={setOrgId}
+        onCreated={(id) => {
+          setOrgId(id);
+          setAppId(null);
+          setPage('applications');
+        }}
       />
+      {orgId && membership && (
+        <NewApplicationDialog
+          open={creatingApp}
+          orgId={orgId}
+          organizationSlug={membership.organizationSlug}
+          onClose={() => setCreatingApp(false)}
+          onCreated={created}
+        />
+      )}
     </Box>
   );
 }
