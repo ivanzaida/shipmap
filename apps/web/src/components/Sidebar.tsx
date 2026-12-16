@@ -53,6 +53,7 @@ function NavItem({
         gap: 1.25,
         px: 1.5,
         py: 1,
+        lineHeight: '17px',
         width: '100%',
         color: active ? '#FFFFFF' : tokens.sidebarText,
         bgcolor: active ? tokens.sidebarRaised : 'transparent',
@@ -254,7 +255,8 @@ export function Sidebar({
               sx={{
                 justifyContent: 'space-between',
                 px: 1.5,
-                py: 1.125,
+                py: 1,
+                lineHeight: '17px',
                 bgcolor: tokens.sidebarRaised,
                 border: `1px solid ${tokens.sidebarLine}`,
                 color: '#FFFFFF',

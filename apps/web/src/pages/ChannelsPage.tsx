@@ -189,7 +189,7 @@ export function ChannelsPage({
                   return (
                     <Stack
                       key={channel.id}
-                      spacing={2}
+                      spacing={2.5}
                       onClick={() => setFocused(rollout.id)}
                       sx={{
                         outline:

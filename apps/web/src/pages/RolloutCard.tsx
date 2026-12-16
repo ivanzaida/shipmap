@@ -19,7 +19,7 @@ import {
   type RolloutDecision,
 } from '@shipmap/contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, Pause, Play, SkipForward } from 'lucide-react';
+import { Pause, Play, SkipForward } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../api/client';
 import { formatBps } from '../components/status';
@@ -205,7 +205,7 @@ export function RolloutCard({
           sx={{
             px: 3.5,
             pt: 3,
-            pb: 0.5,
+            pb: 3,
             justifyContent: 'space-between',
             alignItems: 'flex-start',
             flexWrap: 'wrap',
@@ -223,12 +223,17 @@ export function RolloutCard({
               {policy ? 'Staged policy' : 'Fixed percentage'}
               {started &&
                 ` · started by ${startedBy ?? started.actorType.replace('_', ' ')} on ${moment(started.decidedAt)}`}
+              {' · '}
+              <Link
+                component="button"
+                onClick={onViewHealth}
+                sx={{ fontSize: 12, verticalAlign: 'baseline' }}
+              >
+                Update health
+              </Link>
             </Typography>
           </Stack>
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-            <Button variant="outlined" startIcon={<Activity />} onClick={onViewHealth}>
-              Health
-            </Button>
             {canPublish && rollout.status === 'running' && (
               <>
                 <Button

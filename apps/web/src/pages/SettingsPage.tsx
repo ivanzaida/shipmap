@@ -1,7 +1,7 @@
-import { Box, Stack, Tab, Tabs, Typography } from '@mui/material';
+import { Box, Stack, Tab, Tabs, Typography, type TabsActions } from '@mui/material';
 import type { Application, RoleName, WebhookEndpoint } from '@shipmap/contracts';
 import { Copy } from 'lucide-react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { can } from '../auth/permissions';
 import { PageBody, PageHeader, Panel } from '../components/ui';
 import { tokens } from '../theme';
@@ -148,11 +148,17 @@ export function SettingsPage({
       (item.value !== 'integrations' || manageApps),
   );
   const current = visible.some((item) => item.value === tab) ? tab : 'general';
+  // The indicator is measured on mount; re-measure once the web fonts change the tab widths.
+  const tabsAction = useRef<TabsActions>(null);
+  useEffect(() => {
+    void document.fonts.ready.then(() => tabsAction.current?.updateIndicator());
+  }, [current]);
 
   return (
     <>
       <PageHeader breadcrumb={`${app.name}  /  Settings`} title="Settings">
         <Tabs
+          action={tabsAction}
           value={current}
           onChange={(_event, value: SettingsTab) => onTab(value)}
           variant="scrollable"

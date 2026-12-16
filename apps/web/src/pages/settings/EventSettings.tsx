@@ -216,14 +216,20 @@ export function EventSettings({
                 No event URLs yet. Add one to tell another tool what shipped where.
               </Typography>
             ) : (
-              <Table>
+              <Table
+                sx={{
+                  tableLayout: 'fixed',
+                  '& td:first-of-type, & th:first-of-type': { pl: '20px' },
+                  '& td:last-of-type, & th:last-of-type': { pr: '14px', pl: 0 },
+                }}
+              >
                 <TableHead>
                   <TableRow>
                     <TableCell>Endpoint</TableCell>
-                    <TableCell sx={{ width: 170 }}>Events</TableCell>
-                    <TableCell sx={{ width: 100 }}>Status</TableCell>
-                    <TableCell sx={{ width: 200 }}>Last delivery</TableCell>
-                    <TableCell sx={{ width: 40 }} />
+                    <TableCell sx={{ width: 210 }}>Events</TableCell>
+                    <TableCell sx={{ width: 110 }}>Status</TableCell>
+                    <TableCell sx={{ width: 240 }}>Last delivery</TableCell>
+                    <TableCell sx={{ width: 46 }} />
                   </TableRow>
                 </TableHead>
                 <TableBody>
@@ -260,7 +266,9 @@ export function EventSettings({
                               {endpoint.eventTypes.length} events
                             </Typography>
                             <Mono size={10} color={tokens.textTertiary}>
-                              {summarizeEvents(endpoint.eventTypes)}
+                              <span style={{ whiteSpace: 'nowrap' }}>
+                                {summarizeEvents(endpoint.eventTypes)}
+                              </span>
                             </Mono>
                           </Stack>
                         </TableCell>

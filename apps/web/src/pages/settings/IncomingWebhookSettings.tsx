@@ -184,14 +184,20 @@ export function IncomingWebhookSettings({ appId }: { appId: string }) {
                 No incoming webhooks yet. Add one and paste its URL into your crash tool's alert.
               </Typography>
             ) : (
-              <Table>
+              <Table
+                sx={{
+                  tableLayout: 'fixed',
+                  '& td:first-of-type, & th:first-of-type': { pl: '20px' },
+                  '& td:last-of-type, & th:last-of-type': { pr: '14px', pl: 0 },
+                }}
+              >
                 <TableHead>
                   <TableRow>
                     <TableCell>Name</TableCell>
                     <TableCell sx={{ width: 230 }}>Event → action</TableCell>
-                    <TableCell sx={{ width: 200 }}>Verification</TableCell>
-                    <TableCell sx={{ width: 220 }}>Last call</TableCell>
-                    <TableCell sx={{ width: 40 }} />
+                    <TableCell sx={{ width: 170 }}>Verification</TableCell>
+                    <TableCell sx={{ width: 240 }}>Last call</TableCell>
+                    <TableCell sx={{ width: 46 }} />
                   </TableRow>
                 </TableHead>
                 <TableBody>

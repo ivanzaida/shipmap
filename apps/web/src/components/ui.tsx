@@ -34,13 +34,15 @@ export function PageHeader({
         borderBottom: `1px solid ${tokens.border}`,
         px: 5,
         pt: 3,
-        pb: children ? 0 : 3,
+        pb: children ? 0 : '23px',
       }}
     >
       <Stack direction="row" sx={{ justifyContent: 'space-between', alignItems: 'flex-end' }}>
         <Stack spacing={0.5}>
-          <Typography sx={{ fontSize: 12, color: tokens.textTertiary }}>{breadcrumb}</Typography>
-          <Typography component="h1" sx={{ fontSize: 24, fontWeight: 600, lineHeight: 1.3 }}>
+          <Typography sx={{ fontSize: 12, lineHeight: '16px', color: tokens.textTertiary }}>
+            {breadcrumb}
+          </Typography>
+          <Typography component="h1" sx={{ fontSize: 24, fontWeight: 600, lineHeight: '31px' }}>
             {title}
           </Typography>
         </Stack>
@@ -50,14 +52,15 @@ export function PageHeader({
           </Stack>
         )}
       </Stack>
-      {children && <Box sx={{ mt: 2 }}>{children}</Box>}
+      {children && <Box sx={{ mt: '18px', mb: '-1px' }}>{children}</Box>}
     </Box>
   );
 }
 
-export function PageBody({ children }: { children: ReactNode }) {
+/** Page content; `gap` is the vertical spacing between sections, in px. */
+export function PageBody({ children, gap = 24 }: { children: ReactNode; gap?: number }) {
   return (
-    <Stack spacing={3} sx={{ px: 5, py: 3.5 }}>
+    <Stack spacing={`${gap}px`} sx={{ px: 5, py: 3.5 }}>
       {children}
     </Stack>
   );
@@ -250,7 +253,8 @@ export function Segmented<T extends string | number>({
               border: 0,
               cursor: 'pointer',
               px: 1.75,
-              py: '7px',
+              py: '6px',
+              lineHeight: '16px',
               fontFamily: tokens.fontUi,
               fontSize: 12,
               fontWeight: 500,

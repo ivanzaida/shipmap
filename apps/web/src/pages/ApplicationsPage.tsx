@@ -92,8 +92,8 @@ export function ApplicationsPage({
           )
         }
       />
-      <PageBody>
-        <Typography sx={{ maxWidth: 720, color: tokens.textSecondary }}>
+      <PageBody gap={16}>
+        <Typography sx={{ maxWidth: 720, color: tokens.textSecondary, lineHeight: 1.5 }}>
           Each application has its own releases, channels, rollouts, CI keys, signing keys and
           installations. Desktop builds embed the application ID to find their updates.
         </Typography>
@@ -130,10 +130,10 @@ export function ApplicationsPage({
               <TableHead>
                 <TableRow>
                   <TableCell>Application</TableCell>
-                  <TableCell>Application ID</TableCell>
-                  <TableCell>Default channel</TableCell>
-                  <TableCell>New installations</TableCell>
-                  <TableCell>Created</TableCell>
+                  <TableCell sx={{ width: 330 }}>Application ID</TableCell>
+                  <TableCell sx={{ width: 150 }}>Default channel</TableCell>
+                  <TableCell sx={{ width: 160 }}>New installations</TableCell>
+                  <TableCell sx={{ width: 120 }}>Created</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
@@ -209,7 +209,9 @@ export function ApplicationsPage({
             </Table>
           </Panel>
         )}
-        <Typography sx={{ maxWidth: 720, fontSize: 12, color: tokens.textTertiary }}>
+        <Typography
+          sx={{ maxWidth: 720, fontSize: 12, color: tokens.textTertiary, lineHeight: 1.5 }}
+        >
           Applications cannot be deleted; close new installations instead. A slug is fixed once
           created; the name can change in the application's Settings.
         </Typography>

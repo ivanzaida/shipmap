@@ -179,7 +179,7 @@ export function ReleasesPage({ app, canPublish }: { app: Application; canPublish
                   <TableCell sx={{ width: 170 }}>Version</TableCell>
                   <TableCell sx={{ width: 150 }}>Status</TableCell>
                   <TableCell>Artifacts</TableCell>
-                  <TableCell sx={{ width: 200 }}>Signed by</TableCell>
+                  <TableCell sx={{ width: 230 }}>Signed by</TableCell>
                   <TableCell sx={{ width: 150 }}>Published</TableCell>
                   {canPublish && <TableCell sx={{ width: 120 }} />}
                 </TableRow>
@@ -306,7 +306,14 @@ export function ReleasesPage({ app, canPublish }: { app: Application; canPublish
                   This is permanent
                 </Typography>
                 {[
-                  `No channel offers ${revoking.version} again; its scheduled, running or paused rollouts are revoked now.`,
+                  (() => {
+                    const rolling = whereOf(revoking)
+                      .filter((line) => !line.endsWith('baseline'))
+                      .map((line) => line.split(' · ')[0]);
+                    return rolling.length > 0
+                      ? `No channel offers ${revoking.version} again; its ${rolling.join(', ')} rollout${rolling.length > 1 ? 's are' : ' is'} revoked now.`
+                      : `No channel offers ${revoking.version} again.`;
+                  })(),
                   `Installations running ${revoking.version} are told it was revoked and are offered a higher release when one is available.`,
                   'Updates already installed stay installed. Ship a fixed version to recover.',
                 ].map((line) => (
