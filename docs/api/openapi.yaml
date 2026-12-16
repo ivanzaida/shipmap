@@ -1207,6 +1207,11 @@ paths:
           required: false
           description: Exact current version reported by the installation.
           schema: { type: string, minLength: 1, maxLength: 128 }
+        - name: id
+          in: query
+          required: false
+          description: One installation by its ID (the SDK's installation_id()). An ID of another application matches nothing.
+          schema: { type: string, format: uuid }
       responses:
         '200':
           description: Page of installations.

@@ -164,6 +164,10 @@ export class InstallationsService {
     if (query.version) {
       builder.andWhere('i.current_version = :version', { version: query.version });
     }
+    if (query.id) {
+      // Still scoped to this application: another application's ID matches nothing.
+      builder.andWhere('i.id = :id', { id: query.id });
+    }
     return toPage(await builder.getMany(), query.limit, toInstallation);
   }
 

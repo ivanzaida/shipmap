@@ -62,7 +62,7 @@ const ROLE_GUIDE: Record<RoleName, string> = {
     'Members (not owners), applications, channels, keys, integrations, releases, rollouts, metrics, audit log.',
   publisher: 'Releases and rollouts: revoke, start, advance, pause, cancel. Reads metrics.',
   analyst: 'Reads releases, channels and update metrics.',
-  viewer: 'Reads releases, channels and installations.',
+  viewer: 'Reads releases, channels and settings.',
 };
 
 const STATUS_TONE: Record<Member['status'], Tone> = {

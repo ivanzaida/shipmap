@@ -151,5 +151,7 @@ export const InstallationQuerySchema = PageQuerySchema.extend({
   platform: PlatformSchema.optional(),
   channelId: z.uuid().optional(),
   version: z.string().min(1).max(128).optional(),
+  /** One installation by its ID, e.g. the one the SDK reports on a user's machine. */
+  id: z.uuid().optional(),
 });
 export type InstallationQuery = z.infer<typeof InstallationQuerySchema>;

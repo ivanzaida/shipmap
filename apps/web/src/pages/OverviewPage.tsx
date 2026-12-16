@@ -643,7 +643,7 @@ export function OverviewPage({
           <Panel padded>
             <Typography sx={{ color: tokens.textSecondary }}>
               Update metrics are available to analysts, publishers, admins and owners. Your role (
-              {role ?? 'none'}) can browse releases, channels and installations.
+              {role ?? 'none'}) can browse releases and channels.
             </Typography>
           </Panel>
         ) : (

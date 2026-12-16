@@ -1,6 +1,8 @@
 import { Box, Button, IconButton, Stack, Typography } from '@mui/material';
 import { Check, Copy, Ellipsis } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
+import type { ChannelDistribution } from '@shipmap/contracts';
+import { formatBps } from '../../components/status';
 import { Mono } from '../../components/ui';
 import { tokens } from '../../theme';
 import { SectionHeading } from './SectionHeading';
@@ -338,3 +340,25 @@ export const dayMonthTime = (value: string): string =>
     hour: '2-digit',
     minute: '2-digit',
   })}`;
+
+/** What a channel offers now: its active rollout, its baseline, or nothing. */
+export function offering(distribution: ChannelDistribution | undefined): {
+  primary: string;
+  secondary: string;
+} {
+  if (!distribution) {
+    return { primary: '…', secondary: '' };
+  }
+  const { baseline, activeRollout } = distribution;
+  if (activeRollout) {
+    const paused = activeRollout.status === 'paused' ? ' · paused' : '';
+    return {
+      primary: `Rollout of ${activeRollout.version} · ${formatBps(activeRollout.percentageBps)}${paused}`,
+      secondary: baseline ? `others get baseline ${baseline.version}` : 'no baseline yet',
+    };
+  }
+  if (baseline) {
+    return { primary: `Baseline ${baseline.version}`, secondary: 'no rollout in progress' };
+  }
+  return { primary: 'Nothing', secondary: 'installations here are not offered updates' };
+}

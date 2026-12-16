@@ -132,7 +132,7 @@ describeIntegration('dashboard support: audit and installation filters (HTTP + P
             .get(`/v1/applications/${appId}/installations?limit=100${query}`)
             .expect(200)
         ).body as {
-          items: { platform: string; currentVersion: string; channelId: string }[];
+          items: { id: string; platform: string; currentVersion: string; channelId: string }[];
         }
       ).items;
     expect(await list('')).toHaveLength(3);
@@ -140,6 +140,31 @@ describeIntegration('dashboard support: audit and installation filters (HTTP + P
     expect((await list('&version=1.0.0')).length).toBe(2);
     expect((await list(`&channelId=${beta}`)).map((i) => i.currentVersion)).toEqual(['2.0.0']);
     expect(await list(`&channelId=${stable}&version=2.0.0`)).toEqual([]);
+
+    // By ID: exactly that installation, and only within this application.
+    const [first] = await list('&platform=macos');
+    expect((await list(`&id=${first?.id ?? ''}`)).map((i) => i.id)).toEqual([first?.id]);
+    expect(await list(`&id=${first?.id ?? ''}&platform=windows`)).toEqual([]);
+    const other = (
+      (
+        await harness
+          .as(owner)
+          .post(`/v1/organizations/${orgId}/applications`, { slug: 'tool', name: 'Tool' })
+          .expect(201)
+      ).body as { id: string }
+    ).id;
+    await register('1.0.0', 'windows', undefined, other);
+    const foreign = (
+      (await harness.as(owner).get(`/v1/applications/${other}/installations`).expect(200)).body as {
+        items: { id: string }[];
+      }
+    ).items[0]?.id;
+    expect(foreign).toBeDefined();
+    expect(await list(`&id=${foreign ?? ''}`)).toEqual([]);
+    await harness
+      .as(owner)
+      .get(`/v1/applications/${appId}/installations?id=not-a-uuid`)
+      .expect(400);
     await harness
       .as(owner)
       .get(`/v1/applications/${appId}/installations?platform=android`)

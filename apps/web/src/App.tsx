@@ -292,12 +292,11 @@ function Dashboard() {
             }}
           />
         ) : current === 'installations' ? (
-          <>
-            <PageHeader breadcrumb={`${app.name}  /  Installations`} title="Installations" />
-            <PageBody>
-              <InstallationsPage appId={app.id} />
-            </PageBody>
-          </>
+          <InstallationsPage
+            app={app}
+            canManage={can(role, 'applications.manage')}
+            onOpenSettings={() => openSettings('general')}
+          />
         ) : current === 'audit' ? (
           <>
             <PageHeader breadcrumb={membership.organizationName} title="Audit log" />

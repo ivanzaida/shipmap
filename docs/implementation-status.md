@@ -84,8 +84,14 @@ in a browser. Remaining gaps are listed under "Not verified / known gaps".
   the expiry and **New activation token** in the row menu. An admin acting on
   an existing owner now gets `cannot_modify_owner` (was `cannot_grant_owner`
   when the role stayed owner).
-- Not designed yet and only restyled by the theme: sign-in, Installations and
-  Audit log. The dashboard has no
+- **Installations:** as designed: filters for platform, channel, exact version
+  and installation ID (`?id=`, scoped to the application, so another
+  application's ID matches nothing), two-line rows with relative last seen,
+  Load more, the closed-registration banner, an empty state with the
+  application ID, and for owners and admins a row menu with Move to channel
+  (what each channel offers, a note for private channels) and Delete (what
+  happens when the app starts again).
+- Not designed yet and only restyled by the theme: sign-in and Audit log. The dashboard has no
   automated UI tests; it was checked by hand in the browser against the demo stack at 1024 px
   width: every page, the revoke and start-rollout dialogs, starting a staged
   rollout and its card, the rollout health scope, Integrations with the

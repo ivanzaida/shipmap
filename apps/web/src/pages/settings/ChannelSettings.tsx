@@ -22,7 +22,6 @@ import {
   DisplayNameSchema,
   pageSchema,
   type Channel,
-  type ChannelDistribution,
   type Page,
 } from '@shipmap/contracts';
 import { useQueries, useQuery } from '@tanstack/react-query';
@@ -30,7 +29,7 @@ import { Plus } from 'lucide-react';
 import { useState } from 'react';
 import { ApiRequestError, api } from '../../api/client';
 import { MutationError, useApiMutation, useOptimisticMutation } from '../../components/mutation';
-import { QueryState, formatBps } from '../../components/status';
+import { QueryState } from '../../components/status';
 import { useToast } from '../../components/toast';
 import { Field, Mono, Panel, StatusBadge, formatDay } from '../../components/ui';
 import { tokens } from '../../theme';
@@ -40,6 +39,7 @@ import {
   RowMenuButton,
   SettingsSection,
   TwoLine,
+  offering,
   settingsTableSx,
 } from './parts';
 
@@ -53,27 +53,6 @@ const suggestSlug = (name: string): string =>
     .replace(/^-+/, '')
     .slice(0, 63)
     .replace(/-+$/, '');
-
-function offering(distribution: ChannelDistribution | undefined): {
-  primary: string;
-  secondary: string;
-} {
-  if (!distribution) {
-    return { primary: '…', secondary: '' };
-  }
-  const { baseline, activeRollout } = distribution;
-  if (activeRollout) {
-    const paused = activeRollout.status === 'paused' ? ' · paused' : '';
-    return {
-      primary: `Rollout of ${activeRollout.version} · ${formatBps(activeRollout.percentageBps)}${paused}`,
-      secondary: baseline ? `others get baseline ${baseline.version}` : 'no baseline yet',
-    };
-  }
-  if (baseline) {
-    return { primary: `Baseline ${baseline.version}`, secondary: 'no rollout in progress' };
-  }
-  return { primary: 'Nothing', secondary: 'installations here are not offered updates' };
-}
 
 export function ChannelSettings({
   appId,
@@ -121,7 +100,7 @@ export function ChannelSettings({
   return (
     <SettingsSection
       title="Channels"
-      help="Each installation follows one channel. Public channels can be chosen by the app through the SDK; private ones only by assigning installations on the Installations page. Channels cannot be deleted."
+      help="Each installation follows one channel. Public channels can be chosen by the app when it registers (the SDK's channel setting); private ones only by moving installations on the Installations page. Channels cannot be deleted."
       action={
         canManage && (
           <Button variant="contained" startIcon={<Plus />} onClick={() => setCreating(true)}>
@@ -320,14 +299,14 @@ function NewChannelDialog({
               kind="radio"
               checked={visibility === 'private'}
               title="Private"
-              description="Only installations you assign on the Installations page follow it."
+              description="Only installations you move here on the Installations page follow it."
               onToggle={() => setVisibility('private')}
             />
             <OptionCard
               kind="radio"
               checked={visibility === 'public'}
               title="Public"
-              description="Any installation can switch to it through the SDK, e.g. an opt-in beta."
+              description="New installations can choose it when they register, through the SDK's channel setting, e.g. an opt-in beta build."
               onToggle={() => setVisibility('public')}
             />
           </Stack>
