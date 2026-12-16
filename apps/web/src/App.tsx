@@ -298,12 +298,12 @@ function Dashboard() {
             onOpenSettings={() => openSettings('general')}
           />
         ) : current === 'audit' ? (
-          <>
-            <PageHeader breadcrumb={membership.organizationName} title="Audit log" />
-            <PageBody>
-              <AuditPage orgId={orgId} />
-            </PageBody>
-          </>
+          <AuditPage
+            orgId={orgId}
+            orgName={membership.organizationName}
+            applications={applications}
+            currentUserId={data.user.id}
+          />
         ) : (
           <SettingsPage
             orgId={orgId}

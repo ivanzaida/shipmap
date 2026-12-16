@@ -91,7 +91,15 @@ in a browser. Remaining gaps are listed under "Not verified / known gaps".
   application ID, and for owners and admins a row menu with Move to channel
   (what each channel offers, a note for private channels) and Delete (what
   happens when the app starts again).
-- Not designed yet and only restyled by the theme: sign-in and Audit log. The dashboard has no
+- **Audit log:** as designed: each entry as a sentence with its action code,
+  names resolved from members, channels, API keys and incoming webhooks (a
+  removed member shows as Former member), the application from the entry's
+  details, expandable before → after and the other recorded details with
+  request, actor and resource IDs, Everything by … and History of this …
+  filters as chips, Who / Area / Action menus (actions grouped by area), Copy
+  as JSON, and Load more. Filtering by application or time range is proposed
+  in the design and needs API changes.
+- Not designed yet and only restyled by the theme: sign-in. The dashboard has no
   automated UI tests; it was checked by hand in the browser against the demo stack at 1024 px
   width: every page, the revoke and start-rollout dialogs, starting a staged
   rollout and its card, the rollout health scope, Integrations with the
