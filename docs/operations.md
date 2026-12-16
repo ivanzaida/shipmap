@@ -49,21 +49,28 @@ never from committed files. Telemetry retention is set on the worker with
 `TELEMETRY_RAW_RETENTION_DAYS` (default 90) and
 `UPDATE_ATTEMPT_RETENTION_DAYS` (default 365). The API caps valid update
 reports per application with `UPDATE_REPORT_QUOTA_PER_APPLICATION_PER_DAY`
-(default 500000 per 24 hours); raise it for very large fleets.
+(default 500000 per 24 hours); raise it for very large fleets. Outbound
+webhooks (ADR 0011) are delivered by the worker every
+`WEBHOOK_DELIVERY_INTERVAL_SECONDS` (10); finished deliveries are kept
+`WEBHOOK_DELIVERY_RETENTION_DAYS` (30). `WEBHOOK_ALLOW_PRIVATE_TARGETS` and
+`WEBHOOK_ALLOW_INSECURE_HTTP` must have the same value for the API and the
+worker; keep both `false` unless receivers live inside your network.
 
 ## Monitoring
 
-| Signal                    | How to observe                                                                                                                                         | Act when                                     |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- |
-| Scheduler lag             | `SELECT count(*), min(next_evaluation_at) FROM rollouts WHERE status IN ('scheduled','running') AND next_evaluation_at < now() - interval '5 minutes'` | Any rows: the worker is down or failing      |
-| Held / paused rollouts    | Dashboard → Channels (alerts); `rollout_decisions` with `decision IN ('held','paused')`                                                                | A health-gate pause needs a human decision   |
-| Rollout evaluation errors | Worker log lines `Rollout evaluation failed`                                                                                                           | Repeated failures                            |
-| Update-report rejections  | API responses with `rejected` entries or HTTP 400/429 on `/v1/client/update-attempts`                                                                  | Sudden increase (bad SDK release or abuse)   |
-| Report quota reached      | HTTP 429 `report_quota_exceeded` on `/v1/client/update-attempts`                                                                                       | Abuse, or the quota is too low for the fleet |
-| Orphaned storage          | `npm run storage:gc -w @shipmap/api` (dry run) reports orphan count and bytes                                                                          | Orphans keep accumulating                    |
-| Update health             | Dashboard → Overview, `GET /v1/applications/:appId/metrics/updates`                                                                                    | Failure rate rising, many overdue attempts   |
-| Database growth           | Size of `update_attempt_reports`, `update_attempts`, `audit_logs`                                                                                      | Growth beyond the retention model            |
-| API latency and errors    | Reverse-proxy metrics; API logs carry `requestId` for every 5xx                                                                                        | p95 latency or 5xx rate above your SLO       |
+| Signal                    | How to observe                                                                                                                                          | Act when                                                    |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| Scheduler lag             | `SELECT count(*), min(next_evaluation_at) FROM rollouts WHERE status IN ('scheduled','running') AND next_evaluation_at < now() - interval '5 minutes'`  | Any rows: the worker is down or failing                     |
+| Held / paused rollouts    | Dashboard → Channels (alerts); `rollout_decisions` with `decision IN ('held','paused')`                                                                 | A health-gate pause needs a human decision                  |
+| Rollout evaluation errors | Worker log lines `Rollout evaluation failed`                                                                                                            | Repeated failures                                           |
+| Update-report rejections  | API responses with `rejected` entries or HTTP 400/429 on `/v1/client/update-attempts`                                                                   | Sudden increase (bad SDK release or abuse)                  |
+| Report quota reached      | HTTP 429 `report_quota_exceeded` on `/v1/client/update-attempts`                                                                                        | Abuse, or the quota is too low for the fleet                |
+| Webhook backlog           | `SELECT count(*) FROM webhook_deliveries WHERE status = 'pending' AND next_attempt_at < now() - interval '5 minutes'` and worker log lines `Webhooks …` | Rows piling up: worker down or receivers failing            |
+| Failed webhooks           | `GET /v1/webhooks/:id/deliveries` (status `failed`, `lastError` such as `EBLOCKED`, `ETIMEDOUT`, `HTTP 500`)                                            | A receiver keeps failing; `EBLOCKED` means a private target |
+| Orphaned storage          | `npm run storage:gc -w @shipmap/api` (dry run) reports orphan count and bytes                                                                           | Orphans keep accumulating                                   |
+| Update health             | Dashboard → Overview, `GET /v1/applications/:appId/metrics/updates`                                                                                     | Failure rate rising, many overdue attempts                  |
+| Database growth           | Size of `update_attempt_reports`, `update_attempts`, `audit_logs`                                                                                       | Growth beyond the retention model                           |
+| API latency and errors    | Reverse-proxy metrics; API logs carry `requestId` for every 5xx                                                                                         | p95 latency or 5xx rate above your SLO                      |
 
 ## Runbooks
 
@@ -90,6 +97,29 @@ pause; `GET /v1/rollouts/:id/decisions` has the same data. Investigate the top
 error codes (`GET /v1/applications/:appId/metrics/updates?rolloutId=…`). Then
 resume (the stage's minimum duration restarts), cancel, or revoke the release.
 A manual advance past the gates requires a written reason and is recorded.
+
+### A crash tool reports a spike in a new release
+
+1. If the crash tool's alert calls an incoming webhook, the rollout is already
+   paused (decision history shows `Incoming webhook "<name>"`). Otherwise
+   pause it on Channels. If it did not pause, check the incoming webhook's
+   last call: `rejected_signature` means the client secret does not match.
+2. Pausing only stops expansion. If the release is broken, cancel the rollout
+   (stops offers in that channel) or revoke the release (stops it everywhere
+   and tells installations running it), then publish a fixed version.
+3. Resume only once the crash tool shows the spike was unrelated; resuming
+   restarts the current stage's minimum time.
+
+### An incoming webhook URL leaked
+
+Rotate it with `POST /v1/incoming-webhooks/:id/rotate-token` (or disable it)
+and update the crash tool. The old URL answers 404 at once. A leaked URL can
+only pause that one channel's rollout.
+
+### A webhook secret leaked
+
+Rotate it with `POST /v1/webhooks/:id/rotate-secret` and update the receiver.
+Old signatures stop verifying immediately. Backups contain webhook secrets.
 
 ### A signing key is compromised
 

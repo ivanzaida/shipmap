@@ -17,9 +17,8 @@ fn env(name: &str) -> Result<String, String> {
     std::env::var(name).map_err(|_| format!("{name} is not set"))
 }
 
-#[tokio::main]
-async fn main() {
-    let outcome = run().await;
+fn main() {
+    let outcome = run();
     let line = match outcome {
         Ok(value) => value,
         Err(error) => json!({ "result": "error", "error": error }),
@@ -27,7 +26,7 @@ async fn main() {
     println!("{line}");
 }
 
-async fn run() -> Result<serde_json::Value, String> {
+fn run() -> Result<serde_json::Value, String> {
     let data_dir = PathBuf::from(env("SHIPMAP_DATA_DIR")?);
     let current = Version::parse(&env("SHIPMAP_CURRENT_VERSION")?).map_err(|e| e.to_string())?;
     let key = TrustedKey::from_base64url(&env("SHIPMAP_PUBLIC_KEY")?).map_err(|e| e.to_string())?;
@@ -63,7 +62,7 @@ async fn run() -> Result<serde_json::Value, String> {
         }
     };
 
-    let check = client.check_for_update().await.map_err(|e| e.to_string())?;
+    let check = client.check_for_update().map_err(|e| e.to_string())?;
     let UpdateCheck::Available(offer) = check else {
         let status = match check {
             UpdateCheck::UpToDate => "up_to_date",
@@ -77,7 +76,7 @@ async fn run() -> Result<serde_json::Value, String> {
     let version = offer.version().to_string();
     let downloads = data_dir.join("downloads");
     std::fs::create_dir_all(&downloads).map_err(|e| e.to_string())?;
-    let artifact = match client.download(&offer, &downloads).await {
+    let artifact = match client.download(&offer, &downloads) {
         Ok(artifact) => artifact,
         Err(error) => {
             let installed = data_dir.join("installed.bin").exists();
@@ -91,10 +90,7 @@ async fn run() -> Result<serde_json::Value, String> {
         }
     };
     artifact.reverify().map_err(|e| e.to_string())?;
-    let attempt = client
-        .begin_install(&artifact)
-        .await
-        .map_err(|e| e.to_string())?;
+    let attempt = client.begin_install(&artifact).map_err(|e| e.to_string())?;
     // Stand-in for the platform installer: it only ever sees verified bytes.
     std::fs::copy(artifact.path(), data_dir.join("installed.bin")).map_err(|e| e.to_string())?;
     Ok(json!({

@@ -213,6 +213,23 @@ fn verified_offer() -> shipmap_updater::VerifiedOffer {
     .expect("valid")
 }
 
+/// The download is blocking; run it off the runtime that serves the mock.
+async fn download(
+    url: String,
+    directory: std::path::PathBuf,
+) -> Result<shipmap_updater::VerifiedArtifact, UpdateError> {
+    tokio::task::spawn_blocking(move || {
+        download_verified(
+            &reqwest::blocking::Client::new(),
+            &url,
+            &verified_offer(),
+            &directory,
+        )
+    })
+    .await
+    .expect("blocking download")
+}
+
 fn files_in(directory: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(directory)
         .expect("readable dir")
@@ -230,11 +247,9 @@ fn files_in(directory: &Path) -> Vec<String> {
 async fn downloads_and_verifies_matching_bytes() {
     let server = serve(ARTIFACT.to_vec(), 200).await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let artifact = download_verified(
-        &reqwest::Client::new(),
-        &format!("{}/artifact", server.uri()),
-        &verified_offer(),
-        dir.path(),
+    let artifact = download(
+        format!("{}/artifact", server.uri()),
+        dir.path().to_path_buf(),
     )
     .await
     .expect("verified download");
@@ -245,7 +260,6 @@ async fn downloads_and_verifies_matching_bytes() {
 
 #[tokio::test]
 async fn corrupted_or_wrong_sized_bytes_never_produce_an_artifact() {
-    let client = reqwest::Client::new();
     let mut corrupted = ARTIFACT.to_vec();
     corrupted[0] ^= 0x01;
     let cases: Vec<(Vec<u8>, u16)> = vec![
@@ -257,11 +271,9 @@ async fn corrupted_or_wrong_sized_bytes_never_produce_an_artifact() {
     for (body, status) in cases {
         let server = serve(body, status).await;
         let dir = tempfile::tempdir().expect("tempdir");
-        let result = download_verified(
-            &client,
-            &format!("{}/artifact", server.uri()),
-            &verified_offer(),
-            dir.path(),
+        let result = download(
+            format!("{}/artifact", server.uri()),
+            dir.path().to_path_buf(),
         )
         .await;
         assert!(
@@ -286,13 +298,7 @@ async fn refuses_a_missing_download_directory() {
     let server = serve(ARTIFACT.to_vec(), 200).await;
     let dir = tempfile::tempdir().expect("tempdir");
     let missing = dir.path().join("missing");
-    let result = download_verified(
-        &reqwest::Client::new(),
-        &format!("{}/artifact", server.uri()),
-        &verified_offer(),
-        &missing,
-    )
-    .await;
+    let result = download(format!("{}/artifact", server.uri()), missing.clone()).await;
     assert!(matches!(result, Err(UpdateError::UnsafeDirectory)));
 }
 
@@ -300,11 +306,9 @@ async fn refuses_a_missing_download_directory() {
 async fn a_file_replaced_after_download_is_never_installed() {
     let server = serve(ARTIFACT.to_vec(), 200).await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let artifact = download_verified(
-        &reqwest::Client::new(),
-        &format!("{}/artifact", server.uri()),
-        &verified_offer(),
-        dir.path(),
+    let artifact = download(
+        format!("{}/artifact", server.uri()),
+        dir.path().to_path_buf(),
     )
     .await
     .expect("verified download");

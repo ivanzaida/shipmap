@@ -191,7 +191,7 @@ export type CreateApiKeyResponse = z.infer<typeof CreateApiKeyResponseSchema>;
 
 export const AuditEntrySchema = z.object({
   id: z.uuid(),
-  actorType: z.enum(['user', 'api_key', 'system']),
+  actorType: z.enum(['user', 'api_key', 'system', 'incoming_webhook']),
   actorId: z.uuid().nullable(),
   action: z.string(),
   resourceType: z.string(),
@@ -208,7 +208,7 @@ export const AuditQuerySchema = PageQuerySchema.extend({
     .string()
     .regex(/^[a-z_.]{1,100}$/, 'must be an action name such as release.revoked')
     .optional(),
-  actorType: z.enum(['user', 'api_key', 'system']).optional(),
+  actorType: z.enum(['user', 'api_key', 'system', 'incoming_webhook']).optional(),
   actorId: z.uuid().optional(),
   resourceType: z
     .string()

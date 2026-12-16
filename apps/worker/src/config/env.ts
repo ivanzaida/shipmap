@@ -11,6 +11,20 @@ export const WorkerEnvSchema = z.object({
   RETENTION_INTERVAL_MINUTES: z.coerce.number().int().min(1).max(1440).default(60),
   /** How often due automatic rollouts are evaluated (HANDOVER §8). */
   SCHEDULER_INTERVAL_SECONDS: z.coerce.number().int().min(5).max(3600).default(60),
+  /** How often webhook events are fanned out and due deliveries sent (ADR 0011). */
+  WEBHOOK_DELIVERY_INTERVAL_SECONDS: z.coerce.number().int().min(1).max(3600).default(10),
+  /** Finished webhook deliveries are kept this many days. */
+  WEBHOOK_DELIVERY_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(30),
+  /** Deliver to loopback, private or link-local addresses; must match the API setting. */
+  WEBHOOK_ALLOW_PRIVATE_TARGETS: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((value) => value === 'true'),
+  /** Deliver to plain-http URLs; must match the API setting. */
+  WEBHOOK_ALLOW_INSECURE_HTTP: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((value) => value === 'true'),
 });
 
 export type WorkerEnv = z.infer<typeof WorkerEnvSchema>;

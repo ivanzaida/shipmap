@@ -1,6 +1,6 @@
 import { Column, CreateDateColumn, Entity, PrimaryGeneratedColumn } from 'typeorm';
 
-export type AuditActorType = 'user' | 'api_key' | 'system';
+export type AuditActorType = 'user' | 'api_key' | 'system' | 'incoming_webhook';
 
 /** Append-only record of privileged mutations. Never stores credentials. */
 @Entity({ name: 'audit_logs' })

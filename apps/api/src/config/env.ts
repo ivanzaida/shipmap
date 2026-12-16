@@ -5,6 +5,11 @@ const booleanString = z
   .default('true')
   .transform((value) => value === 'true');
 
+const falseByDefault = z
+  .enum(['true', 'false'])
+  .default('false')
+  .transform((value) => value === 'true');
+
 export const ApiEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   HOST: z.string().min(1).default('0.0.0.0'),
@@ -47,6 +52,10 @@ export const ApiEnvSchema = z.object({
     .min(1)
     .max(1_000_000_000)
     .default(500_000),
+  /** Allow webhook URLs that point to loopback, private or link-local addresses (ADR 0011). */
+  WEBHOOK_ALLOW_PRIVATE_TARGETS: falseByDefault,
+  /** Allow plain-http webhook URLs. */
+  WEBHOOK_ALLOW_INSECURE_HTTP: falseByDefault,
   CORS_ORIGINS: z
     .string()
     .default('http://localhost:5173')

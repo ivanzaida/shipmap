@@ -10,6 +10,7 @@ import {
 import type { DataSource, EntityManager } from 'typeorm';
 import { ApplicationEntity } from './entities/application.entity';
 import { AuditLogEntity } from './entities/audit-log.entity';
+import { recordRolloutEvent } from './webhooks';
 import { ChannelReleaseEntity } from './entities/channel-release.entity';
 import {
   RolloutDecisionEntity,
@@ -327,6 +328,7 @@ async function record(
   });
   entry.details = change.details ?? {};
   await manager.save(entry);
+  await recordRolloutEvent(manager, rollout, entry);
 
   const application = await manager.findOneByOrFail(ApplicationEntity, {
     id: rollout.applicationId,

@@ -8,19 +8,19 @@ publish.workspace = true
 [dependencies]
 base64.workspace = true
 getrandom.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["blocking"] }
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 shipmap-updater = { path = "../shipmap-updater" }
 thiserror.workspace = true
-tokio.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 ed25519-dalek.workspace = true
 tempfile.workspace = true
+tokio.workspace = true
 wiremock.workspace = true
 
 [lints]

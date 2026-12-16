@@ -27,7 +27,7 @@ export class RolloutDecisionEntity {
   decidedAt!: Date;
 
   @Column({ name: 'actor_type', type: 'varchar', length: 16 })
-  actorType!: 'scheduler' | 'user' | 'api_key';
+  actorType!: 'scheduler' | 'user' | 'api_key' | 'incoming_webhook';
 
   @Column({ name: 'actor_id', type: 'uuid', nullable: true })
   actorId!: string | null;

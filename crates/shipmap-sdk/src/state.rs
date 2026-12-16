@@ -64,6 +64,10 @@ pub struct CompletedAttempt {
     pub release_id: String,
     pub target_version: String,
     pub outcome: AttemptOutcome,
+    /// Rollout that offered the release; absent in state written before it
+    /// was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollout_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

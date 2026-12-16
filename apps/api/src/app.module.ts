@@ -12,6 +12,10 @@ import { AuditController } from './audit/audit.controller';
 import { AuditService } from './audit/audit.service';
 import { AccessTokenService } from './auth/access-token.service';
 import { AccountController } from './auth/account.controller';
+import { IncomingWebhooksController } from './webhooks/incoming-webhooks.controller';
+import { IncomingWebhooksService } from './webhooks/incoming-webhooks.service';
+import { WebhooksController } from './webhooks/webhooks.controller';
+import { WebhooksService } from './webhooks/webhooks.service';
 import { AccountService } from './auth/account.service';
 import { AuthController } from './auth/auth.controller';
 import { AuthGuard } from './auth/auth.guard';
@@ -53,6 +57,8 @@ import { createS3Client } from './s3-client';
     HealthController,
     AuthController,
     AccountController,
+    WebhooksController,
+    IncomingWebhooksController,
     OrganizationsController,
     MembersController,
     ApplicationsController,
@@ -128,6 +134,8 @@ import { createS3Client } from './s3-client';
     AccessTokenService,
     AuthService,
     AccountService,
+    WebhooksService,
+    IncomingWebhooksService,
     AccessService,
     AuditService,
     OrganizationsService,

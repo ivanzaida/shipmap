@@ -16,6 +16,8 @@ import {
   ReleaseEntity,
   RolloutDecisionEntity,
   RolloutEntity,
+  recordReleaseEvent,
+  recordRolloutEvent,
   type RolloutDecisionKind,
 } from '@shipmap/database';
 import {
@@ -320,6 +322,68 @@ export class RolloutsService {
     return this.transition(caller, rolloutId, 'pause', {});
   }
 
+  /**
+   * Incoming webhook (ADR 0011): pauses the channel's running rollout. Only a
+   * pause is possible; it is idempotent and never advances anything. Locks the
+   * channel, then the rollout, like every other rollout change.
+   */
+  async pauseForIncomingWebhook(
+    webhook: { id: string; channelId: string; organizationId: string },
+    reason: string,
+    requestId: string | null,
+  ): Promise<'paused' | 'already_paused' | 'no_running_rollout'> {
+    const now = this.clock.now();
+    return this.dataSource.transaction(async (manager) => {
+      await this.lockChannel(manager, webhook.channelId);
+      const holder = await this.distribution.slotHolder(manager, webhook.channelId, true);
+      if (!holder || holder.status === 'scheduled') {
+        return 'no_running_rollout';
+      }
+      if (holder.status === 'paused') {
+        return 'already_paused';
+      }
+      const fromStage = holder.currentStage;
+      const fromBps = holder.percentageBps;
+      holder.status = 'paused';
+      holder.pausedAt = now;
+      holder.nextEvaluationAt = null;
+      holder.lastDecision = 'paused';
+      holder.lastDecisionAt = now;
+      const saved = await manager.save(holder);
+      const entry = manager.create(RolloutDecisionEntity, {
+        rolloutId: saved.id,
+        applicationId: saved.applicationId,
+        decidedAt: now,
+        actorType: 'incoming_webhook',
+        actorId: webhook.id,
+        decision: 'paused',
+        reason,
+        fromStage,
+        toStage: saved.currentStage,
+        fromBps,
+        toBps: saved.percentageBps,
+        policyVersion: saved.policyVersion,
+      });
+      entry.details = {};
+      await manager.save(entry);
+      await recordRolloutEvent(manager, saved, entry);
+      await this.audit.record(manager, {
+        organizationId: webhook.organizationId,
+        actor: { type: 'incoming_webhook', id: webhook.id },
+        action: 'rollout.paused',
+        resourceType: 'rollout',
+        resourceId: saved.id,
+        requestId,
+        details: {
+          before: { status: 'running', percentageBps: fromBps },
+          after: { status: 'paused', percentageBps: saved.percentageBps },
+          reason,
+        },
+      });
+      return 'paused';
+    });
+  }
+
   resume(caller: Caller, rolloutId: string): Promise<Rollout> {
     return this.transition(caller, rolloutId, 'resume', {});
   }
@@ -377,6 +441,8 @@ export class RolloutsService {
           reason: 'withdrawn from channel',
         });
       }
+      const withdrawn = await manager.findOneByOrFail(ReleaseEntity, { id: releaseId });
+      await recordReleaseEvent(manager, 'release.withdrawn', withdrawn, now, { channel });
       await this.audit.record(manager, {
         organizationId: application.organizationId,
         actor: auditActor(caller.principal),
@@ -580,6 +646,7 @@ export class RolloutsService {
     });
     entry.details = change.details ?? {};
     await manager.save(entry);
+    await recordRolloutEvent(manager, rollout, entry);
   }
 
   private creator(caller: Caller): { type: 'user' | 'api_key'; id: string } {

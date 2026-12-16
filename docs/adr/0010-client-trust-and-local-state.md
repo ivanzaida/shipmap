@@ -78,6 +78,16 @@ randomness via `getrandom`), written once to a new file and never printed. The
 CLI authenticates with `SHIPMAP_API_KEY` and exits with stable codes (0, 2
 usage, 3 rejected, 4 server/network, 5 local).
 
+### Synchronous client API (2026-12-16)
+
+The SDK and `download_verified` are blocking (reqwest's blocking client, with
+the same connect, request and download timeouts); every public method is a
+plain function and the state lock is a `std::sync::Mutex` never held across
+network I/O. Applications need no async runtime and run update checks on a
+background thread. Async applications call the SDK from `spawn_blocking`;
+calling it directly inside an async task is not supported. A transport error
+while reading the download body stays a retryable `UpdateError::Http`.
+
 ## Consequences
 
 - A compromised server, storage bucket or CDN cannot get an unpinned key,

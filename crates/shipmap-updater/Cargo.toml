@@ -8,7 +8,7 @@ publish.workspace = true
 [dependencies]
 base64.workspace = true
 ed25519-dalek.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["blocking"] }
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -17,8 +17,14 @@ import { SigningKeyEntity } from './signing-key.entity';
 import { UpdateAttemptEntity } from './update-attempt.entity';
 import { SystemBootstrapEntity } from './system-bootstrap.entity';
 import { UserEntity } from './user.entity';
+import { IncomingWebhookEntity } from './incoming-webhook.entity';
+import { WebhookDeliveryEntity } from './webhook-delivery.entity';
+import { WebhookEndpointEntity } from './webhook-endpoint.entity';
 
 export {
+  IncomingWebhookEntity,
+  WebhookEndpointEntity,
+  WebhookDeliveryEntity,
   RolloutDecisionEntity,
   UpdateAttemptEntity,
   InstallationEntity,
@@ -48,8 +54,13 @@ export type { SigningKeyStatus } from './signing-key.entity';
 export type { RolloutStatusValue } from './rollout.entity';
 export type { RolloutDecisionKind } from './rollout-decision.entity';
 export type { ChannelVisibility } from './channel.entity';
+export type { WebhookDeliveryStatus } from './webhook-delivery.entity';
+export type { IncomingEventType, IncomingWebhookResult } from './incoming-webhook.entity';
 
 export const ENTITIES = [
+  IncomingWebhookEntity,
+  WebhookEndpointEntity,
+  WebhookDeliveryEntity,
   RolloutDecisionEntity,
   UpdateAttemptEntity,
   InstallationEntity,

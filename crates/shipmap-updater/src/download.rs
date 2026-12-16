@@ -100,9 +100,31 @@ impl Drop for PartialFile {
     }
 }
 
+/// Reads a chunk of the response body. A transport failure surfaces as an
+/// `io::Error` wrapping the `reqwest::Error`; it is unwrapped so it stays a
+/// retryable [`UpdateError::Http`] rather than a local I/O failure.
+fn read_chunk(body: &mut impl Read, buffer: &mut [u8]) -> Result<usize, UpdateError> {
+    loop {
+        match body.read(buffer) {
+            Ok(read) => return Ok(read),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                return Err(match error.into_inner() {
+                    Some(inner) => match inner.downcast::<reqwest::Error>() {
+                        Ok(transport) => UpdateError::Http(*transport),
+                        Err(other) => UpdateError::Io(std::io::Error::other(other)),
+                    },
+                    None => UpdateError::Io(std::io::Error::other("download read failed")),
+                })
+            }
+        }
+    }
+}
+
 /// Downloads `url` into `directory` and verifies it against `offer`.
-pub async fn download_verified(
-    client: &reqwest::Client,
+/// Blocking: call it from a plain thread, not from inside an async task.
+pub fn download_verified(
+    client: &reqwest::blocking::Client,
     url: &str,
     offer: &VerifiedOffer,
     directory: &Path,
@@ -124,7 +146,7 @@ pub async fn download_verified(
     ));
     let partial_path = directory.join(format!(".shipmap-{}.partial", uuid::Uuid::new_v4()));
 
-    let mut response = client.get(url).send().await?;
+    let mut response = client.get(url).send()?;
     if !response.status().is_success() {
         return Err(UpdateError::HttpStatus(response.status().as_u16()));
     }
@@ -146,13 +168,19 @@ pub async fn download_verified(
     };
     let mut hasher = Sha256::new();
     let mut received: u64 = 0;
-    while let Some(chunk) = response.chunk().await? {
-        received = received.saturating_add(chunk.len() as u64);
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = read_chunk(&mut response, &mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        let chunk = buffer.get(..read).ok_or(UpdateError::SizeMismatch)?;
+        received = received.saturating_add(read as u64);
         if received > expected.size {
             return Err(UpdateError::TooLarge);
         }
-        hasher.update(&chunk);
-        file.write_all(&chunk)?;
+        hasher.update(chunk);
+        file.write_all(chunk)?;
     }
     file.sync_all()?;
     drop(file);

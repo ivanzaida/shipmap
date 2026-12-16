@@ -29,6 +29,74 @@ in a browser. Remaining gaps are listed under "Not verified / known gaps".
   server still enforces every permission. Tabs a role cannot read (Audit,
   Installations, Overview metrics) are hidden or explained.
 
+## Completed after M6: synchronous SDK
+
+- `shipmap-sdk` no longer forces async: `check_for_update`, `download`,
+  `begin_install`, `flush_reports`, `queued_reports`, `installation_id` and
+  `update_context` are plain blocking functions (reqwest blocking client,
+  `std::sync::Mutex`, no `tokio` dependency in the SDK itself).
+  `shipmap_updater::download_verified` is blocking too and keeps mid-body
+  transport errors as retryable `UpdateError::Http`. Examples use a plain
+  thread. Recorded in ADR 0010. The CLI stays async internally (a binary,
+  not an embedding API).
+- Verified: SDK and updater tests run the blocking client through
+  `spawn_blocking` against wiremock; one test runs with no async runtime at
+  all; the Rust end-to-end suite (`TEST_RUST_E2E=1`: CLI publishes, SDK
+  updates 1.0.0 → 2.0.0 and confirms, tampered storage rejected, unreachable
+  server) passed against the real API, PostgreSQL and RustFS.
+
+## Completed after M6: crash-tool integration (ADR 0011)
+
+Crash reporting stays out of scope; Shipmap gives external crash tools three
+integration points and stores no crash data.
+
+- **SDK:** `ShipmapClient::update_context()` (synchronous, local, no network) returns
+  application and installation IDs, running version, configured channel and
+  the release and rollout that installed the running version. Completed
+  attempts now remember their rollout (`serde(default)` keeps old state
+  files readable). Never contains the credential.
+- **Outbound webhooks:** migration `AddCrashToolIntegration1797811200000`
+  (`webhook_endpoints`, `webhook_deliveries`, `incoming_webhooks`; actor
+  type `incoming_webhook` for decisions and audit).
+  Every release publish/revoke/withdraw and every rollout decision except
+  `held` writes an outbox row in its own transaction, in the API and in
+  `runDueRollouts`. The worker's `WebhookDeliveryJob` fans events out to
+  subscribed endpoints (idempotent per endpoint and event), claims due
+  deliveries with a lease, signs them (`Shipmap-Signature`, HMAC-SHA256),
+  sends them through an SSRF-guarded client (https only, public addresses
+  checked after DNS resolution, no redirects, 10 s timeout) and retries 8 times (9 attempts)
+  over about 22 hours. API: list/create/update/delete, rotate secret,
+  delivery history, ping; owners and admins with a user session; at most 10
+  per application; the audit log stores the host, never the URL.
+- **Incoming webhooks** (replaced an earlier `rollouts.pause` API-key hook
+  before release: crash tools cannot send an `Authorization` header):
+  owners and admins create a URL `/v1/hooks/in/whin_…` (token shown once,
+  stored hashed) bound to one channel. A call — any body up to 64 KiB, never
+  stored — pauses that channel's running rollout as actor `incoming_webhook`
+  and answers `paused`, `already_paused` or `no_running_rollout`; unknown or
+  disabled URLs answer 404; events are typed (`crash_spike` only, fixed action); an optional signature
+  (hex HMAC-SHA256 of the body in a configured header, e.g. Sentry's
+  `Sentry-Hook-Signature`) is then mandatory (401 otherwise, recorded as the
+  last result); 60 calls per minute per URL. Management: list, create, update
+  (name, channel, enabled, secret), delete, rotate token.
+- **Design:** Settings · Integrations now separates **Incoming webhooks** and
+  **Events** (outgoing webhooks); the Channels page map and pause screen were
+  corrected (a pause does not stop offers).
+
+## Crash-tool integration verification performed
+
+| Check                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Result      |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| Domain unit tests: event mapping, retry schedule, signature against an independent Python HMAC vector, blocked address ranges incl. IPv4-mapped forms                                                                                                                                                                                                                                                                                                                                                                                                                                        | passed      |
+| `webhook-url.test.ts` (registration-time URL rules) and `webhook-sender.test.ts` against a real local HTTP server (delivery, loopback refused by literal and by DNS, http refused, redirect not followed, timeout)                                                                                                                                                                                                                                                                                                                                                                           | passed      |
+| `m8.integration.test.ts` against PostgreSQL + RustFS: management, validation, 10-endpoint cap, audit without URL or secret, role and API-key refusal, cross-tenant 404 probes for every new route, signed delivery of exactly the subscribed events, scheduler events, retry to `failed`, disabled endpoint; incoming webhooks: token shown once and hashed, pause once then idempotent, body stored nowhere, signature required in the configured header (Sentry's and another tool's header), 404 for unknown/disabled/rotated URLs, rate limit, owner/admin only with cross-tenant probes | 11 passed   |
+| SDK unit tests for `update_context` and rollout id persistence                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | passed      |
+| Mutations: DNS address check removed; subscription filter ignored; incoming webhook signature check disabled                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | each caught |
+
+Not verified: delivery to a real external receiver over the internet (tests
+use a local receiver with private targets allowed), behavior with many
+endpoints under load, and a dashboard for webhooks (API only so far).
+
 ## Completed after M6: production readiness
 
 - **Rate limiter:** `RateLimiter.consume` takes an optional cost (Redis
@@ -729,4 +797,6 @@ None. In this development environment, builds that spawn native tools need
 2. Follow-ups: password reset and user disabling (both need an instance-level
    administrator role, which does not exist yet); moving large-artifact hashing
    to the worker; a per-application installation registration cap; running
-   the workflow on GitHub.
+   the workflow on GitHub; the Settings · Integrations tab (incoming webhooks
+   and events) in the
+   design and the dashboard.

@@ -1,7 +1,7 @@
 //! Minimal integration of the Shipmap SDK into a desktop application.
 //!
-//! Startup only loads local state; the update check runs in the background
-//! with timeouts and backoff, so a slow or unreachable Shipmap server never
+//! Startup only loads local state; the update check runs on a plain
+//! background thread with timeouts and backoff (no async runtime needed), so a slow or unreachable Shipmap server never
 //! delays the application. Run with:
 //!
 //! ```text
@@ -22,8 +22,7 @@ fn pinned_keys() -> Result<Vec<TrustedKey>, Box<dyn std::error::Error>> {
     Ok(vec![TrustedKey::from_base64url(&encoded)?])
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = std::env::temp_dir().join("shipmap-integration-example");
     let config = ShipmapConfig::new(
         std::env::var("SHIPMAP_ENDPOINT").unwrap_or_else(|_| "https://updates.example.com".into()),
@@ -44,14 +43,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("previous update to {target_version} did not complete");
     }
 
-    let updater = tokio::spawn(async move {
+    let _updater = std::thread::spawn(move || {
         let mut failures = 0;
         loop {
-            match client.check_for_update().await {
+            match client.check_for_update() {
                 Ok(UpdateCheck::Available(offer)) => {
-                    match client.download(&offer, &data_dir).await {
+                    match client.download(&offer, &data_dir) {
                         Ok(artifact) => {
-                            if client.begin_install(&artifact).await.is_ok() {
+                            if client.begin_install(&artifact).is_ok() {
                                 let adapter = WindowsMsiAdapter {
                                     ui: MsiUi::Passive,
                                     log_path: data_dir.join("install.log"),
@@ -73,17 +72,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     failures += 1;
                 }
             }
-            tokio::time::sleep(next_poll_delay(
+            std::thread::sleep(next_poll_delay(
                 Duration::from_secs(15 * 60),
                 Duration::from_secs(6 * 60 * 60),
                 failures,
-            ))
-            .await;
+            ));
         }
     });
 
     println!("application started; update checks run in the background");
-    // ... the application's own work happens here ...
-    updater.abort();
+    // ... the application's own work happens here; the update thread ends
+    // with the process.
     Ok(())
 }

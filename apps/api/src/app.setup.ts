@@ -1,6 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import { RequestMethod } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import { raw } from 'express';
 import type { ApiEnv } from './config/env';
 import { requestIdMiddleware } from './common/request-id.middleware';
 
@@ -9,6 +10,9 @@ export function configureApp(app: INestApplication, env: Pick<ApiEnv, 'CORS_ORIG
   const express = app as NestExpressApplication;
   express.disable('x-powered-by');
   express.use(requestIdMiddleware);
+  // Incoming webhooks (ADR 0011) keep the raw bytes, whatever the content
+  // type, for signature checks; the JSON parser then skips those requests.
+  express.use('/v1/hooks/in', raw({ type: () => true, limit: '64kb' }));
   express.useBodyParser('json', { limit: '64kb' });
   app.setGlobalPrefix('v1', {
     exclude: [

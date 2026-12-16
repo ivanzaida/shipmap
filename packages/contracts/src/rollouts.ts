@@ -124,7 +124,7 @@ export const RolloutDecisionSchema = z.object({
   id: z.uuid(),
   rolloutId: z.uuid(),
   decidedAt: z.iso.datetime(),
-  actorType: z.enum(['scheduler', 'user', 'api_key']),
+  actorType: z.enum(['scheduler', 'user', 'api_key', 'incoming_webhook']),
   actorId: z.uuid().nullable(),
   decision: z.enum([
     'started',

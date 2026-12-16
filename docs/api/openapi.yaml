@@ -482,7 +482,7 @@ paths:
         - name: actorType
           in: query
           required: false
-          schema: { type: string, enum: [user, api_key, system] }
+          schema: { type: string, enum: [user, api_key, system, incoming_webhook] }
         - { name: actorId, in: query, required: false, schema: { type: string, format: uuid } }
         - name: resourceType
           in: query
@@ -884,6 +884,225 @@ paths:
               schema: { $ref: '#/components/schemas/RolloutDecisionPage' }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+  /v1/applications/{appId}/incoming-webhooks:
+    parameters: [{ $ref: '#/components/parameters/AppId' }]
+    get:
+      operationId: listIncomingWebhooks
+      summary: Incoming webhooks of an application (applications.manage, user session)
+      responses:
+        '200':
+          description: Incoming webhooks, oldest first. URL tokens and signing secrets are never returned here.
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/IncomingWebhook' } }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createIncomingWebhook
+      summary: Create a URL a crash tool calls to pause one channel's running rollout
+      description: >-
+        ADR 0011. The only action is pausing the running rollout of `channelId` (a
+        channel of this application) for the `crash_spike` event type. With `signature`,
+        calls must carry the hex HMAC-SHA256 of the body in `signature.header` (Sentry:
+        `Sentry-Hook-Signature`). The URL token is returned once and stored as a hash.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateIncomingWebhookRequest' }
+      responses:
+        '201':
+          description: Created; includes the URL token and path.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IncomingWebhookTokenResponse' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/incoming-webhooks/{incomingWebhookId}:
+    parameters: [{ $ref: '#/components/parameters/IncomingWebhookId' }]
+    patch:
+      operationId: updateIncomingWebhook
+      summary: Rename, retarget, enable/disable, or set/clear the body signature
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateIncomingWebhookRequest' }
+      responses:
+        '200':
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IncomingWebhook' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteIncomingWebhook
+      summary: Delete; the URL stops working immediately
+      responses:
+        '204': { description: Deleted. }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/incoming-webhooks/{incomingWebhookId}/rotate-token:
+    parameters: [{ $ref: '#/components/parameters/IncomingWebhookId' }]
+    post:
+      operationId: rotateIncomingWebhookToken
+      summary: Issue a new URL; the old one answers 404 from now on
+      responses:
+        '200':
+          description: New URL token, returned once.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IncomingWebhookTokenResponse' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/hooks/in/{token}:
+    parameters:
+      - name: token
+        in: path
+        required: true
+        schema: { type: string, pattern: '^whin_[A-Za-z0-9_-]{43}$' }
+    post:
+      operationId: callIncomingWebhook
+      summary: Called by an outside tool to report a typed event (crash_spike pauses the channel's running rollout)
+      description: >-
+        No Authorization header: the URL token authorizes the call. Any body up to
+        64 KiB and any content type are accepted; the body is never parsed or stored,
+        only hashed for the configured signature header when one is set. Rate
+        limited per URL (60 per minute). Pausing stops expansion only.
+      security: []
+      requestBody:
+        required: false
+        content:
+          '*/*':
+            schema: {}
+      responses:
+        '200':
+          description: The outcome; senders should not retry.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IncomingWebhookCallResponse' }
+        '401':
+          description: '`invalid_signature`.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: Unknown, malformed or disabled URL.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '429': { $ref: '#/components/responses/Error' }
+  /v1/applications/{appId}/webhooks:
+    parameters: [{ $ref: '#/components/parameters/AppId' }]
+    get:
+      operationId: listWebhooks
+      summary: Outbound webhooks of an application (applications.manage, user session)
+      responses:
+        '200':
+          description: Endpoints, oldest first. Secrets are never returned here.
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/WebhookEndpoint' } }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createWebhook
+      summary: Register a webhook endpoint (at most 10 per application)
+      description: >-
+        HTTPS only and no loopback, private or link-local targets unless the instance
+        sets WEBHOOK_ALLOW_INSECURE_HTTP / WEBHOOK_ALLOW_PRIVATE_TARGETS. The worker
+        repeats the address check on every delivery after DNS resolution and never
+        follows redirects. The signing secret is returned once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateWebhookRequest' }
+      responses:
+        '201':
+          description: Created; includes the signing secret.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookSecretResponse' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409':
+          description: '`webhook_limit_reached`.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /v1/webhooks/{webhookId}:
+    parameters: [{ $ref: '#/components/parameters/WebhookId' }]
+    patch:
+      operationId: updateWebhook
+      summary: Change URL, description, events or enabled state
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateWebhookRequest' }
+      responses:
+        '200':
+          description: Updated endpoint.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookEndpoint' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteWebhook
+      summary: Delete the endpoint and its delivery history
+      responses:
+        '204': { description: Deleted. }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/webhooks/{webhookId}/rotate-secret:
+    parameters: [{ $ref: '#/components/parameters/WebhookId' }]
+    post:
+      operationId: rotateWebhookSecret
+      summary: Replace the signing secret; the new one is returned once
+      responses:
+        '200':
+          description: Endpoint and new secret.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookSecretResponse' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/webhooks/{webhookId}/deliveries:
+    parameters: [{ $ref: '#/components/parameters/WebhookId' }]
+    get:
+      operationId: listWebhookDeliveries
+      summary: Delivery history, newest first (kept for WEBHOOK_DELIVERY_RETENTION_DAYS)
+      parameters:
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Cursor' }
+      responses:
+        '200':
+          description: Page of deliveries.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookDeliveryPage' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/webhooks/{webhookId}/ping:
+    parameters: [{ $ref: '#/components/parameters/WebhookId' }]
+    post:
+      operationId: pingWebhook
+      summary: Queue a webhook.ping delivery to test the endpoint
+      responses:
+        '202':
+          description: Queued; the worker sends it on its next run.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookDelivery' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
   /v1/rollouts/{rolloutId}/pause:
     parameters: [{ $ref: '#/components/parameters/RolloutId' }]
     post:
@@ -1084,6 +1303,9 @@ components:
     SigningKeyId:
       { name: signingKeyId, in: path, required: true, schema: { type: string, format: uuid } }
     RolloutId: { name: rolloutId, in: path, required: true, schema: { type: string, format: uuid } }
+    WebhookId: { name: webhookId, in: path, required: true, schema: { type: string, format: uuid } }
+    IncomingWebhookId:
+      { name: incomingWebhookId, in: path, required: true, schema: { type: string, format: uuid } }
     InstallationId:
       { name: installationId, in: path, required: true, schema: { type: string, format: uuid } }
     WindowDays:
@@ -1396,6 +1618,174 @@ components:
                     current_release_revoked,
                   ],
               }
+    WebhookEventType:
+      type: string
+      enum:
+        - release.published
+        - release.revoked
+        - release.withdrawn
+        - rollout.started
+        - rollout.scheduled
+        - rollout.advanced
+        - rollout.paused
+        - rollout.resumed
+        - rollout.completed
+        - rollout.cancelled
+        - rollout.revoked
+    WebhookEndpoint:
+      type: object
+      required: [id, applicationId, url, description, eventTypes, enabled, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        applicationId: { type: string, format: uuid }
+        url: { type: string }
+        description: { type: [string, 'null'] }
+        eventTypes: { type: array, items: { $ref: '#/components/schemas/WebhookEventType' } }
+        enabled: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    CreateWebhookRequest:
+      type: object
+      required: [url, eventTypes]
+      properties:
+        url: { type: string, minLength: 1, maxLength: 2048 }
+        description: { type: string, maxLength: 200 }
+        eventTypes:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: { $ref: '#/components/schemas/WebhookEventType' }
+    UpdateWebhookRequest:
+      type: object
+      minProperties: 1
+      properties:
+        url: { type: string, minLength: 1, maxLength: 2048 }
+        description: { type: [string, 'null'], maxLength: 200 }
+        eventTypes:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: { $ref: '#/components/schemas/WebhookEventType' }
+        enabled: { type: boolean }
+    WebhookSecretResponse:
+      type: object
+      required: [endpoint, secret]
+      properties:
+        endpoint: { $ref: '#/components/schemas/WebhookEndpoint' }
+        secret: { type: string, description: 'whsec_… — shown only in this response.' }
+    WebhookDelivery:
+      type: object
+      required:
+        [
+          id,
+          eventId,
+          eventType,
+          status,
+          attempts,
+          lastStatusCode,
+          lastError,
+          nextAttemptAt,
+          lastAttemptAt,
+          deliveredAt,
+          createdAt,
+        ]
+      properties:
+        id: { type: string, format: uuid }
+        eventId: { type: string, format: uuid }
+        eventType: { type: string, description: 'An event type, or webhook.ping.' }
+        status: { type: string, enum: [pending, delivered, failed] }
+        attempts: { type: integer }
+        lastStatusCode: { type: [integer, 'null'] }
+        lastError:
+          { type: [string, 'null'], description: 'A short code such as ETIMEDOUT or HTTP 500.' }
+        nextAttemptAt: { type: [string, 'null'], format: date-time }
+        lastAttemptAt: { type: [string, 'null'], format: date-time }
+        deliveredAt: { type: [string, 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+    WebhookDeliveryPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/WebhookDelivery' } }
+        nextCursor: { type: [string, 'null'] }
+    IncomingWebhook:
+      type: object
+      required:
+        [
+          id,
+          applicationId,
+          channelId,
+          name,
+          eventType,
+          enabled,
+          signatureHeader,
+          lastCalledAt,
+          lastResult,
+          createdAt,
+          updatedAt,
+        ]
+      properties:
+        id: { type: string, format: uuid }
+        applicationId: { type: string, format: uuid }
+        channelId: { type: string, format: uuid }
+        name: { type: string }
+        enabled: { type: boolean }
+        eventType: { $ref: '#/components/schemas/IncomingEventType' }
+        signatureHeader:
+          type: [string, 'null']
+          description: Header carrying the body HMAC; the secret is never returned.
+        lastCalledAt: { type: [string, 'null'], format: date-time }
+        lastResult:
+          type: [string, 'null']
+          enum: [paused, already_paused, no_running_rollout, rejected_signature, null]
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    IncomingEventType:
+      type: string
+      enum: [crash_spike]
+      description: Typed incoming event; crash_spike pauses the configured channel's running rollout.
+    IncomingSignature:
+      type: object
+      required: [header, secret]
+      properties:
+        header:
+          type: string
+          pattern: '^[A-Za-z0-9-]{1,100}$'
+          description: Not Authorization, Cookie, Host or Content-Length.
+        secret: { type: string, minLength: 8, maxLength: 256 }
+    CreateIncomingWebhookRequest:
+      type: object
+      required: [name, eventType, channelId]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        eventType: { $ref: '#/components/schemas/IncomingEventType' }
+        channelId: { type: string, format: uuid }
+        signature: { $ref: '#/components/schemas/IncomingSignature' }
+    UpdateIncomingWebhookRequest:
+      type: object
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        channelId: { type: string, format: uuid }
+        enabled: { type: boolean }
+        signature:
+          oneOf:
+            - { $ref: '#/components/schemas/IncomingSignature' }
+            - { type: 'null' }
+    IncomingWebhookTokenResponse:
+      type: object
+      required: [webhook, token, path]
+      properties:
+        webhook: { $ref: '#/components/schemas/IncomingWebhook' }
+        token: { type: string, description: 'whin_… — shown only in this response.' }
+        path:
+          { type: string, description: '/v1/hooks/in/<token>; append to the public API origin.' }
+    IncomingWebhookCallResponse:
+      type: object
+      required: [eventType, result]
+      properties:
+        eventType: { $ref: '#/components/schemas/IncomingEventType' }
+        result: { type: string, enum: [paused, already_paused, no_running_rollout] }
     Rollout:
       type: object
       required:
@@ -1518,7 +1908,7 @@ components:
         id: { type: string, format: uuid }
         rolloutId: { type: string, format: uuid }
         decidedAt: { type: string, format: date-time }
-        actorType: { type: string, enum: [scheduler, user, api_key] }
+        actorType: { type: string, enum: [scheduler, user, api_key, incoming_webhook] }
         actorId: { type: [string, 'null'], format: uuid }
         decision:
           {
@@ -2040,7 +2430,7 @@ components:
         [id, actorType, actorId, action, resourceType, resourceId, requestId, details, createdAt]
       properties:
         id: { type: string, format: uuid }
-        actorType: { type: string, enum: [user, api_key, system] }
+        actorType: { type: string, enum: [user, api_key, system, incoming_webhook] }
         actorId: { type: [string, 'null'], format: uuid }
         action: { type: string }
         resourceType: { type: string }

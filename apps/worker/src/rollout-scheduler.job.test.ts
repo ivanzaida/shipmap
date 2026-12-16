@@ -10,6 +10,10 @@ const config: WorkerEnv = {
   UPDATE_ATTEMPT_RETENTION_DAYS: 365,
   RETENTION_INTERVAL_MINUTES: 60,
   SCHEDULER_INTERVAL_SECONDS: 60,
+  WEBHOOK_DELIVERY_INTERVAL_SECONDS: 10,
+  WEBHOOK_DELIVERY_RETENTION_DAYS: 30,
+  WEBHOOK_ALLOW_PRIVATE_TARGETS: false,
+  WEBHOOK_ALLOW_INSECURE_HTTP: false,
 };
 const empty = { evaluated: 0, started: 0, advanced: 0, completed: 0, held: 0, paused: 0 };
 

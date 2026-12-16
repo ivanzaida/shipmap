@@ -161,6 +161,35 @@ publish, promote, revoke), manual rollouts and the public client protocol
 - Backups contain password hashes, hashed credentials and update telemetry;
   protect them like the database.
 
+## Crash-tool integration controls and residual risks (ADR 0011)
+
+- Shipmap still stores no crash data; the SDK's update context is local and
+  never includes the installation credential.
+- Webhooks are an egress path. URLs must be https and public unless the
+  operator opts in; the worker re-checks every resolved address on each
+  delivery (DNS rebinding), refuses loopback, private, link-local, CGNAT,
+  unique-local and multicast addresses, never follows redirects and times out
+  after 10 s. Error records keep only codes, so tokenized URLs never reach
+  logs; the audit log stores the host only.
+- Webhook secrets are stored retrievably to sign deliveries, so database
+  backups contain them. A leak allows forging deliveries to that receiver
+  until the secret is rotated. Payloads carry IDs, versions, states and
+  aggregated gate counts only.
+- Incoming webhooks can only pause the running rollout of one configured
+  channel (availability impact only); nothing can advance or resume from
+  outside, so no external signal can push a release further. The URL token is
+  256 bits, stored as a SHA-256 hash, rate limited (60 calls per minute) and
+  rotatable; unknown and disabled URLs look the same (404). An optional body signature (HMAC-SHA256 in a configured header) binds
+  calls to the sending tool's secret. Request bodies are
+  never parsed beyond hashing and never stored.
+- Residual: an incoming webhook URL is a bearer credential that lives in the
+  crash tool's configuration and may appear in proxy access logs unless they
+  exclude `/v1/hooks/in/`.
+- Residual: delivery order is not guaranteed and a receiver can see a delivery
+  more than once after a worker crash; receivers deduplicate by
+  `Shipmap-Delivery`. NAT64 addresses (64:ff9b::/96) are not specially
+  treated.
+
 ## Residual risks (known from the handover)
 
 - Revocation cannot uninstall an update, invalidate cached artifacts or stop

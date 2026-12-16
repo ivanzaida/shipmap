@@ -10,12 +10,14 @@ pub mod backoff;
 mod client;
 pub mod cohort;
 mod config;
+mod context;
 mod error;
 pub mod state;
 mod time;
 
 pub use client::{LaunchReport, ShipmapClient, UpdateCheck, UpdateOffer};
 pub use config::ShipmapConfig;
+pub use context::UpdateContext;
 pub use error::SdkError;
 pub use shipmap_updater::{
     InstallError, MsiUi, PlatformAdapter, Target, TrustedKey, VerifiedArtifact, WindowsMsiAdapter,

@@ -216,6 +216,43 @@ or turn reporting off per application with
 deletes raw reports after `TELEMETRY_RAW_RETENTION_DAYS` (90) and attempts
 after `UPDATE_ATTEMPT_RETENTION_DAYS` (365).
 
+## Crash-reporting tools (ADR 0011)
+
+Shipmap does not collect crashes. It helps the crash tool you already run:
+
+- **Tag crash reports:** `ShipmapClient::update_context()` returns synchronously,
+  without a network call or an async runtime, the application and installation IDs, running version,
+  configured channel and the release and rollout that installed it. Attach
+  them as tags in your crash tool. The installation credential is never part
+  of it.
+- **Learn about releases (Events):** register outbound webhooks per application with
+  `POST /v1/applications/:appId/webhooks` (owner or admin). Events:
+  `release.published|revoked|withdrawn` and
+  `rollout.started|scheduled|advanced|paused|resumed|completed|cancelled|revoked`.
+  Each delivery is signed with `Shipmap-Signature: t=<unix>,v1=<hex
+HMAC-SHA256(secret, "<t>.<body>")>`; verify it and reject timestamps older
+  than five minutes. The secret is shown once; rotate it with
+  `POST /v1/webhooks/:id/rotate-secret`. Failed deliveries are retried 8 times over
+  about 22 hours; see `GET /v1/webhooks/:id/deliveries` and send a test with
+  `POST /v1/webhooks/:id/ping`.
+- **Stop expansion on a crash spike (Incoming webhooks):** incoming webhooks
+  are typed by event, not by provider. Create one with
+  `POST /v1/applications/:appId/incoming-webhooks` and
+  `{"name", "eventType": "crash_spike", "channelId", "signature"?: {"header", "secret"}}`
+  (owner or admin), then paste the returned URL (`/v1/hooks/in/whin_…`, shown
+  once) into the crash tool's alert. The tool decides when crashes crossed its
+  own threshold; a call pauses that channel's running rollout and can do
+  nothing else, and the body is never stored. With `signature` set, calls must
+  carry the hex HMAC-SHA256 of the body in that header (for Sentry:
+  `Sentry-Hook-Signature` with the integration's client secret). Pausing stops
+  expansion; installations already eligible can still get the release, so a
+  person cancels the rollout or revokes the release to stop it. Reverse
+  proxies should not log `/v1/hooks/in/` paths: the URL is the credential.
+
+Webhooks go only to public `https` URLs unless the instance sets
+`WEBHOOK_ALLOW_PRIVATE_TARGETS=true` or `WEBHOOK_ALLOW_INSECURE_HTTP=true`
+(both the API and the worker read them).
+
 ## Storage and telemetry limits
 
 - `npm run storage:gc -w @shipmap/api` reports objects in the artifact bucket
@@ -278,8 +315,11 @@ cargo test --workspace
 
 - `shipmap-sdk` — embed in the desktop application: `ShipmapClient::initialize`
   (no network), `check_for_update`, `download` (authorize + verified download),
-  `begin_install`; see `crates/shipmap-sdk/examples/integration.rs`. Pin the
-  publisher's public key in the application; never take keys from the server.
+  `begin_install`; see `crates/shipmap-sdk/examples/integration.rs`. The API
+  is synchronous (blocking with timeouts): call it from a background thread,
+  or from `spawn_blocking` in an async application — never directly inside an
+  async task. No async runtime is required. Pin the publisher's public key in
+  the application; never take keys from the server.
 - `shipmap-updater` — offer verification, bounded verified downloads and the
   Windows MSI adapter (ADR 0010).
 - `shipmap` CLI — post-build release operations for an external pipeline:

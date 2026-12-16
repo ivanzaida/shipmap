@@ -29,6 +29,7 @@ export function AuditPage({ orgId }: { orgId: string }) {
           <MenuItem value="user">user</MenuItem>
           <MenuItem value="api_key">api_key</MenuItem>
           <MenuItem value="system">system</MenuItem>
+          <MenuItem value="incoming_webhook">incoming_webhook</MenuItem>
         </TextField>
         <TextField
           size="small"

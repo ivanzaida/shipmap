@@ -17,6 +17,8 @@ import {
   RolloutDecisionEntity,
   RolloutEntity,
   SigningKeyEntity,
+  recordReleaseEvent,
+  recordRolloutEvent,
 } from '@shipmap/database';
 import {
   checkManifestAgainstRelease,
@@ -266,6 +268,7 @@ export class ReleasesService {
       release.signingKeyId = key.id;
       release.publishedAt = now;
       await manager.save(release);
+      await recordReleaseEvent(manager, 'release.published', release, now);
       await this.audit.record(manager, {
         organizationId: application.organizationId,
         actor: auditActor(caller.principal),
@@ -345,7 +348,9 @@ export class ReleasesService {
         });
         decision.details = {};
         await manager.save(decision);
+        await recordRolloutEvent(manager, rollout, decision);
       }
+      await recordReleaseEvent(manager, 'release.revoked', release, now, { reason: input.reason });
       await this.audit.record(manager, {
         organizationId: application.organizationId,
         actor: auditActor(caller.principal),
