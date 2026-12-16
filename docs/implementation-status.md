@@ -74,10 +74,16 @@ in a browser. Remaining gaps are listed under "Not verified / known gaps".
   the one-time secret, signing keys with signed-release counts (from the
   newest 100 releases) and a key id preview computed like `signingKeyId`.
   Sign-in has **Activate an account** (`POST /v1/auth/activate`).
-- Proposed in the design but not built: a new activation token for a pending
-  member whose token expired (needs an API change; adding the email again
-  issues none) and the activation expiry in the member list (not in the
-  member API).
+- **Activation tokens:** `POST /v1/organizations/{org}/members/{user}/activation-token`
+  replaces a pending member's token (7 days, shown once, the old one stops
+  working; audit `member.activation_reissued`) under the same rules as
+  changing the member. It answers 409 `not_pending` for active accounts and
+  409 `pending_account_shared` while the pending account also belongs to
+  another organization, since activating it takes over every membership of
+  the account. Members carry `activationExpiresAt`; the Members tab shows
+  the expiry and **New activation token** in the row menu. An admin acting on
+  an existing owner now gets `cannot_modify_owner` (was `cannot_grant_owner`
+  when the role stayed owner).
 - Not designed yet and only restyled by the theme: sign-in, Installations and
   Audit log. The dashboard has no
   automated UI tests; it was checked by hand in the browser against the demo stack at 1024 px

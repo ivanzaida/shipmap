@@ -298,6 +298,22 @@ paths:
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
+  /v1/organizations/{orgId}/members/{userId}/activation-token:
+    parameters:
+      [{ $ref: '#/components/parameters/OrgId' }, { $ref: '#/components/parameters/UserId' }]
+    post:
+      operationId: reissueActivationToken
+      summary: Issue a new activation token for a pending member (owner/admin)
+      description: Replaces the member's activation token, e.g. after it expired; the previous token stops working. The new token is valid 7 days and shown once. Same rules as changing the member (403 insufficient_permission, cannot_modify_owner for a pending owner unless the caller is an owner). 409 not_pending once the account is active; 409 pending_account_shared while the pending account also belongs to another organization, because whoever activates it takes over every membership of the account. Audit member.activation_reissued.
+      responses:
+        '201':
+          description: New activation token.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ActivationTokenResponse' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
   /v1/organizations/{orgId}/applications:
     parameters: [{ $ref: '#/components/parameters/OrgId' }]
     get:
@@ -2301,7 +2317,7 @@ components:
         name: { $ref: '#/components/schemas/Name' }
     Member:
       type: object
-      required: [userId, email, displayName, status, role, createdAt]
+      required: [userId, email, displayName, status, role, createdAt, activationExpiresAt]
       properties:
         userId: { type: string, format: uuid }
         email: { type: string }
@@ -2309,6 +2325,10 @@ components:
         status: { type: string, enum: [pending, active, disabled] }
         role: { $ref: '#/components/schemas/Role' }
         createdAt: { $ref: '#/components/schemas/Timestamp' }
+        activationExpiresAt:
+          type: [string, 'null']
+          format: date-time
+          description: When a pending account's activation token expires; null once active.
     AddMemberRequest:
       type: object
       required: [email, role]
@@ -2326,6 +2346,14 @@ components:
             type: string,
             description: Present only when a new pending account was created. Shown once.,
           }
+        activationExpiresAt: { $ref: '#/components/schemas/Timestamp' }
+    ActivationTokenResponse:
+      type: object
+      required: [member, activationToken, activationExpiresAt]
+      properties:
+        member: { $ref: '#/components/schemas/Member' }
+        activationToken:
+          { type: string, description: Shown once. The previous token stops working. }
         activationExpiresAt: { $ref: '#/components/schemas/Timestamp' }
     UpdateMemberRequest:
       type: object

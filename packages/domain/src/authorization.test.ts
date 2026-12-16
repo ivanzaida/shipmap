@@ -84,6 +84,15 @@ describe('evaluateMembershipChange', () => {
         targetNewRole: null,
       }),
     ).toBe('cannot_modify_owner');
+    // e.g. reissuing a pending owner's activation token
+    expect(
+      evaluateMembershipChange({
+        ...base,
+        actorRole: 'admin',
+        targetCurrentRole: 'owner',
+        targetNewRole: 'owner',
+      }),
+    ).toBe('cannot_modify_owner');
   });
 
   it('lets admins manage non-owner members', () => {

@@ -120,7 +120,8 @@ export function evaluateMembershipChange(change: MembershipChange): MembershipCh
     return 'cannot_change_own_role';
   }
   if (actorRole !== 'owner') {
-    if (targetNewRole === 'owner') {
+    // Acting on an existing owner (even keeping the role) is modifying it.
+    if (targetNewRole === 'owner' && targetCurrentRole !== 'owner') {
       return 'cannot_grant_owner';
     }
     if (targetCurrentRole === 'owner' && !actorIsTarget) {

@@ -65,6 +65,8 @@ export const MemberSchema = z.object({
   status: z.enum(['pending', 'active', 'disabled']),
   role: RoleSchema,
   createdAt: z.iso.datetime(),
+  /** When a pending account's activation token expires; null once active. */
+  activationExpiresAt: z.iso.datetime().nullable(),
 });
 export type Member = z.infer<typeof MemberSchema>;
 
@@ -86,6 +88,17 @@ export const AddMemberResponseSchema = z.object({
   activationExpiresAt: z.iso.datetime().optional(),
 });
 export type AddMemberResponse = z.infer<typeof AddMemberResponseSchema>;
+
+/**
+ * A new activation token for a pending member. It replaces the previous one,
+ * which stops working. Shown once; deliver it out of band.
+ */
+export const ActivationTokenResponseSchema = z.object({
+  member: MemberSchema,
+  activationToken: z.string(),
+  activationExpiresAt: z.iso.datetime(),
+});
+export type ActivationTokenResponse = z.infer<typeof ActivationTokenResponseSchema>;
 
 export const UpdateMemberRequestSchema = z.object({
   role: RoleSchema,

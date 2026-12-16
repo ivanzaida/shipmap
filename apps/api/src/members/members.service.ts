@@ -1,5 +1,6 @@
 import { HttpStatus, Inject, Injectable } from '@nestjs/common';
 import type {
+  ActivationTokenResponse,
   AddMemberRequest,
   AddMemberResponse,
   Member,
@@ -178,6 +179,83 @@ export class MembersService {
         details: { userId, before: { role: before }, after: { role: input.role } },
       });
       return toMember(saved, user);
+    });
+  }
+
+  /**
+   * Replaces the activation token of a pending member, e.g. after it expired.
+   * The old token stops working. Same rules as changing the member: owners
+   * and admins, and only owners for a pending owner.
+   *
+   * A pending account can belong to several organizations (adding an existing
+   * email creates no token). Whoever holds the token takes over the account
+   * and every membership it has, so the token is only reissued while the
+   * account belongs to this organization alone; otherwise an admin here could
+   * gain the member's access to another tenant.
+   */
+  async reissueActivation(
+    actor: Actor,
+    organizationId: string,
+    userId: string,
+  ): Promise<ActivationTokenResponse> {
+    return this.dataSource.transaction(async (manager) => {
+      const actorRole = await this.lockAndAuthorize(manager, actor, organizationId);
+      const membership = await manager.findOneBy(MembershipEntity, { organizationId, userId });
+      if (!membership || !isRole(membership.role)) {
+        throw ApiError.notFound('Member');
+      }
+      const denial = evaluateMembershipChange({
+        actorRole,
+        actorIsTarget: userId === actor.principal.userId,
+        targetCurrentRole: membership.role,
+        targetNewRole: membership.role,
+        ownerCount: await this.ownerCount(manager, organizationId),
+      });
+      if (denial) {
+        throw denialError(denial);
+      }
+      // Serializes with activation, which locks the same row.
+      const user = await manager
+        .getRepository(UserEntity)
+        .createQueryBuilder('u')
+        .setLock('pessimistic_write')
+        .where('u.id = :userId', { userId })
+        .getOneOrFail();
+      if (user.status !== 'pending') {
+        throw ApiError.conflict('not_pending', 'The member has already activated their account');
+      }
+      const elsewhere = await manager
+        .getRepository(MembershipEntity)
+        .createQueryBuilder('m')
+        .where('m.user_id = :userId', { userId })
+        .andWhere('m.organization_id <> :organizationId', { organizationId })
+        .getCount();
+      if (elsewhere > 0) {
+        throw ApiError.conflict(
+          'pending_account_shared',
+          'The pending account also belongs to another organization; remove it there first',
+        );
+      }
+
+      const activationToken = generateSecret();
+      const activationExpiresAt = new Date(this.clock.now().getTime() + ACTIVATION_TTL_MS);
+      user.activationTokenHash = sha256Hex(activationToken);
+      user.activationExpiresAt = activationExpiresAt;
+      const saved = await manager.save(user);
+      await this.audit.record(manager, {
+        organizationId,
+        actor: { type: 'user', id: actor.principal.userId },
+        action: 'member.activation_reissued',
+        resourceType: 'membership',
+        resourceId: membership.id,
+        requestId: actor.requestId,
+        details: { userId, expiresAt: activationExpiresAt.toISOString() },
+      });
+      return {
+        member: toMember(membership, saved),
+        activationToken,
+        activationExpiresAt: activationExpiresAt.toISOString(),
+      };
     });
   }
 

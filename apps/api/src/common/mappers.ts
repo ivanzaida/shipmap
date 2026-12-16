@@ -54,6 +54,10 @@ export function toMember(membership: MembershipEntity, user: UserEntity): Member
     status: user.status,
     role: membership.role,
     createdAt: membership.createdAt.toISOString(),
+    activationExpiresAt:
+      user.status === 'pending' && user.activationExpiresAt
+        ? user.activationExpiresAt.toISOString()
+        : null,
   };
 }
 

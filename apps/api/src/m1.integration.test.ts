@@ -260,6 +260,10 @@ describeIntegration('M1 identity, tenancy and access control (HTTP + PostgreSQL)
           () => as(bob).patch(`/v1/organizations/${orgA}/members/${aliceId}`, { role: 'viewer' }),
         ],
         ['DELETE member', () => as(bob).delete(`/v1/organizations/${orgA}/members/${aliceId}`)],
+        [
+          'POST activation token',
+          () => as(bob).post(`/v1/organizations/${orgA}/members/${aliceId}/activation-token`),
+        ],
         ['GET apps', () => as(bob).get(`/v1/organizations/${orgA}/applications`)],
         [
           'POST app',
@@ -461,6 +465,118 @@ describeIntegration('M1 identity, tenancy and access control (HTTP + PostgreSQL)
         .expect(401);
     });
 
+    it('reissues activation tokens for pending members only, replacing the old one', async () => {
+      const added = await as(alice)
+        .post(`/v1/organizations/${orgA}/members`, { email: 'slow@example.test', role: 'analyst' })
+        .expect(201);
+      const first = added.body as {
+        member: { userId: string; activationExpiresAt: string | null };
+        activationToken: string;
+        activationExpiresAt: string;
+      };
+      expect(first.member.activationExpiresAt).toBe(first.activationExpiresAt);
+      const userId = first.member.userId;
+      const reissuePath = `/v1/organizations/${orgA}/members/${userId}/activation-token`;
+
+      // The first token expires unused; a new one is issued with a fresh 7-day window.
+      clock.advance(8 * 24 * 60 * 60 * 1000);
+      // Sessions from before the jump have expired; sign in again at the new time.
+      const owner = await login('alice@example.test');
+      await request(server)
+        .post('/v1/auth/activate')
+        .send({ activationToken: first.activationToken, password: PASSWORD })
+        .expect(401);
+      const second = (await as(owner).post(reissuePath).expect(201)).body as {
+        member: { status: string; activationExpiresAt: string };
+        activationToken: string;
+        activationExpiresAt: string;
+      };
+      expect(second.activationToken).not.toBe(first.activationToken);
+      expect(second.member).toMatchObject({
+        status: 'pending',
+        activationExpiresAt: second.activationExpiresAt,
+      });
+      // A fresh 7-day window from the reissue (the test clock keeps running).
+      const window = new Date(second.activationExpiresAt).getTime() - clock.now().getTime();
+      expect(Math.abs(window - 7 * 24 * 60 * 60 * 1000)).toBeLessThan(60_000);
+
+      // Reissuing again replaces the second token before it expires.
+      const third = (await as(owner).post(reissuePath).expect(201)).body as {
+        activationToken: string;
+      };
+      await request(server)
+        .post('/v1/auth/activate')
+        .send({ activationToken: second.activationToken, password: PASSWORD })
+        .expect(401);
+
+      // Only owners and admins, and only owners for a pending owner.
+      const publisher = await login('publisher@example.test');
+      const denied = await as(publisher).post(reissuePath).expect(403);
+      expect(denied.body).toMatchObject({ code: 'insufficient_permission' });
+      await as(owner)
+        .patch(`/v1/organizations/${orgA}/members/${userId}`, { role: 'owner' })
+        .expect(200);
+      const admin = await login('admin@example.test');
+      const ownerTarget = await as(admin).post(reissuePath).expect(403);
+      expect(ownerTarget.body).toMatchObject({ code: 'cannot_modify_owner' });
+      await as(owner)
+        .patch(`/v1/organizations/${orgA}/members/${userId}`, { role: 'analyst' })
+        .expect(200);
+
+      const listed = await as(owner).get(`/v1/organizations/${orgA}/members?limit=100`).expect(200);
+      const pending = (
+        listed.body as { items: { userId: string; activationExpiresAt: string | null }[] }
+      ).items.find((member) => member.userId === userId);
+      expect(pending?.activationExpiresAt).not.toBeNull();
+
+      await request(server)
+        .post('/v1/auth/activate')
+        .send({ activationToken: third.activationToken, password: PASSWORD })
+        .expect(204);
+      const active = await as(owner).post(reissuePath).expect(409);
+      expect(active.body).toMatchObject({ code: 'not_pending' });
+      const after = await as(owner).get(`/v1/organizations/${orgA}/members?limit=100`).expect(200);
+      expect(
+        (
+          after.body as { items: { userId: string; activationExpiresAt: string | null }[] }
+        ).items.find((member) => member.userId === userId)?.activationExpiresAt,
+      ).toBeNull();
+
+      await as(owner)
+        .post(`/v1/organizations/${orgA}/members/${aliceId}/activation-token`)
+        .expect(409);
+    });
+
+    it('never reissues the token of a pending account shared with another tenant', async () => {
+      const added = await as(alice)
+        .post(`/v1/organizations/${orgA}/members`, { email: 'shared@example.test', role: 'viewer' })
+        .expect(201);
+      const userId = (added.body as { member: { userId: string } }).member.userId;
+      // Tenant B adds the same pending account; it gets no token.
+      const inB = await as(bob)
+        .post(`/v1/organizations/${orgB}/members`, { email: 'shared@example.test', role: 'admin' })
+        .expect(201);
+      expect(inB.body).not.toHaveProperty('activationToken');
+
+      // A token from B would take over the account and its membership in A, and vice versa.
+      for (const [session, org] of [
+        [bob, orgB],
+        [alice, orgA],
+      ] as const) {
+        const refused = await as(session)
+          .post(`/v1/organizations/${org}/members/${userId}/activation-token`)
+          .expect(409);
+        expect(refused.body).toMatchObject({ code: 'pending_account_shared' });
+        expect(refused.body).not.toHaveProperty('activationToken');
+      }
+
+      // Once B removes it, A (where it was created) can issue a new token again.
+      await as(bob).delete(`/v1/organizations/${orgB}/members/${userId}`).expect(204);
+      await as(alice)
+        .post(`/v1/organizations/${orgA}/members/${userId}/activation-token`)
+        .expect(201);
+    });
+
     it('issues scoped API keys whose secret is shown once and verifies them', async () => {
       const created = await as(alice)
         .post(`/v1/applications/${appA}/api-keys`, {
@@ -538,6 +654,7 @@ describeIntegration('M1 identity, tenancy and access control (HTTP + PostgreSQL)
         'member.added',
         'member.role_changed',
         'member.removed',
+        'member.activation_reissued',
       ]) {
         expect(actions).toContain(action);
       }

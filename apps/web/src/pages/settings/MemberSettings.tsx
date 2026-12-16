@@ -15,6 +15,7 @@ import {
   Typography,
 } from '@mui/material';
 import {
+  ActivationTokenResponseSchema,
   AddMemberRequestSchema,
   AddMemberResponseSchema,
   MemberSchema,
@@ -100,7 +101,10 @@ export function MemberSettings({
       api.get(`/v1/organizations/${orgId}/members?limit=100`, MemberPage, signal),
   });
   const [adding, setAdding] = useState(false);
-  const [activation, setActivation] = useState<AddMemberResponse | null>(null);
+  const [activation, setActivation] = useState<{
+    result: AddMemberResponse;
+    reissued: boolean;
+  } | null>(null);
   const [removing, setRemoving] = useState<Member | null>(null);
   const [menu, setMenu] = useState<{ anchor: HTMLElement; member: Member } | null>(null);
   const [roleMenu, setRoleMenu] = useState<{ anchor: HTMLElement; member: Member } | null>(null);
@@ -119,6 +123,17 @@ export function MemberSettings({
     (userId: string) => api.send('DELETE', `/v1/organizations/${orgId}/members/${userId}`),
     [['members', orgId], ['me']],
     () => setRemoving(null),
+  );
+
+  const reissue = useApiMutation(
+    (userId: string) =>
+      api.post(
+        `/v1/organizations/${orgId}/members/${userId}/activation-token`,
+        {},
+        ActivationTokenResponseSchema,
+      ),
+    [['members', orgId]],
+    (result) => setActivation({ result, reissued: true }),
   );
 
   const isSelf = (member: Member) => member.userId === currentUserId;
@@ -149,7 +164,7 @@ export function MemberSettings({
                     <TableRow>
                       <TableCell>Member</TableCell>
                       <TableCell sx={{ width: 150 }}>Role</TableCell>
-                      <TableCell sx={{ width: 150 }}>Status</TableCell>
+                      <TableCell sx={{ width: 200 }}>Status</TableCell>
                       <TableCell sx={{ width: 120 }}>Since</TableCell>
                       <TableCell sx={{ width: 52 }} />
                     </TableRow>
@@ -229,7 +244,15 @@ export function MemberSettings({
                             </Box>
                           </TableCell>
                           <TableCell>
-                            <StatusBadge tone={STATUS_TONE[member.status]} label={member.status} />
+                            <Stack spacing={0.375} sx={{ alignItems: 'flex-start' }}>
+                              <StatusBadge
+                                tone={STATUS_TONE[member.status]}
+                                label={member.status}
+                              />
+                              {member.status === 'pending' && member.activationExpiresAt && (
+                                <ActivationExpiry at={member.activationExpiresAt} />
+                              )}
+                            </Stack>
                           </TableCell>
                           <TableCell sx={{ fontSize: 12, color: tokens.textSecondary }}>
                             {formatDay(member.createdAt)}
@@ -265,7 +288,7 @@ export function MemberSettings({
           </Stack>
         </Panel>
       </Stack>
-      <MutationError error={changeRole.error ?? remove.error} />
+      <MutationError error={changeRole.error ?? remove.error ?? reissue.error} />
       <Typography sx={{ fontSize: 12, color: tokens.textTertiary }}>
         You cannot change your own role, and an organization always keeps at least one owner.
         Leaving removes your access to every application of {orgName}.
@@ -289,6 +312,17 @@ export function MemberSettings({
         ))}
       </Menu>
       <Menu anchorEl={menu?.anchor} open={menu !== null} onClose={() => setMenu(null)}>
+        {menu && menu.member.status === 'pending' && canEdit(menu.member) && (
+          <MenuItem
+            disabled={reissue.isPending}
+            onClick={() => {
+              reissue.mutate(menu.member.userId);
+              setMenu(null);
+            }}
+          >
+            New activation token
+          </MenuItem>
+        )}
         <MenuItem
           sx={{ color: tokens.danger }}
           onClick={() => {
@@ -322,7 +356,7 @@ export function MemberSettings({
           onAdded={(result) => {
             setAdding(false);
             if (result.activationToken) {
-              setActivation(result);
+              setActivation({ result, reissued: false });
             } else {
               toast(
                 `${result.member.email} added as ${article(result.member.role)} ${result.member.role}`,
@@ -331,10 +365,11 @@ export function MemberSettings({
           }}
         />
       )}
-      {activation?.activationToken && (
+      {activation?.result.activationToken && (
         <ActivationDialog
-          result={activation}
-          token={activation.activationToken}
+          result={activation.result}
+          token={activation.result.activationToken}
+          reissued={activation.reissued}
           orgName={orgName}
           onClose={() => setActivation(null)}
         />
@@ -433,15 +468,28 @@ function AddMemberDialog({
   );
 }
 
-/** The activation token of a new account, shown exactly once. */
+/** "activation expires in 6 days", amber on the last day, red once expired. */
+function ActivationExpiry({ at }: { at: string }) {
+  const days = daysUntil(at);
+  const text =
+    days <= 0
+      ? 'activation expired'
+      : `activation expires in ${days} ${days === 1 ? 'day' : 'days'}`;
+  const color = days <= 0 ? tokens.danger : days === 1 ? tokens.warning : tokens.textTertiary;
+  return <Typography sx={{ fontSize: 11, color }}>{text}</Typography>;
+}
+
+/** The activation token of a pending account, shown exactly once. */
 function ActivationDialog({
   result,
   token,
+  reissued,
   orgName,
   onClose,
 }: {
   result: AddMemberResponse;
   token: string;
+  reissued: boolean;
   orgName: string;
   onClose: () => void;
 }) {
@@ -451,8 +499,8 @@ function ActivationDialog({
   return (
     <Dialog open onClose={onClose} maxWidth={false} slotProps={{ paper: { sx: { width: 560 } } }}>
       <DialogHeader
-        title={`Send ${firstName(member)} the activation token`}
-        summary={`${member.email} has no account yet. Send this token to them yourself, for example in a direct message; it is shown only now${expiry}.`}
+        title={`Send ${firstName(member)} the ${reissued ? 'new ' : ''}activation token`}
+        summary={`${member.email} has ${reissued ? 'not activated their account yet; the previous token no longer works' : 'no account yet'}. Send this token to them yourself, for example in a direct message; it is shown only now${expiry}.`}
       />
       <DialogContent>
         <Stack spacing={2.25} sx={{ pt: 1 }}>
@@ -462,7 +510,7 @@ function ActivationDialog({
             items={[
               "Open the dashboard's sign-in page and choose Activate an account.",
               'Paste the token and choose a password of at least 12 characters.',
-              `They sign in as ${article(member.role)} ${member.role} of ${orgName}. Until then the member list shows them as pending.`,
+              `They sign in as ${article(member.role)} ${member.role} of ${orgName}. Until then the member list shows them as pending; if the token expires, issue a new one from their row menu.`,
             ]}
           />
         </Stack>

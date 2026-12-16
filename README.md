@@ -101,9 +101,13 @@ Use the returned `accessToken` as `Authorization: Bearer …` on `/v1` routes an
 exchange the single-use `refreshToken` at `POST /v1/auth/refresh`. Owners and
 admins add members with `POST /v1/organizations/:orgId/members`; for an email
 without an account the response contains a one-time `activationToken` that the
-new user redeems at `POST /v1/auth/activate`. The full contract is in
+new user redeems at `POST /v1/auth/activate` (or under **Activate an account**
+on the dashboard's sign-in page) within 7 days. If it expires,
+`POST /v1/organizations/:orgId/members/:userId/activation-token` issues a new
+one and the old one stops working; this is refused while the pending account
+also belongs to another organization. The full contract is in
 [docs/api/openapi.yaml](docs/api/openapi.yaml). The dashboard's Settings tab
-does the same and shows the activation token once.
+does the same and shows each activation token once.
 
 Signed-in users change their password with `POST /v1/me/password` (current
 password required, rate-limited) and sign out their other sessions with

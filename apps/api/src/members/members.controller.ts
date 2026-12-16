@@ -14,6 +14,7 @@ import {
   AddMemberRequestSchema,
   PageQuerySchema,
   UpdateMemberRequestSchema,
+  type ActivationTokenResponse,
   type AddMemberResponse,
   type Member,
   type Page,
@@ -58,6 +59,16 @@ export class MembersController {
       userId,
       parseInput(UpdateMemberRequestSchema, body),
     );
+  }
+
+  /** Replaces a pending member's activation token; the old one stops working. */
+  @Post(':userId/activation-token')
+  reissueActivation(
+    @CurrentActor() actor: Actor,
+    @Param('orgId', uuidParam('orgId')) orgId: string,
+    @Param('userId', uuidParam('userId')) userId: string,
+  ): Promise<ActivationTokenResponse> {
+    return this.members.reissueActivation(actor, orgId, userId);
   }
 
   @Delete(':userId')
