@@ -125,7 +125,17 @@ resets (**Forgot your password?** on the sign-in page, or
 `POST /v1/auth/password-reset` and `/complete`) and "your password was changed"
 notices. The API queues each message in PostgreSQL with the change that
 causes it; the worker sends it (6 attempts over about 30 minutes) and then
-erases the body. Links carry one-time tokens after `#`, so they never reach a
+erases the body.
+
+Each member also chooses email **alerts** per application under Settings →
+Notifications: rollouts paused (on by default for owners and admins),
+completed, cancelled or started; releases revoked, withdrawn or published;
+and, for owners and admins, API keys about to expire and outbound webhooks
+that gave up (both on by default). The worker builds alerts from the outbox
+events the API and scheduler already write, skips the member who caused an
+event, and checks each recipient's role again when it queues the email.
+**Send a test email** checks the setup. Alert links open dashboard addresses
+such as `/<org>/<app>/channels/<channel>`. Links carry one-time tokens after `#`, so they never reach a
 server log. Locally, `docker compose up -d mailpit` catches everything at
 <http://localhost:8025>; the `.env.example` defaults point there. With email
 off, activation tokens are delivered by hand and a forgotten password cannot

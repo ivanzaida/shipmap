@@ -8,3 +8,4 @@ export * from './client';
 export * from './rollouts';
 export * from './telemetry';
 export * from './webhooks';
+export * from './notifications';

@@ -17,6 +17,7 @@ const config: WorkerEnv = {
   SMTP_ALLOW_INSECURE: false,
   EMAIL_DELIVERY_INTERVAL_SECONDS: 10,
   EMAIL_RETENTION_DAYS: 30,
+  ALERTS_INTERVAL_SECONDS: 15,
 };
 const empty = { evaluated: 0, started: 0, advanced: 0, completed: 0, held: 0, paused: 0 };
 

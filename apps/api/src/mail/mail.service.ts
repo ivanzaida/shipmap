@@ -3,7 +3,7 @@ import { enqueueEmail } from '@shipmap/database';
 import type { EntityManager } from 'typeorm';
 import { emailEnabled, type ApiEnv } from '../config/env';
 import { API_CONFIG, CLOCK, type Clock } from '../providers';
-import type { RenderedEmail } from './templates';
+import type { RenderedEmail } from '@shipmap/domain';
 
 /**
  * Queues account email (ADR 0012) in the caller's transaction. The worker

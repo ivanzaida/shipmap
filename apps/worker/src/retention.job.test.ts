@@ -17,6 +17,7 @@ const config: WorkerEnv = {
   SMTP_ALLOW_INSECURE: false,
   EMAIL_DELIVERY_INTERVAL_SECONDS: 10,
   EMAIL_RETENTION_DAYS: 30,
+  ALERTS_INTERVAL_SECONDS: 15,
 };
 
 describe('RetentionJob', () => {

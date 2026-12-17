@@ -1,4 +1,5 @@
-import type { EmailKind, Role } from '@shipmap/domain';
+import type { Role } from './authorization';
+import type { EmailKind } from './email';
 
 /**
  * Account email content (ADR 0012): plain text with a minimal HTML version,
@@ -34,7 +35,7 @@ export function formatUtc(date: Date): string {
 }
 
 /** "14:05 UTC". */
-function formatUtcTime(date: Date): string {
+export function formatUtcTime(date: Date): string {
   return formatUtc(date).replace(/^.* at /, '');
 }
 
@@ -59,27 +60,35 @@ export function singleLine(value: string, max = 300): string {
 
 const article = (role: Role) => (/^[aeiou]/.test(role) ? 'an' : 'a');
 
-interface Layout {
+export interface EmailLayout {
   kind: EmailKind;
   subject: string;
   heading: string;
   paragraphs: string[];
   action?: { label: string; url: string };
+  /** Label and value rows shown as a small table. */
+  facts?: [string, string][];
   note?: string;
   why: string;
+  /** A second footer line, e.g. where to turn an alert off. */
+  manage?: string;
   publicUrl: string;
 }
 
-function render(layout: Layout): RenderedEmail {
+export function renderEmail(layout: EmailLayout): RenderedEmail {
   const host = new URL(layout.publicUrl).host;
   const text = [
     layout.heading,
     '',
     ...layout.paragraphs.flatMap((paragraph) => [paragraph, '']),
+    ...(layout.facts?.length
+      ? [...layout.facts.map(([label, value]) => `${label}: ${value}`), '']
+      : []),
     ...(layout.action ? [`${layout.action.label}: ${layout.action.url}`, ''] : []),
     ...(layout.note ? [layout.note, ''] : []),
     '--',
     layout.why,
+    ...(layout.manage ? [layout.manage] : []),
     host,
     '',
   ].join('\n');
@@ -92,6 +101,16 @@ function render(layout: Layout): RenderedEmail {
     ...layout.paragraphs.map((paragraph) =>
       p(escapeHtml(paragraph), 'font-size:14px;line-height:1.55;'),
     ),
+    ...(layout.facts?.length
+      ? [
+          `<table role="presentation" style="width:100%;border-collapse:collapse;background:#f3f4f6;border:1px solid #e3e6ea;margin:0 0 16px;font-size:13px;">${layout.facts
+            .map(
+              ([label, value]) =>
+                `<tr><td style="padding:6px 12px;color:#5b6472;width:130px;vertical-align:top;">${escapeHtml(label)}</td><td style="padding:6px 12px;">${escapeHtml(value)}</td></tr>`,
+            )
+            .join('')}</table>`,
+        ]
+      : []),
     ...(layout.action
       ? [
           p(
@@ -108,7 +127,10 @@ function render(layout: Layout): RenderedEmail {
       ? [p(escapeHtml(layout.note), 'font-size:13px;line-height:1.5;color:#5b6472;')]
       : []),
     `<hr style="border:none;border-top:1px solid #e3e6ea;margin:8px 0 12px;">`,
-    p(`${escapeHtml(layout.why)}<br>${escapeHtml(host)}`, 'font-size:11px;color:#8a919c;'),
+    p(
+      [layout.why, ...(layout.manage ? [layout.manage] : []), host].map(escapeHtml).join('<br>'),
+      'font-size:11px;color:#8a919c;',
+    ),
   ].join('\n');
   const html = `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${escapeHtml(layout.subject)}</title></head>
@@ -131,7 +153,7 @@ export function invitationEmail(input: {
 }): RenderedEmail {
   const org = singleLine(input.organizationName, 200);
   const inviter = singleLine(input.inviterName, 200);
-  return render({
+  return renderEmail({
     kind: 'invitation',
     publicUrl: input.publicUrl,
     subject: `${inviter} added you to ${org} on Shipmap`,
@@ -158,7 +180,7 @@ export function addedToOrganizationEmail(input: {
 }): RenderedEmail {
   const org = singleLine(input.organizationName, 200);
   const inviter = singleLine(input.inviterName, 200);
-  return render({
+  return renderEmail({
     kind: 'added_to_organization',
     publicUrl: input.publicUrl,
     subject: `${inviter} added you to ${org} on Shipmap`,
@@ -178,7 +200,7 @@ export function passwordResetEmail(input: {
   resetToken: string;
   expiresAt: Date;
 }): RenderedEmail {
-  return render({
+  return renderEmail({
     kind: 'password_reset',
     publicUrl: input.publicUrl,
     subject: 'Reset your Shipmap password',
@@ -204,7 +226,7 @@ export function passwordChangedEmail(input: {
   how: 'account' | 'reset';
 }): RenderedEmail {
   const how = input.how === 'reset' ? 'with a reset link' : 'in Account';
-  return render({
+  return renderEmail({
     kind: 'password_changed',
     publicUrl: input.publicUrl,
     subject: 'Your Shipmap password was changed',

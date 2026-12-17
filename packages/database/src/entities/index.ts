@@ -9,6 +9,7 @@ import { EmailMessageEntity } from './email-message.entity';
 import { InstallationEntity } from './installation.entity';
 import { MembershipEntity } from './membership.entity';
 import { OrganizationEntity } from './organization.entity';
+import { NotificationPreferenceEntity } from './notification-preference.entity';
 import { OutboxEntity } from './outbox.entity';
 import { RefreshTokenEntity } from './refresh-token.entity';
 import { ReleaseEntity } from './release.entity';
@@ -23,6 +24,7 @@ import { WebhookDeliveryEntity } from './webhook-delivery.entity';
 import { WebhookEndpointEntity } from './webhook-endpoint.entity';
 
 export {
+  NotificationPreferenceEntity,
   EmailMessageEntity,
   IncomingWebhookEntity,
   WebhookEndpointEntity,
@@ -61,6 +63,7 @@ export type { EmailMessageStatus } from './email-message.entity';
 export type { IncomingEventType, IncomingWebhookResult } from './incoming-webhook.entity';
 
 export const ENTITIES = [
+  NotificationPreferenceEntity,
   EmailMessageEntity,
   IncomingWebhookEntity,
   WebhookEndpointEntity,

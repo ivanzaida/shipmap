@@ -10,7 +10,7 @@ import { API_CONFIG, CLOCK, DATA_SOURCE, type Clock } from '../providers';
 import { AccessTokenService } from './access-token.service';
 import { PasswordHasher } from './password-hasher';
 import { MailService } from '../mail/mail.service';
-import { passwordChangedEmail, passwordResetEmail } from '../mail/templates';
+import { passwordChangedEmail, passwordResetEmail } from '@shipmap/domain';
 import { RATE_LIMITER, type RateLimiter } from './rate-limiter';
 import type { UserPrincipal } from './principal';
 

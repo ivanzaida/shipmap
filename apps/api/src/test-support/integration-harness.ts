@@ -125,6 +125,7 @@ export interface Harness {
     get(path: string): request.Test;
     post(path: string, body?: object): request.Test;
     patch(path: string, body?: object): request.Test;
+    put(path: string, body?: object): request.Test;
     delete(path: string): request.Test;
   };
   close(): Promise<void>;
@@ -185,6 +186,7 @@ export async function startHarness(config: ApiEnv = testConfig()): Promise<Harne
         get: (path) => request(server).get(path).set(auth),
         post: (path, body = {}) => request(server).post(path).set(auth).send(body),
         patch: (path, body = {}) => request(server).patch(path).set(auth).send(body),
+        put: (path, body = {}) => request(server).put(path).set(auth).send(body),
         delete: (path) => request(server).delete(path).set(auth),
       };
     },

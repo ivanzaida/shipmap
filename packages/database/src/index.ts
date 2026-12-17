@@ -11,6 +11,7 @@ export {
   recordReleaseEvent,
   recordRolloutEvent,
   type DeliveryRun,
+  type EventActor,
   type WebhookEventBody,
   type WebhookRequest,
   type WebhookSender,
@@ -24,3 +25,12 @@ export {
   type MailSender,
   type OutgoingEmail,
 } from './mail';
+export {
+  alertExpiringApiKeys,
+  alertFailingWebhooks,
+  alertRecipients,
+  fanOutAlerts,
+  type AlertMail,
+  type AlertRecipient,
+  type AlertRun,
+} from './alerts';

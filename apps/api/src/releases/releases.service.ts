@@ -19,6 +19,7 @@ import {
   SigningKeyEntity,
   recordReleaseEvent,
   recordRolloutEvent,
+  type EventActor,
 } from '@shipmap/database';
 import {
   checkManifestAgainstRelease,
@@ -48,6 +49,13 @@ import { CLOCK, DATA_SOURCE, type Clock } from '../providers';
  * Release drafts, publishing and global revocation (HANDOVER §7, ADR 0009).
  * Publishing verifies a publisher-signed manifest; Shipmap never signs.
  */
+/** Who caused a release event, for alerts (never part of webhook payloads). */
+function eventActor(caller: Caller): EventActor {
+  return caller.principal.kind === 'user'
+    ? { type: 'user', id: caller.principal.userId }
+    : { type: 'api_key', id: caller.principal.apiKeyId };
+}
+
 @Injectable()
 export class ReleasesService {
   constructor(
@@ -268,7 +276,7 @@ export class ReleasesService {
       release.signingKeyId = key.id;
       release.publishedAt = now;
       await manager.save(release);
-      await recordReleaseEvent(manager, 'release.published', release, now);
+      await recordReleaseEvent(manager, 'release.published', release, now, eventActor(caller));
       await this.audit.record(manager, {
         organizationId: application.organizationId,
         actor: auditActor(caller.principal),
@@ -350,7 +358,9 @@ export class ReleasesService {
         await manager.save(decision);
         await recordRolloutEvent(manager, rollout, decision);
       }
-      await recordReleaseEvent(manager, 'release.revoked', release, now, { reason: input.reason });
+      await recordReleaseEvent(manager, 'release.revoked', release, now, eventActor(caller), {
+        reason: input.reason,
+      });
       await this.audit.record(manager, {
         organizationId: application.organizationId,
         actor: auditActor(caller.principal),

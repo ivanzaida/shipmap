@@ -1,0 +1,90 @@
+import {
+  Inject,
+  Injectable,
+  Logger,
+  type OnApplicationBootstrap,
+  type OnApplicationShutdown,
+} from '@nestjs/common';
+import {
+  alertExpiringApiKeys,
+  alertFailingWebhooks,
+  fanOutAlerts,
+  type AlertMail,
+} from '@shipmap/database';
+import type { DataSource } from 'typeorm';
+import { alertMail, type WorkerEnv } from './config/env';
+import { DATA_SOURCE, WORKER_CONFIG } from './providers';
+
+export interface AlertsRun {
+  events: number;
+  apiKeys: number;
+  webhooks: number;
+  emails: number;
+}
+
+/**
+ * Email alerts (ADR 0012 §4) every ALERTS_INTERVAL_SECONDS: outbox events,
+ * expiring API keys and webhooks that gave up become queued email for the
+ * members who asked for them. It runs with email off too, marking everything
+ * handled, so turning email on never sends alerts about the past. Recipients
+ * and contents are never logged.
+ */
+@Injectable()
+export class AlertsJob implements OnApplicationBootstrap, OnApplicationShutdown {
+  private readonly logger = new Logger(AlertsJob.name);
+  private timer: NodeJS.Timeout | null = null;
+  private running = false;
+  readonly mail: AlertMail | null;
+
+  constructor(
+    @Inject(DATA_SOURCE) private readonly dataSource: DataSource,
+    @Inject(WORKER_CONFIG) private readonly config: WorkerEnv,
+  ) {
+    this.mail = alertMail(config);
+  }
+
+  onApplicationBootstrap(): void {
+    if (!this.mail) {
+      this.logger.log('Email alerts are off: SMTP_URL, MAIL_FROM or PUBLIC_URL is not set');
+    }
+    void this.runOnce();
+    this.timer = setInterval(() => void this.runOnce(), this.config.ALERTS_INTERVAL_SECONDS * 1000);
+    this.timer.unref();
+  }
+
+  onApplicationShutdown(): void {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  async runOnce(now: Date = new Date()): Promise<AlertsRun | null> {
+    if (this.running) {
+      return null;
+    }
+    this.running = true;
+    try {
+      const events = await fanOutAlerts(this.dataSource, now, this.mail);
+      const apiKeys = await alertExpiringApiKeys(this.dataSource, now, this.mail);
+      const webhooks = await alertFailingWebhooks(this.dataSource, now, this.mail);
+      const run: AlertsRun = {
+        events: events.events,
+        apiKeys: apiKeys.events,
+        webhooks: webhooks.events,
+        emails: events.emails + apiKeys.emails + webhooks.emails,
+      };
+      if (run.emails > 0) {
+        this.logger.log(
+          `Alerts queued=${run.emails} events=${run.events} apiKeys=${run.apiKeys} webhooks=${run.webhooks}`,
+        );
+      }
+      return run;
+    } catch (error) {
+      this.logger.error(`Alerts run failed: ${error instanceof Error ? error.name : 'unknown'}`);
+      return null;
+    } finally {
+      this.running = false;
+    }
+  }
+}

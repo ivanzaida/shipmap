@@ -6,7 +6,7 @@ import { ApiError } from '../common/api-error';
 import type { ApiEnv } from '../config/env';
 import { API_CONFIG, CLOCK, DATA_SOURCE, type Clock } from '../providers';
 import { MailService } from '../mail/mail.service';
-import { passwordChangedEmail } from '../mail/templates';
+import { passwordChangedEmail } from '@shipmap/domain';
 import { PasswordHasher } from './password-hasher';
 import { RATE_LIMITER, type RateLimiter } from './rate-limiter';
 import type { UserPrincipal } from './principal';

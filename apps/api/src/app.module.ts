@@ -49,6 +49,8 @@ import { RolloutsService } from './rollouts/rollouts.service';
 import { ClientController } from './updates/client.controller';
 import { UpdatesService } from './updates/updates.service';
 import { MetricsController } from './metrics/metrics.controller';
+import { NotificationsController } from './notifications/notifications.controller';
+import { NotificationsService } from './notifications/notifications.service';
 import { MetricsService } from './metrics/metrics.service';
 import { TelemetryService } from './telemetry/telemetry.service';
 import { API_CONFIG, CLOCK, DATA_SOURCE, REDIS, S3_CLIENT, systemClock } from './providers';
@@ -61,6 +63,7 @@ import { createS3Client } from './s3-client';
     AuthController,
     AccountController,
     WebhooksController,
+    NotificationsController,
     IncomingWebhooksController,
     OrganizationsController,
     MembersController,
@@ -75,6 +78,7 @@ import { createS3Client } from './s3-client';
     MetricsController,
   ],
   providers: [
+    NotificationsService,
     { provide: APP_FILTER, useClass: ErrorEnvelopeFilter },
     { provide: APP_GUARD, useClass: AuthGuard },
     { provide: CLOCK, useValue: systemClock },

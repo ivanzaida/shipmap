@@ -35,4 +35,8 @@ export class ApiKeyEntity {
 
   @Column({ name: 'revoked_at', type: 'timestamptz', nullable: true })
   revokedAt!: Date | null;
+
+  /** 0: no expiry alert sent, 1: the 7-day warning, 2: the expired notice. */
+  @Column({ name: 'expiry_alert_stage', type: 'smallint', default: 0 })
+  expiryAlertStage!: number;
 }

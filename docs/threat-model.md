@@ -210,6 +210,17 @@ publish, promote, revoke), manual rollouts and the public client protocol
 - The API only queues; the worker alone talks to SMTP and requires STARTTLS
   or implicit TLS unless `SMTP_ALLOW_INSECURE` is set. Logs carry counts and
   error codes, never recipients, bodies or links.
+- Alerts (ADR 0012 §4) go only to current members at their account address,
+  one email each (no shared recipient lists). The recipient's role is checked
+  when each alert is queued, so a demoted or removed member stops getting
+  them, and removal deletes their choices. Alerts carry names, versions,
+  percentages and gate numbers, never crash data, installation details, API
+  key secrets or IDs, webhook secrets or webhook URL paths (often tokens).
+  Who caused an event is kept on the outbox row, outside webhook payloads.
+  Turning an alert off needs a signed-in session: there are no unsubscribe
+  tokens in emails. Test emails go only to the caller, one a minute.
+- Residual: an alert reveals rollout state to whoever reads the member's
+  mailbox, the same information the member sees in the dashboard.
 - Residual: control of a mailbox is control of the account. Anyone who can
   read a member's email can reset their password.
 - Residual: a queued message holds a live link in PostgreSQL until it is sent

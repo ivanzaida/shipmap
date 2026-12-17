@@ -37,7 +37,10 @@ start UI polish or speculative abstractions before a milestone calls for them.
 Account email (ADR 0012) is optional and goes only through the
 `email_messages` queue, written in the transaction of the change that causes
 it and sent by the worker; never send mail from a request, never log bodies,
-recipients or links, and keep one-time tokens after `#` in links.
+recipients or links, and keep one-time tokens after `#` in links. Alerts
+are fanned out by the worker from outbox events (`fanOutAlerts`) to the
+recipients `alertRecipients` returns; record new alertable changes as outbox
+events with their actor instead of queuing alert email in a request.
 
 Product analytics, session tracking, custom events and crash reporting are out
 of scope; external crash tools integrate only through the SDK's local

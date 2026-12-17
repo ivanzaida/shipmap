@@ -22,4 +22,15 @@ export class OutboxEntity {
 
   @Column({ name: 'processed_at', type: 'timestamptz', nullable: true })
   processedAt!: Date | null;
+
+  /** Who caused the event; internal, never part of a webhook payload. */
+  @Column({ name: 'actor_type', type: 'varchar', length: 32, nullable: true })
+  actorType!: string | null;
+
+  @Column({ name: 'actor_id', type: 'uuid', nullable: true })
+  actorId!: string | null;
+
+  /** When email alerts were fanned out from it (ADR 0012 §4). */
+  @Column({ name: 'alerts_processed_at', type: 'timestamptz', nullable: true })
+  alertsProcessedAt!: Date | null;
 }

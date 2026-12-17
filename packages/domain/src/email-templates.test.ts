@@ -1,3 +1,4 @@
+import { describe, expect, it } from 'vitest';
 import {
   addedToOrganizationEmail,
   escapeHtml,
@@ -6,7 +7,7 @@ import {
   passwordChangedEmail,
   passwordResetEmail,
   singleLine,
-} from './templates';
+} from './email-templates';
 
 const publicUrl = 'https://shipmap.example.test';
 

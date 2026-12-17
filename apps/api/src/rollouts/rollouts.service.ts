@@ -34,6 +34,7 @@ import {
   validatePolicy,
   type RolloutDenial,
   type RolloutPolicy,
+  WITHDRAWN_REASON,
 } from '@shipmap/domain';
 import type { DataSource, EntityManager } from 'typeorm';
 import { AccessService } from '../access/access.service';
@@ -432,17 +433,19 @@ export class RolloutsService {
         cancelled.status = 'cancelled';
         cancelled.pausedAt = null;
         cancelled.endedAt = now;
-        cancelled.endReason = 'withdrawn from channel';
+        cancelled.endReason = WITHDRAWN_REASON;
         cancelled.nextEvaluationAt = null;
         await manager.save(cancelled);
         await this.recordDecision(manager, cancelled, caller, 'cancelled', now, {
           fromStage: cancelled.currentStage,
           fromBps,
-          reason: 'withdrawn from channel',
+          reason: WITHDRAWN_REASON,
         });
       }
       const withdrawn = await manager.findOneByOrFail(ReleaseEntity, { id: releaseId });
-      await recordReleaseEvent(manager, 'release.withdrawn', withdrawn, now, { channel });
+      await recordReleaseEvent(manager, 'release.withdrawn', withdrawn, now, this.creator(caller), {
+        channel,
+      });
       await this.audit.record(manager, {
         organizationId: application.organizationId,
         actor: auditActor(caller.principal),

@@ -1,4 +1,4 @@
-import { EnvironmentValidationError, parseWorkerEnv } from './env';
+import { EnvironmentValidationError, alertMail, parseWorkerEnv } from './env';
 
 function validEnv(): NodeJS.ProcessEnv {
   return {
@@ -25,7 +25,25 @@ describe('parseWorkerEnv', () => {
       SMTP_ALLOW_INSECURE: false,
       EMAIL_DELIVERY_INTERVAL_SECONDS: 10,
       EMAIL_RETENTION_DAYS: 30,
+      ALERTS_INTERVAL_SECONDS: 15,
     });
+  });
+
+  it('sends alerts only with SMTP_URL, MAIL_FROM and PUBLIC_URL all set', () => {
+    const mail = {
+      SMTP_URL: 'smtps://mail.example.test',
+      MAIL_FROM: 'Shipmap <shipmap@example.test>',
+    };
+    expect(alertMail(parseWorkerEnv({ ...validEnv(), ...mail }))).toBeNull();
+    expect(alertMail(parseWorkerEnv({ ...validEnv(), ...mail, PUBLIC_URL: '' }))).toBeNull();
+    expect(
+      alertMail(
+        parseWorkerEnv({ ...validEnv(), ...mail, PUBLIC_URL: 'https://shipmap.example.test/' }),
+      ),
+    ).toEqual({ publicUrl: 'https://shipmap.example.test' });
+    expect(() => parseWorkerEnv({ ...validEnv(), PUBLIC_URL: 'ftp://example.test' })).toThrow(
+      EnvironmentValidationError,
+    );
   });
 
   it('rejects a missing database URL', () => {

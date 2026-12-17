@@ -81,7 +81,7 @@ export class ApiClient {
   }
 
   /** For endpoints that answer 204 No Content. */
-  async send(method: 'POST' | 'DELETE', path: string, body?: object): Promise<void> {
+  async send(method: 'POST' | 'PUT' | 'DELETE', path: string, body?: object): Promise<void> {
     const response = await this.raw(method, path, undefined, body);
     if (!response.ok) {
       await this.parse(response, z.unknown());
@@ -99,7 +99,7 @@ export class ApiClient {
 
   /** Performs the request, refreshing the session once on 401. */
   private async raw(
-    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
     path: string,
     signal: AbortSignal | undefined,
     body?: object,

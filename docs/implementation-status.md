@@ -11,6 +11,57 @@ Everything passes against real PostgreSQL and RustFS; the automatic rollout
 path was additionally exercised end to end with the real worker and checked
 in a browser. Remaining gaps are listed under "Not verified / known gaps".
 
+## Completed after M6: email alerts (ADR 0012 §4)
+
+- **Design:** `design/design.pen` rows "Settings — notifications" (screen,
+  email-off variant, states, page map) and "Alert emails" (seven emails and
+  their map); the Notifications tab was added to every Settings screen.
+- **Domain:** `alerts.ts` (alert kinds, permissions, role defaults,
+  `alertForEvent`, `apiKeyExpiryDue`) and `alert-templates.ts` (rollout,
+  release, API-key, failing-webhook and test emails). The account email
+  templates moved here from `apps/api/src/mail` so the worker can render too;
+  the layout gained a facts table and a "turn it off" line. Email kinds
+  `alert` and `test`.
+- **Schema:** migration `AddAlerts1797984000000`: `notification_preferences`
+  (cascades with the membership and the application), `outbox.actor_type` /
+  `actor_id` / `alerts_processed_at` (existing rows marked handled),
+  `api_keys.expiry_alert_stage`, `webhook_endpoints.failure_alerted_at`, and
+  the wider `email_messages` kind check. Outbox purge waits for both markers.
+- **Database package:** `fanOutAlerts`, `alertExpiringApiKeys`,
+  `alertFailingWebhooks`, `alertRecipients`; release events now carry their
+  actor (`recordReleaseEvent` takes it), rollout events take it from the
+  decision.
+- **API:** `GET /v1/applications/:appId/notifications`,
+  `PUT …/notifications/:alert`, `POST …/notifications/test` (user sessions,
+  one test email a minute, 409 with email off).
+- **Worker:** `AlertsJob` every `ALERTS_INTERVAL_SECONDS` (15); reads
+  `PUBLIC_URL` and sends alerts only with all three email settings.
+- **Web:** Settings → Notifications as designed; dashboard addresses
+  `/<org>/<app>/<page>` and `settings/<tab>` open from links (after sign-in
+  when needed), unreachable ones show a note, and the address follows
+  navigation.
+
+## Email alerts verification performed
+
+- Unit: domain `alerts.test.ts` (12: defaults, permissions, event mapping,
+  expiry stages, every email's subject, links and escaping, no secrets or
+  webhook paths), worker `config/env.test.ts` (alert settings).
+- HTTP + PostgreSQL + S3 (`apps/api/src/m10.integration.test.ts`, 12): role
+  defaults; saving only allowed alerts (403, 404 unknown alert, 400 body);
+  API keys refused; cross-tenant probes on all three routes; one test email a
+  minute; published release reaches only the member who chose it; no email
+  to the member who paused, named actor for others; incoming-webhook pause
+  names the hook and carries no request body; revoked release reported once
+  with its rollouts; email off marks events without email; demotion and
+  removal stop alerts and delete choices; API key warning and expiry notice
+  once each; failing webhook at most once a day without the URL path.
+- Browser, demo stack with Mailpit: the deep link to Notifications, a switch
+  saved, test email delivered and a second one refused, a crash-tool pause
+  emailed with the link opening Channels, resuming sent nothing, an
+  unreachable link noted.
+- Not verified: a health-gate pause email end to end (the template and fan-out
+  path are tested separately), delivery through a real provider over TLS.
+
 ## Completed after M6: email for invitations and password reset (ADR 0012)
 
 - **Config:** email is on only when `SMTP_URL`, `MAIL_FROM` and `PUBLIC_URL`
@@ -29,7 +80,7 @@ in a browser. Remaining gaps are listed under "Not verified / known gaps".
   bodies), `purgeEmailHistory`. Fixed `purgeWebhookHistory`, whose counts were
   always 2 because TypeORM returns `[rows, count]` for a top-level
   `DELETE … RETURNING`.
-- **API:** `MailService` and plain-text/HTML templates (`apps/api/src/mail`);
+- **API:** `MailService` and plain-text/HTML templates (now in `@shipmap/domain`);
   `GET /v1/instance` (`emailEnabled`); `POST /v1/auth/password-reset` (202
   for any address, 3 per address per window) and `/complete` (revokes every
   session, emails a notice); invitations on adding a new member and on
@@ -49,7 +100,7 @@ in a browser. Remaining gaps are listed under "Not verified / known gaps".
 
 ## Email verification performed
 
-- Unit: domain `email.test.ts` (3), API `mail/templates.test.ts` (6) and
+- Unit: domain `email.test.ts` (3) and `email-templates.test.ts` (6, moved from the API), API
   `config/env.test.ts`, worker `mail-sender.test.ts` (4).
 - PostgreSQL (`packages/database/src/mail.integration.test.ts`, 6): sending
   erases bodies, six-attempt retry within 30 minutes, permanent failure, two
@@ -958,13 +1009,10 @@ None. In this development environment, builds that spawn native tools need
 ## Next tasks
 
 1. Post-MVP candidates (none started): macOS and Linux
-   updater adapters; OS credential storage in the SDK; notifications for
-   health-gate pauses; per-application telemetry quotas; enabling the Rust
+   updater adapters; OS credential storage in the SDK; per-application telemetry quotas; enabling the Rust
    end-to-end suite and the RustFS service in GitHub Actions; evaluating TUF
    for metadata freshness.
-2. Email alerts (ADR 0012 §4), replacing the "notifications for health-gate
-   pauses" candidate: design the settings and the alert emails first.
-3. Follow-ups: user disabling, and password reset while email is off (both
+2. Follow-ups: user disabling, and password reset while email is off (both
    need an instance-level administrator role, which does not exist yet); moving large-artifact hashing
    to the worker; a per-application installation registration cap; running
    the workflow on GitHub.

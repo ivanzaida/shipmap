@@ -8,6 +8,8 @@ export const EMAIL_KINDS = [
   'added_to_organization',
   'password_reset',
   'password_changed',
+  'alert',
+  'test',
 ] as const;
 export type EmailKind = (typeof EMAIL_KINDS)[number];
 

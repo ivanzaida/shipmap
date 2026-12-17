@@ -60,14 +60,20 @@ webhooks (ADR 0011) are delivered by the worker every
 worker; keep both `false` unless receivers live inside your network.
 
 Email (ADR 0012) is on only when `SMTP_URL`, `MAIL_FROM` and `PUBLIC_URL` are
-set on the API (it queues) and `SMTP_URL` and `MAIL_FROM` on the worker (it
-sends); set all of them on both. `SMTP_URL` is `smtp://user:pass@host:587`
+set on the API (it queues account email) and on the worker (it sends, and
+queues alerts with links to `PUBLIC_URL`); set all three on both. `SMTP_URL` is `smtp://user:pass@host:587`
 (STARTTLS required) or `smtps://…:465`; put the password in the secret store
 like the others. `SMTP_ALLOW_INSECURE=true` allows plain SMTP for a local
 catcher such as Mailpit and must stay `false` in production. The worker sends
 every `EMAIL_DELIVERY_INTERVAL_SECONDS` (10) and keeps metadata of sent or
 failed email `EMAIL_RETENTION_DAYS` (30); bodies are erased right after the
-last attempt.
+last attempt. Every `ALERTS_INTERVAL_SECONDS` (15) the worker turns new outbox
+events, expiring API keys and webhooks that gave up into alert emails for the
+members who chose them (Settings → Notifications). With email off it marks
+them handled, so turning email on later sends nothing about the past. The
+dashboard serves addresses such as `/<org>/<app>/settings/notifications`
+from alert links, so the reverse proxy must answer unknown paths with
+`index.html` (SPA fallback).
 
 ## Monitoring
 
@@ -81,6 +87,7 @@ last attempt.
 | Webhook backlog           | `SELECT count(*) FROM webhook_deliveries WHERE status = 'pending' AND next_attempt_at < now() - interval '5 minutes'` and worker log lines `Webhooks …` | Rows piling up: worker down or receivers failing            |
 | Failed webhooks           | `GET /v1/webhooks/:id/deliveries` (status `failed`, `lastError` such as `EBLOCKED`, `ETIMEDOUT`, `HTTP 500`)                                            | A receiver keeps failing; `EBLOCKED` means a private target |
 | Email backlog             | `SELECT count(*) FROM email_messages WHERE status = 'pending' AND next_attempt_at < now() - interval '5 minutes'` and worker log lines `Email …`        | Rows piling up: worker down or SMTP unreachable             |
+| Alert backlog             | `SELECT count(*) FROM outbox WHERE alerts_processed_at IS NULL AND created_at < now() - interval '5 minutes'` and worker log lines `Alerts …`           | Rows piling up: worker down or failing                      |
 | Failed email              | `SELECT kind, last_error, created_at FROM email_messages WHERE status = 'failed'` (`EAUTH`, `ETLS`, `ECONNECTION`, `EENVELOPE 550` …)                   | SMTP credentials, TLS or sender address need fixing         |
 | Orphaned storage          | `npm run storage:gc -w @shipmap/api` (dry run) reports orphan count and bytes                                                                           | Orphans keep accumulating                                   |
 | Update health             | Dashboard → Overview, `GET /v1/applications/:appId/metrics/updates`                                                                                     | Failure rate rising, many overdue attempts                  |
@@ -107,7 +114,8 @@ last attempt.
 
 ### A health gate paused a rollout
 
-The dashboard shows the failure rate and denominators that triggered the
+Members with the **Rollout paused** alert on (owners and admins by default)
+get an email with the numbers and a link to the channel. The dashboard shows the failure rate and denominators that triggered the
 pause; `GET /v1/rollouts/:id/decisions` has the same data. Investigate the top
 error codes (`GET /v1/applications/:appId/metrics/updates?rolloutId=…`). Then
 resume (the stage's minimum duration restarts), cancel, or revoke the release.

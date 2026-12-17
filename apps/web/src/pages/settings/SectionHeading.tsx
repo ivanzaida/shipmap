@@ -5,10 +5,13 @@ import { tokens } from '../../theme';
 /** Title, help text and the primary action of a Settings section. */
 export function SectionHeading({
   title,
+  badge,
   help,
   action,
 }: {
   title: string;
+  /** A small label beside the title, e.g. who the section is for. */
+  badge?: string;
   help?: ReactNode;
   action?: ReactNode;
 }) {
@@ -19,7 +22,25 @@ export function SectionHeading({
       sx={{ justifyContent: 'space-between', alignItems: 'flex-end' }}
     >
       <Stack spacing={0.5} sx={{ maxWidth: 720, flex: 1, minWidth: 0 }}>
-        <Typography sx={{ fontSize: 16, fontWeight: 600 }}>{title}</Typography>
+        <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+          <Typography sx={{ fontSize: 16, fontWeight: 600 }}>{title}</Typography>
+          {badge && (
+            <Box
+              component="span"
+              sx={{
+                px: 0.875,
+                py: 0.25,
+                fontSize: 11,
+                fontWeight: 500,
+                color: tokens.textSecondary,
+                bgcolor: tokens.surfaceSunken,
+                border: `1px solid ${tokens.border}`,
+              }}
+            >
+              {badge}
+            </Box>
+          )}
+        </Stack>
         {help && (
           <Typography sx={{ fontSize: 12, color: tokens.textSecondary, lineHeight: 1.5 }}>
             {help}

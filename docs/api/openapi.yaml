@@ -1061,6 +1061,68 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
         '429': { $ref: '#/components/responses/Error' }
+  /v1/applications/{appId}/notifications:
+    parameters: [{ $ref: '#/components/parameters/AppId' }]
+    get:
+      operationId: getNotificationSettings
+      summary: The caller's own email alerts for an application (releases.read, user session)
+      description: >-
+        Only alerts the caller's role may get (api_key.expiring and webhook.failing need
+        credentials.manage). A choice never made shows the role default (ADR 0012 §4).
+      responses:
+        '200':
+          description: The caller's alerts, their account address and whether email is on.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationSettings' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/applications/{appId}/notifications/{alert}:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+      - {
+          name: alert,
+          in: path,
+          required: true,
+          schema: { $ref: '#/components/schemas/AlertKind' },
+        }
+    put:
+      operationId: updateNotification
+      summary: Turn one of the caller's alerts on or off
+      description: Personal, so not recorded in the audit log.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateNotificationRequest' }
+      responses:
+        '204': { description: Saved. }
+        '400': { $ref: '#/components/responses/Error' }
+        '403':
+          description: '`insufficient_permission` when the role does not get this alert.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/applications/{appId}/notifications/test:
+    parameters: [{ $ref: '#/components/parameters/AppId' }]
+    post:
+      operationId: sendTestEmail
+      summary: Queue a test email to the caller's own address
+      responses:
+        '202': { description: Queued; the worker sends it. }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409':
+          description: '`email_disabled`.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '429':
+          description: '`rate_limited`: one test email a minute.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
   /v1/applications/{appId}/webhooks:
     parameters: [{ $ref: '#/components/parameters/AppId' }]
     get:
@@ -2320,6 +2382,38 @@ components:
       properties:
         resetToken: { type: string, minLength: 1, maxLength: 512 }
         password: { $ref: '#/components/schemas/Password' }
+    AlertKind:
+      type: string
+      enum:
+        - rollout.paused
+        - rollout.completed
+        - rollout.stopped
+        - rollout.started
+        - release.revoked
+        - release.published
+        - api_key.expiring
+        - webhook.failing
+    NotificationSettings:
+      type: object
+      required: [applicationId, email, emailEnabled, alerts]
+      properties:
+        applicationId: { type: string, format: uuid }
+        email: { type: string, description: "Where alerts go: the caller's account address." }
+        emailEnabled: { type: boolean }
+        alerts:
+          type: array
+          items:
+            type: object
+            required: [alert, enabled, default]
+            properties:
+              alert: { $ref: '#/components/schemas/AlertKind' }
+              enabled: { type: boolean }
+              default: { type: boolean, description: The role default. }
+    UpdateNotificationRequest:
+      type: object
+      required: [enabled]
+      properties:
+        enabled: { type: boolean }
     InstanceInfo:
       type: object
       required: [emailEnabled]

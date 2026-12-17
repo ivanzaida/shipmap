@@ -11,10 +11,17 @@ import { DeliveriesView, EventSettings } from './settings/EventSettings';
 import { IncomingWebhookSettings } from './settings/IncomingWebhookSettings';
 import { ApiKeySettings, SigningKeySettings } from './settings/KeySettings';
 import { MemberSettings } from './settings/MemberSettings';
+import { NotificationSettings } from './settings/NotificationSettings';
 import { CodeBlock } from './settings/parts';
 
 export type SettingsTab =
-  'general' | 'channels' | 'members' | 'api-keys' | 'signing-keys' | 'integrations';
+  | 'general'
+  | 'channels'
+  | 'members'
+  | 'api-keys'
+  | 'signing-keys'
+  | 'integrations'
+  | 'notifications';
 
 const TABS: { value: SettingsTab; label: string }[] = [
   { value: 'general', label: 'General' },
@@ -23,6 +30,7 @@ const TABS: { value: SettingsTab; label: string }[] = [
   { value: 'api-keys', label: 'API keys' },
   { value: 'signing-keys', label: 'Signing keys' },
   { value: 'integrations', label: 'Integrations' },
+  { value: 'notifications', label: 'Notifications' },
 ];
 
 const TAGGING_CODE = [
@@ -189,6 +197,7 @@ export function SettingsPage({
         {current === 'api-keys' && <ApiKeySettings appId={app.id} appName={app.name} />}
         {current === 'signing-keys' && <SigningKeySettings appId={app.id} canManage={manageApps} />}
         {current === 'integrations' && <Integrations appId={app.id} />}
+        {current === 'notifications' && <NotificationSettings appId={app.id} appName={app.name} />}
       </PageBody>
     </>
   );

@@ -14,3 +14,6 @@ export * from './telemetry';
 export * from './versions';
 export * from './webhooks';
 export * from './email';
+export * from './email-templates';
+export * from './alerts';
+export * from './alert-templates';

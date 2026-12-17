@@ -101,8 +101,41 @@ once to the owner or admin is unchanged.
   account. Each member chooses per application and event; owners and admins
   start subscribed to rollout pauses. Permission is checked again when the
   message is queued, so a removed member or a lost role stops alerts.
-- The exact event list, defaults and settings screen are designed with the
-  alerts milestone; outbound webhooks stay the way to reach chat tools.
+- Outbound webhooks stay the way to reach chat tools.
+
+Built as follows (the alerts milestone):
+
+- **Alerts:** `rollout.paused`, `rollout.completed`, `rollout.stopped`
+  (cancelled), `rollout.started` (started or scheduled), `release.revoked`
+  (revoked or withdrawn from a channel), `release.published`, and for
+  `credentials.manage` roles `api_key.expiring` and `webhook.failing`. The
+  other alerts need `releases.read`. Owners and admins start with
+  `rollout.paused` and both operations alerts on; everything else starts off.
+  Stage advances are not alerts. A rollout revoked with its release, or
+  cancelled by a withdrawal, is reported only by the release alert.
+- **Choices:** `notification_preferences` keeps a member's explicit choices
+  per application; a missing row is the role default, so new applications are
+  covered. Rows are deleted with the membership or the application. Changing
+  them is personal and not audited. `GET`/`PUT
+/v1/applications/:appId/notifications[/:alert]` and `POST …/test` (one test
+  email a minute) need a user session.
+- **Fan-out in the worker:** the outbox row written with each state change
+  carries its actor in columns that never reach webhook payloads, and an
+  `alerts_processed_at` marker separate from webhook fan-out. Every
+  `ALERTS_INTERVAL_SECONDS` the worker locks unprocessed rows, finds the
+  recipients (active members whose role allows the alert and whose choice or
+  default is on, minus the member who caused the event), renders and queues
+  one email per recipient and marks the rows in the same transaction. This
+  keeps one code path for the API and the scheduler; the outbox already makes
+  the event durable with the change. With email off the rows are only marked,
+  so nothing is sent later about the past; the migration marks existing rows.
+- **Operational alerts:** API keys are warned 7 days before expiry and on the
+  day (within 24 hours of expiring); the stage sent is stored on the key.
+  An enabled outbound webhook with a delivery that gave up produces at most
+  one alert per 24 hours, stored on the endpoint; the email shows the URL's
+  origin only.
+- **Links:** `<PUBLIC_URL>/<org>/<app>/<page>`; the dashboard opens these
+  addresses (after sign-in if needed) and keeps its address in step.
 
 ### 5. What emails never contain
 

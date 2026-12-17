@@ -45,7 +45,25 @@ export const WorkerEnvSchema = z.object({
   EMAIL_DELIVERY_INTERVAL_SECONDS: z.coerce.number().int().min(1).max(3600).default(10),
   /** Sent or failed email metadata is kept this many days. */
   EMAIL_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(30),
+  /** Dashboard origin for links in alert emails; alerts need it with SMTP_URL and MAIL_FROM. */
+  PUBLIC_URL: z.preprocess(
+    blankAsUndefined,
+    z
+      .url()
+      .refine((value) => /^https?:\/\//.test(value), 'must start with http:// or https://')
+      .transform((value) => value.replace(/\/+$/, ''))
+      .optional(),
+  ),
+  /** How often outbox events become alert emails and expiry or failure checks run (ADR 0012 §4). */
+  ALERTS_INTERVAL_SECONDS: z.coerce.number().int().min(1).max(3600).default(15),
 });
+
+/** Alerts are sent only when every email setting is present, like the API's. */
+export function alertMail(config: WorkerEnv): { publicUrl: string } | null {
+  return config.SMTP_URL && config.MAIL_FROM && config.PUBLIC_URL
+    ? { publicUrl: config.PUBLIC_URL }
+    : null;
+}
 
 export type WorkerEnv = z.infer<typeof WorkerEnvSchema>;
 

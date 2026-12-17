@@ -25,7 +25,7 @@ import { toMember } from '../common/mappers';
 import { decodeCursor, toPage } from '../common/pagination';
 import { generateSecret, sha256Hex } from '../common/secrets';
 import { MailService } from '../mail/mail.service';
-import { addedToOrganizationEmail, invitationEmail } from '../mail/templates';
+import { addedToOrganizationEmail, invitationEmail } from '@shipmap/domain';
 import { CLOCK, DATA_SOURCE, type Clock } from '../providers';
 
 const ACTIVATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;

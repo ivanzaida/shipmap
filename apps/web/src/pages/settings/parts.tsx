@@ -65,18 +65,20 @@ export const fromNow = (value: string): string => {
 /** A Settings section: heading with its action, then the content. */
 export function SettingsSection({
   title,
+  badge,
   help,
   action,
   children,
 }: {
   title: string;
+  badge?: string;
   help?: ReactNode;
   action?: ReactNode;
   children: ReactNode;
 }) {
   return (
     <Stack spacing={1.75}>
-      <SectionHeading title={title} help={help} action={action} />
+      <SectionHeading title={title} badge={badge} help={help} action={action} />
       {children}
     </Stack>
   );

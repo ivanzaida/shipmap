@@ -35,6 +35,7 @@ import { LoginPage } from './pages/LoginPage';
 import { OverviewPage, type HealthScope } from './pages/OverviewPage';
 import { ReleasesPage } from './pages/ReleasesPage';
 import { SettingsPage, type SettingsTab } from './pages/SettingsPage';
+import { dashboardPath, parseDashboardPath, type DashboardTarget } from './navigation';
 import { tokens } from './theme';
 
 const ApplicationPage = pageSchema(ApplicationSchema);
@@ -118,14 +119,34 @@ function Dashboard() {
   const [justCreated, setJustCreated] = useState<string | null>(null);
   const [healthScope, setHealthScope] = useState<HealthScope>({ kind: 'all' });
   const [accountOpen, setAccountOpen] = useState(false);
+  // An address such as /<org>/<app>/settings/notifications (from an alert email),
+  // applied once the organization and its applications are known.
+  const [target, setTarget] = useState<DashboardTarget | null>(() =>
+    parseDashboardPath(window.location.pathname),
+  );
+  const unreachable = () => {
+    setTarget(null);
+    toast("Couldn't open that link: the page doesn't exist or you don't have access to it");
+  };
 
   const memberships = me.data?.memberships ?? [];
   const firstOrg = memberships[0]?.organizationId ?? null;
   useEffect(() => {
+    if (target && me.data) {
+      const wanted = me.data.memberships.find((m) => m.organizationSlug === target.org);
+      if (!wanted) {
+        unreachable();
+        return;
+      }
+      if (wanted.organizationId !== orgId) {
+        setOrgId(wanted.organizationId);
+        return;
+      }
+    }
     if (!orgId || !memberships.some((m) => m.organizationId === orgId)) {
       setOrgId(firstOrg);
     }
-  }, [orgId, firstOrg, memberships]);
+  }, [orgId, firstOrg, memberships, target, me.data]);
   const membership = memberships.find((m) => m.organizationId === orgId);
   const role = membership?.role ?? null;
 
@@ -150,6 +171,28 @@ function Dashboard() {
       localStorage.setItem(APP_KEY, appId);
     }
   }, [appId]);
+  useEffect(() => {
+    if (!target || !apps.data || membership?.organizationSlug !== target.org) {
+      return;
+    }
+    if (target.app === null) {
+      setPage('applications');
+      setTarget(null);
+      return;
+    }
+    const found = apps.data.items.find((item) => item.slug === target.app);
+    if (!found) {
+      unreachable();
+      return;
+    }
+    setAppId(found.id);
+    setJustCreated(null);
+    setPage(target.page);
+    if (target.tab) {
+      setSettingsTab(target.tab);
+    }
+    setTarget(null);
+  }, [target, apps.data, membership?.organizationSlug]);
   const app = applications.find((item) => item.id === appId) ?? null;
   useEffect(() => {
     setHealthScope({ kind: 'all' });
@@ -169,6 +212,21 @@ function Dashboard() {
       : visiblePages.includes(page)
         ? page
         : 'overview';
+
+  useEffect(() => {
+    if (target || !membership) {
+      return;
+    }
+    const path = dashboardPath(
+      membership.organizationSlug,
+      app?.slug ?? null,
+      current,
+      settingsTab,
+    );
+    if (window.location.pathname !== path) {
+      window.history.replaceState(null, '', path);
+    }
+  }, [target, membership, app?.slug, current, settingsTab]);
 
   const openSettings = (tab: SettingsTab) => {
     setSettingsTab(tab);
@@ -370,10 +428,12 @@ export function App() {
     setPath(target);
   };
   useEffect(() => {
-    if (status === 'signed-in' && !linkPage && window.location.pathname !== '/') {
+    // Signed in, the sign-in pages' own addresses lead to the dashboard;
+    // dashboard addresses (e.g. from an alert email) are kept for it to open.
+    if (status === 'signed-in' && route === 'forgot') {
       window.history.replaceState(null, '', '/');
     }
-  }, [status, linkPage]);
+  }, [status, route]);
 
   if (status === 'restoring') {
     return (

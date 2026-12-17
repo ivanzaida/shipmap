@@ -36,12 +36,19 @@ async function organizationOf(manager: EntityManager, applicationId: string): Pr
   return application.organizationId;
 }
 
+/** Who caused an event, kept on the outbox row for alerts and out of webhook payloads. */
+export interface EventActor {
+  type: 'user' | 'api_key' | 'scheduler' | 'incoming_webhook';
+  id: string | null;
+}
+
 async function enqueue(
   manager: EntityManager,
   type: WebhookEventType,
   applicationId: string,
   occurredAt: Date,
   data: Record<string, unknown>,
+  actor: EventActor,
 ): Promise<void> {
   const id = randomUUID();
   const body: WebhookEventBody = {
@@ -52,7 +59,14 @@ async function enqueue(
     organizationId: await organizationOf(manager, applicationId),
     data,
   };
-  const row = manager.create(OutboxEntity, { id, eventType: type, processedAt: null });
+  const row = manager.create(OutboxEntity, {
+    id,
+    eventType: type,
+    processedAt: null,
+    actorType: actor.type,
+    actorId: actor.id,
+    alertsProcessedAt: null,
+  });
   row.payload = { ...body };
   await manager.save(row);
 }
@@ -77,25 +91,32 @@ export async function recordRolloutEvent(
     manager.findOneByOrFail(ChannelEntity, { id: rollout.channelId }),
     manager.findOneByOrFail(ReleaseEntity, { id: rollout.releaseId }),
   ]);
-  await enqueue(manager, type, rollout.applicationId, decision.decidedAt, {
-    rollout: {
-      id: rollout.id,
-      status: rollout.status,
-      percentageBps: rollout.percentageBps,
-      kind: rollout.policy ? 'staged' : 'fixed',
-      currentStage: rollout.currentStage,
+  await enqueue(
+    manager,
+    type,
+    rollout.applicationId,
+    decision.decidedAt,
+    {
+      rollout: {
+        id: rollout.id,
+        status: rollout.status,
+        percentageBps: rollout.percentageBps,
+        kind: rollout.policy ? 'staged' : 'fixed',
+        currentStage: rollout.currentStage,
+      },
+      channel: { id: channel.id, slug: channel.slug },
+      release: releaseRef(release),
+      decision: {
+        kind: decision.decision,
+        by: decision.actorType === 'scheduler' ? 'scheduler' : decision.actorType,
+        reason: decision.reason,
+        fromBps: decision.fromBps,
+        toBps: decision.toBps,
+        details: decision.details,
+      },
     },
-    channel: { id: channel.id, slug: channel.slug },
-    release: releaseRef(release),
-    decision: {
-      kind: decision.decision,
-      by: decision.actorType === 'scheduler' ? 'scheduler' : decision.actorType,
-      reason: decision.reason,
-      fromBps: decision.fromBps,
-      toBps: decision.toBps,
-      details: decision.details,
-    },
-  });
+    { type: decision.actorType, id: decision.actorId },
+  );
 }
 
 /** Records `release.published`, `release.revoked` or `release.withdrawn`. */
@@ -104,13 +125,21 @@ export async function recordReleaseEvent(
   type: 'release.published' | 'release.revoked' | 'release.withdrawn',
   release: ReleaseEntity,
   occurredAt: Date,
+  actor: EventActor,
   extra: { channel?: ChannelEntity; reason?: string | null } = {},
 ): Promise<void> {
-  await enqueue(manager, type, release.applicationId, occurredAt, {
-    release: releaseRef(release),
-    ...(extra.channel ? { channel: { id: extra.channel.id, slug: extra.channel.slug } } : {}),
-    ...(extra.reason !== undefined ? { reason: extra.reason } : {}),
-  });
+  await enqueue(
+    manager,
+    type,
+    release.applicationId,
+    occurredAt,
+    {
+      release: releaseRef(release),
+      ...(extra.channel ? { channel: { id: extra.channel.id, slug: extra.channel.slug } } : {}),
+      ...(extra.reason !== undefined ? { reason: extra.reason } : {}),
+    },
+    actor,
+  );
 }
 
 /**
@@ -304,7 +333,9 @@ export async function purgeWebhookHistory(
     new Date(now.getTime() - deliveryRetentionDays * day),
   );
   const outbox = await count(
-    `DELETE FROM outbox WHERE processed_at IS NOT NULL AND processed_at < $1`,
+    `DELETE FROM outbox
+      WHERE processed_at IS NOT NULL AND processed_at < $1
+        AND alerts_processed_at IS NOT NULL AND alerts_processed_at < $1`,
     new Date(now.getTime() - outboxRetentionDays * day),
   );
   return { deliveries, outbox };

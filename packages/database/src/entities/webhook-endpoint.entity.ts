@@ -44,4 +44,8 @@ export class WebhookEndpointEntity {
 
   @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz', precision: 3 })
   updatedAt!: Date;
+
+  /** When the last failing-webhook alert was queued (at most one a day). */
+  @Column({ name: 'failure_alerted_at', type: 'timestamptz', nullable: true })
+  failureAlertedAt!: Date | null;
 }

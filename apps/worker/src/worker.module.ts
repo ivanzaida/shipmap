@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { createAppDataSource } from '@shipmap/database';
 import Redis from 'ioredis';
+import { AlertsJob } from './alerts.job';
 import { parseWorkerEnv, type WorkerEnv } from './config/env';
 import { EmailDeliveryJob } from './email-delivery.job';
 import { DATA_SOURCE, REDIS, WORKER_CONFIG } from './providers';
@@ -35,6 +36,7 @@ import { WorkerRuntime } from './worker-runtime.service';
     RolloutSchedulerJob,
     WebhookDeliveryJob,
     EmailDeliveryJob,
+    AlertsJob,
   ],
 })
 export class WorkerModule {}
