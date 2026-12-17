@@ -290,13 +290,22 @@ export async function purgeWebhookHistory(
   outboxRetentionDays = 7,
 ): Promise<{ deliveries: number; outbox: number }> {
   const day = 86_400_000;
-  const deliveries = await dataSource.query<unknown[]>(
-    `DELETE FROM webhook_deliveries WHERE status <> 'pending' AND created_at < $1 RETURNING 1`,
-    [new Date(now.getTime() - deliveryRetentionDays * day)],
+  // A top-level DELETE … RETURNING comes back from TypeORM as [rows, count],
+  // so its length was always 2; count in a SELECT instead.
+  const count = async (sql: string, before: Date): Promise<number> => {
+    const rows = await dataSource.query<{ removed: number }[]>(
+      `WITH removed AS (${sql} RETURNING 1) SELECT count(*)::int AS removed FROM removed`,
+      [before],
+    );
+    return rows[0]?.removed ?? 0;
+  };
+  const deliveries = await count(
+    `DELETE FROM webhook_deliveries WHERE status <> 'pending' AND created_at < $1`,
+    new Date(now.getTime() - deliveryRetentionDays * day),
   );
-  const outbox = await dataSource.query<unknown[]>(
-    `DELETE FROM outbox WHERE processed_at IS NOT NULL AND processed_at < $1 RETURNING 1`,
-    [new Date(now.getTime() - outboxRetentionDays * day)],
+  const outbox = await count(
+    `DELETE FROM outbox WHERE processed_at IS NOT NULL AND processed_at < $1`,
+    new Date(now.getTime() - outboxRetentionDays * day),
   );
-  return { deliveries: deliveries.length, outbox: outbox.length };
+  return { deliveries, outbox };
 }

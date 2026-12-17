@@ -119,6 +119,56 @@ paths:
         '204': { description: Account activated. }
         '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
+  /v1/auth/password-reset:
+    post:
+      operationId: requestPasswordReset
+      summary: Email a one-time password-reset link (ADR 0012)
+      description: >-
+        Answers 202 for any address so accounts cannot be discovered; only an
+        active account gets an email, whose link (`<PUBLIC_URL>/reset-password#token=…`)
+        works once for 1 hour and replaces any earlier unused link. Rate limited
+        per address (3 per LOGIN_RATE_LIMIT_WINDOW_SECONDS) and per network
+        address. 409 `email_disabled` when the server sends no email.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PasswordResetRequest' }
+      responses:
+        '202':
+          { description: Accepted; an email is queued if the address belongs to an active account. }
+        '400': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /v1/auth/password-reset/complete:
+    post:
+      operationId: completePasswordReset
+      summary: Set a new password with a reset token
+      description: >-
+        Signs out every session of the account and queues a "password changed"
+        email. A wrong, used or expired token answers 401 `invalid_reset_token`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PasswordResetComplete' }
+      responses:
+        '204': { description: Password set; all sessions revoked. }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+  /v1/instance:
+    get:
+      operationId: getInstance
+      summary: What a signed-out dashboard may know about this server
+      security: []
+      responses:
+        '200':
+          description: Server capabilities.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InstanceInfo' }
   /v1/me:
     get:
       operationId: getMe
@@ -2259,6 +2309,26 @@ components:
       properties:
         activationToken: { type: string, minLength: 1, maxLength: 512 }
         password: { $ref: '#/components/schemas/Password' }
+    PasswordResetRequest:
+      type: object
+      required: [email]
+      properties:
+        email: { type: string, minLength: 3, maxLength: 254 }
+    PasswordResetComplete:
+      type: object
+      required: [resetToken, password]
+      properties:
+        resetToken: { type: string, minLength: 1, maxLength: 512 }
+        password: { $ref: '#/components/schemas/Password' }
+    InstanceInfo:
+      type: object
+      required: [emailEnabled]
+      properties:
+        emailEnabled:
+          {
+            type: boolean,
+            description: 'Whether SMTP_URL, MAIL_FROM and PUBLIC_URL are set (ADR 0012).',
+          }
     ChangePasswordRequest:
       type: object
       required: [currentPassword, newPassword]
@@ -2343,8 +2413,13 @@ components:
         displayName: { $ref: '#/components/schemas/Name' }
     AddMemberResponse:
       type: object
-      required: [member]
+      required: [member, emailQueued]
       properties:
+        emailQueued:
+          {
+            type: boolean,
+            description: 'Whether an email was queued: an invitation for a new account, a note for an existing active one. False when email is off.',
+          }
         member: { $ref: '#/components/schemas/Member' }
         activationToken:
           {
@@ -2354,8 +2429,9 @@ components:
         activationExpiresAt: { $ref: '#/components/schemas/Timestamp' }
     ActivationTokenResponse:
       type: object
-      required: [member, activationToken, activationExpiresAt]
+      required: [member, activationToken, activationExpiresAt, emailQueued]
       properties:
+        emailQueued: { type: boolean, description: Whether a new invitation email was queued. }
         member: { $ref: '#/components/schemas/Member' }
         activationToken:
           { type: string, description: Shown once. The previous token stops working. }

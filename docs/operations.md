@@ -7,14 +7,15 @@ intent is in [HANDOVER.md](../HANDOVER.md); security assumptions are in the
 
 ## Components
 
-| Component              | Role                                                                                                    | State                               |
-| ---------------------- | ------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| API (`apps/api`)       | All HTTP routes: administration, release intake, client protocol, metrics. Owns authorization.          | Stateless                           |
-| Worker (`apps/worker`) | Evaluates due automatic rollouts every `SCHEDULER_INTERVAL_SECONDS`; purges expired update telemetry.   | Stateless (all state in PostgreSQL) |
-| Dashboard (`apps/web`) | Static single-page app served behind the same origin as `/v1`.                                          | Stateless                           |
-| PostgreSQL             | Authoritative store for everything except artifact bytes.                                               | **Back up**                         |
-| S3-compatible storage  | Immutable artifact objects (`artifacts/…`) and short-lived staging uploads (`staging/…`).               | **Back up** `artifacts/`            |
-| Redis                  | Login, registration and report rate limits only. Losing it resets counters; nothing else depends on it. | Disposable                          |
+| Component              | Role                                                                                                                                      | State                               |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| API (`apps/api`)       | All HTTP routes: administration, release intake, client protocol, metrics. Owns authorization.                                            | Stateless                           |
+| Worker (`apps/worker`) | Evaluates due automatic rollouts every `SCHEDULER_INTERVAL_SECONDS`; purges expired update telemetry; delivers webhooks and queued email. | Stateless (all state in PostgreSQL) |
+| Dashboard (`apps/web`) | Static single-page app served behind the same origin as `/v1`.                                                                            | Stateless                           |
+| PostgreSQL             | Authoritative store for everything except artifact bytes.                                                                                 | **Back up**                         |
+| S3-compatible storage  | Immutable artifact objects (`artifacts/…`) and short-lived staging uploads (`staging/…`).                                                 | **Back up** `artifacts/`            |
+| Redis                  | Login, registration and report rate limits only. Losing it resets counters; nothing else depends on it.                                   | Disposable                          |
+| SMTP server (optional) | Delivers account email (ADR 0012) when `SMTP_URL`, `MAIL_FROM` and `PUBLIC_URL` are set.                                                  | External                            |
 
 Several API and worker instances may run at once. Workers coordinate through
 row locks (`FOR UPDATE SKIP LOCKED`), never through Redis.
@@ -37,7 +38,9 @@ row locks (`FOR UPDATE SKIP LOCKED`), never through Redis.
 
 Production requirements: TLS in front of the API and dashboard, the API
 configured to see real client IPs behind the proxy (rate limits are per IP),
-`CORS_ORIGINS` limited to the dashboard origin, `S3_PUBLIC_ENDPOINT` set when
+the dashboard host serving `index.html` for `/forgot-password`,
+`/reset-password` and `/activate` (single-page-app fallback; email links open
+them), `CORS_ORIGINS` limited to the dashboard origin, `S3_PUBLIC_ENDPOINT` set when
 clients reach storage at a different address, and a bucket that does not allow
 public listing or anonymous writes (all access is through presigned URLs).
 
@@ -56,6 +59,16 @@ webhooks (ADR 0011) are delivered by the worker every
 `WEBHOOK_ALLOW_INSECURE_HTTP` must have the same value for the API and the
 worker; keep both `false` unless receivers live inside your network.
 
+Email (ADR 0012) is on only when `SMTP_URL`, `MAIL_FROM` and `PUBLIC_URL` are
+set on the API (it queues) and `SMTP_URL` and `MAIL_FROM` on the worker (it
+sends); set all of them on both. `SMTP_URL` is `smtp://user:pass@host:587`
+(STARTTLS required) or `smtps://…:465`; put the password in the secret store
+like the others. `SMTP_ALLOW_INSECURE=true` allows plain SMTP for a local
+catcher such as Mailpit and must stay `false` in production. The worker sends
+every `EMAIL_DELIVERY_INTERVAL_SECONDS` (10) and keeps metadata of sent or
+failed email `EMAIL_RETENTION_DAYS` (30); bodies are erased right after the
+last attempt.
+
 ## Monitoring
 
 | Signal                    | How to observe                                                                                                                                          | Act when                                                    |
@@ -67,6 +80,8 @@ worker; keep both `false` unless receivers live inside your network.
 | Report quota reached      | HTTP 429 `report_quota_exceeded` on `/v1/client/update-attempts`                                                                                        | Abuse, or the quota is too low for the fleet                |
 | Webhook backlog           | `SELECT count(*) FROM webhook_deliveries WHERE status = 'pending' AND next_attempt_at < now() - interval '5 minutes'` and worker log lines `Webhooks …` | Rows piling up: worker down or receivers failing            |
 | Failed webhooks           | `GET /v1/webhooks/:id/deliveries` (status `failed`, `lastError` such as `EBLOCKED`, `ETIMEDOUT`, `HTTP 500`)                                            | A receiver keeps failing; `EBLOCKED` means a private target |
+| Email backlog             | `SELECT count(*) FROM email_messages WHERE status = 'pending' AND next_attempt_at < now() - interval '5 minutes'` and worker log lines `Email …`        | Rows piling up: worker down or SMTP unreachable             |
+| Failed email              | `SELECT kind, last_error, created_at FROM email_messages WHERE status = 'failed'` (`EAUTH`, `ETLS`, `ECONNECTION`, `EENVELOPE 550` …)                   | SMTP credentials, TLS or sender address need fixing         |
 | Orphaned storage          | `npm run storage:gc -w @shipmap/api` (dry run) reports orphan count and bytes                                                                           | Orphans keep accumulating                                   |
 | Update health             | Dashboard → Overview, `GET /v1/applications/:appId/metrics/updates`                                                                                     | Failure rate rising, many overdue attempts                  |
 | Database growth           | Size of `update_attempt_reports`, `update_attempts`, `audit_logs`                                                                                       | Growth beyond the retention model                           |
@@ -116,6 +131,19 @@ A manual advance past the gates requires a written reason and is recorded.
 Rotate it with `POST /v1/incoming-webhooks/:id/rotate-token` (or disable it)
 and update the crash tool. The old URL answers 404 at once. A leaked URL can
 only pause that one channel's rollout.
+
+### Someone forgot their password
+
+With email on, they use **Forgot your password?** on the sign-in page; the
+link expires after 1 hour and setting a password signs out every session.
+With email off there is no recovery yet. If reset emails do not arrive, check
+the failed-email query above; an owner or admin cannot see or resend them.
+
+### SMTP credentials leaked
+
+Rotate them at the provider, update `SMTP_URL` on the API and worker and
+restart both. Queued messages are sent with the new credentials; nothing in
+Shipmap's database holds SMTP credentials.
 
 ### A webhook secret leaked
 

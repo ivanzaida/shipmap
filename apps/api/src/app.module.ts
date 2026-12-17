@@ -26,6 +26,8 @@ import { ErrorEnvelopeFilter } from './common/error.filter';
 import { parseApiEnv } from './config/env';
 import { ConnectivityService } from './connectivity.service';
 import { HealthController } from './health/health.controller';
+import { InstanceController } from './mail/instance.controller';
+import { MailService } from './mail/mail.service';
 import { HealthService } from './health/health.service';
 import { HEALTH_CHECKS, type DependencyChecks } from './health/health.types';
 import { MembersController } from './members/members.controller';
@@ -55,6 +57,7 @@ import { createS3Client } from './s3-client';
 @Module({
   controllers: [
     HealthController,
+    InstanceController,
     AuthController,
     AccountController,
     WebhooksController,
@@ -132,6 +135,7 @@ import { createS3Client } from './s3-client';
     HealthService,
     PasswordHasher,
     AccessTokenService,
+    MailService,
     AuthService,
     AccountService,
     WebhooksService,

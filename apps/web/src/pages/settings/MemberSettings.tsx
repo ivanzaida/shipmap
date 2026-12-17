@@ -29,6 +29,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ChevronDown, Info, UserPlus } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../../api/client';
+import { useInstance } from '../../api/instance';
 import { ConfirmDialog, MutationError, useApiMutation } from '../../components/mutation';
 import { QueryState } from '../../components/status';
 import { useToast } from '../../components/toast';
@@ -359,7 +360,7 @@ export function MemberSettings({
               setActivation({ result, reissued: false });
             } else {
               toast(
-                `${result.member.email} added as ${article(result.member.role)} ${result.member.role}`,
+                `${result.member.email} added as ${article(result.member.role)} ${result.member.role}${result.emailQueued ? '; we emailed them' : ''}`,
               );
             }
           }}
@@ -391,6 +392,7 @@ function AddMemberDialog({
   onClose: () => void;
   onAdded: (result: AddMemberResponse) => void;
 }) {
+  const emailEnabled = useInstance()?.emailEnabled ?? false;
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<RoleName>('viewer');
   const [displayName, setDisplayName] = useState('');
@@ -446,8 +448,9 @@ function AddMemberDialog({
             onChange={(event) => setDisplayName(event.target.value)}
           />
           <Note icon={<Info size={14} />}>
-            If the email has no account, Shipmap creates one and gives you a one-time activation
-            token.
+            {emailEnabled
+              ? 'If the email has no account, Shipmap creates one and emails them an invitation; you also get the activation token once.'
+              : 'If the email has no account, Shipmap creates one and gives you a one-time activation token.'}
           </Note>
           <MutationError error={add.error} />
         </Stack>
@@ -495,29 +498,46 @@ function ActivationDialog({
 }) {
   const { member } = result;
   const days = result.activationExpiresAt ? daysUntil(result.activationExpiresAt) : null;
-  const expiry = days === null ? '' : ` and expires in ${days} ${days === 1 ? 'day' : 'days'}`;
+  const span = days === null ? '' : `${days} ${days === 1 ? 'day' : 'days'}`;
+  const expiry = span ? ` and expires in ${span}` : '';
+  const last = `They sign in as ${article(member.role)} ${member.role} of ${orgName}. Until then the member list shows them as pending; if the token expires, issue a new one from their row menu.`;
   return (
     <Dialog open onClose={onClose} maxWidth={false} slotProps={{ paper: { sx: { width: 560 } } }}>
-      <DialogHeader
-        title={`Send ${firstName(member)} the ${reissued ? 'new ' : ''}activation token`}
-        summary={`${member.email} has ${reissued ? 'not activated their account yet; the previous token no longer works' : 'no account yet'}. Send this token to them yourself, for example in a direct message; it is shown only now${expiry}.`}
-      />
+      {result.emailQueued ? (
+        <DialogHeader
+          title={`${reissued ? 'New invitation' : 'Invitation'} sent to ${firstName(member)}`}
+          summary={`We're emailing ${member.email} an activation link${span ? ` that expires in ${span}` : ''}${reissued ? '; the previous one no longer works' : ''}. If it doesn't arrive, send them this token yourself; it is shown only now.`}
+        />
+      ) : (
+        <DialogHeader
+          title={`Send ${firstName(member)} the ${reissued ? 'new ' : ''}activation token`}
+          summary={`${member.email} has ${reissued ? 'not activated their account yet; the previous token no longer works' : 'no account yet'}. Send this token to them yourself, for example in a direct message; it is shown only now${expiry}.`}
+        />
+      )}
       <DialogContent>
         <Stack spacing={2.25} sx={{ pt: 1 }}>
           <SecretBox value={token} />
           <Steps
-            title="What they do with it"
-            items={[
-              "Open the dashboard's sign-in page and choose Activate an account.",
-              'Paste the token and choose a password of at least 12 characters.',
-              `They sign in as ${article(member.role)} ${member.role} of ${orgName}. Until then the member list shows them as pending; if the token expires, issue a new one from their row menu.`,
-            ]}
+            title="What they do"
+            items={
+              result.emailQueued
+                ? [
+                    'Open the link in the email, or choose Activate your account on the sign-in page and paste this token.',
+                    'Choose a password of at least 12 characters.',
+                    last,
+                  ]
+                : [
+                    "Open the dashboard's sign-in page and choose Activate your account.",
+                    'Paste the token and choose a password of at least 12 characters.',
+                    last,
+                  ]
+            }
           />
         </Stack>
       </DialogContent>
       <DialogActions>
         <Button variant="contained" onClick={onClose}>
-          I have sent it
+          {result.emailQueued ? 'Done' : 'I have sent it'}
         </Button>
       </DialogActions>
     </Dialog>

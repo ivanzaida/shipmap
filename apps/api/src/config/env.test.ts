@@ -1,4 +1,4 @@
-import { EnvironmentValidationError, parseApiEnv } from './env';
+import { emailEnabled, EnvironmentValidationError, parseApiEnv } from './env';
 
 function validEnv(): NodeJS.ProcessEnv {
   return {
@@ -91,6 +91,27 @@ describe('parseApiEnv', () => {
     expect(env.LAST_SEEN_WRITE_INTERVAL_SECONDS).toBe(300);
     expect(env.UPDATE_REPORT_RATE_LIMIT_PER_HOUR).toBe(120);
     expect(env.UPDATE_REPORT_QUOTA_PER_APPLICATION_PER_DAY).toBe(500_000);
+  });
+
+  it('leaves email off unless SMTP_URL, MAIL_FROM and PUBLIC_URL are all set', () => {
+    const off = parseApiEnv({ ...validEnv(), SMTP_URL: '', MAIL_FROM: 'Shipmap <s@example.test>' });
+    expect(off.SMTP_URL).toBeUndefined();
+    expect(emailEnabled(off)).toBe(false);
+
+    const on = parseApiEnv({
+      ...validEnv(),
+      SMTP_URL: 'smtp://user:secret@mail.example.test:587',
+      MAIL_FROM: 'Shipmap <s@example.test>',
+      PUBLIC_URL: 'https://shipmap.example.test/',
+    });
+    expect(emailEnabled(on)).toBe(true);
+    expect(on.PUBLIC_URL).toBe('https://shipmap.example.test');
+  });
+
+  it('rejects an SMTP_URL that is not smtp:// or smtps://', () => {
+    expect(() => parseApiEnv({ ...validEnv(), SMTP_URL: 'https://mail.example.test' })).toThrow(
+      EnvironmentValidationError,
+    );
   });
 
   it('rejects a short or placeholder JWT secret', () => {

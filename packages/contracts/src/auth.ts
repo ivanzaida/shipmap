@@ -26,6 +26,26 @@ export const ActivateAccountRequestSchema = z.object({
 });
 export type ActivateAccountRequest = z.infer<typeof ActivateAccountRequestSchema>;
 
+/** Asks for a password-reset email (ADR 0012); answered 202 for any address. */
+export const PasswordResetRequestSchema = z.object({
+  email: z.string().min(3).max(254),
+});
+export type PasswordResetRequest = z.infer<typeof PasswordResetRequestSchema>;
+
+/** Sets a new password with the one-time token from a password-reset email. */
+export const PasswordResetCompleteSchema = z.object({
+  resetToken: z.string().min(1).max(512),
+  password: PasswordSchema,
+});
+export type PasswordResetComplete = z.infer<typeof PasswordResetCompleteSchema>;
+
+/** What a signed-out dashboard may know about this server. */
+export const InstanceInfoSchema = z.object({
+  /** Whether Shipmap sends email: invitations and password resets (ADR 0012). */
+  emailEnabled: z.boolean(),
+});
+export type InstanceInfo = z.infer<typeof InstanceInfoSchema>;
+
 export const TokenPairSchema = z.object({
   tokenType: z.literal('Bearer'),
   accessToken: z.string(),

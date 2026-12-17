@@ -14,6 +14,9 @@ const config: WorkerEnv = {
   WEBHOOK_DELIVERY_RETENTION_DAYS: 30,
   WEBHOOK_ALLOW_PRIVATE_TARGETS: false,
   WEBHOOK_ALLOW_INSECURE_HTTP: false,
+  SMTP_ALLOW_INSECURE: false,
+  EMAIL_DELIVERY_INTERVAL_SECONDS: 10,
+  EMAIL_RETENTION_DAYS: 30,
 };
 const empty = { evaluated: 0, started: 0, advanced: 0, completed: 0, held: 0, paused: 0 };
 

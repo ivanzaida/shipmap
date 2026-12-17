@@ -1,6 +1,6 @@
 # Implementation status
 
-Last updated: 2026-12-16
+Last updated: 2026-12-17
 
 ## Current milestone
 
@@ -10,6 +10,74 @@ are implemented.**
 Everything passes against real PostgreSQL and RustFS; the automatic rollout
 path was additionally exercised end to end with the real worker and checked
 in a browser. Remaining gaps are listed under "Not verified / known gaps".
+
+## Completed after M6: email for invitations and password reset (ADR 0012)
+
+- **Config:** email is on only when `SMTP_URL`, `MAIL_FROM` and `PUBLIC_URL`
+  are set (`emailEnabled` in the API config); the worker also reads
+  `SMTP_ALLOW_INSECURE`, `EMAIL_DELIVERY_INTERVAL_SECONDS` and
+  `EMAIL_RETENTION_DAYS`. Mailpit (`axllent/mailpit:v1.27`) is in
+  `docker-compose.yml`; `.env.example` points at it.
+- **Schema:** migration `AddEmail1797897600000`: `users.password_reset_token_hash`
+  / `password_reset_expires_at` (paired, unique hash) and `email_messages`
+  (kind, recipient, subject, bodies, status, attempts, retry state). A check
+  constraint makes sent and failed rows body-free.
+- **Domain:** `nextEmailAttemptAt` (6 attempts, about 30 minutes),
+  `isPermanentSmtpFailure`, `PASSWORD_RESET_TTL_SECONDS`.
+- **Database package:** `enqueueEmail` (in the caller's transaction),
+  `deliverDueEmails` (claims with `SKIP LOCKED` and a lease, retries, erases
+  bodies), `purgeEmailHistory`. Fixed `purgeWebhookHistory`, whose counts were
+  always 2 because TypeORM returns `[rows, count]` for a top-level
+  `DELETE … RETURNING`.
+- **API:** `MailService` and plain-text/HTML templates (`apps/api/src/mail`);
+  `GET /v1/instance` (`emailEnabled`); `POST /v1/auth/password-reset` (202
+  for any address, 3 per address per window) and `/complete` (revokes every
+  session, emails a notice); invitations on adding a new member and on
+  reissuing a token, an "added" note for active accounts, a "password changed"
+  notice from Account (which also voids a pending reset link).
+  `AddMemberResponse` / `ActivationTokenResponse` gain `emailQueued`.
+- **Worker:** `EmailDeliveryJob` sends through `nodemailer` (STARTTLS required
+  unless insecure is allowed, 10 s/30 s timeouts, `Auto-Submitted` header),
+  5xx replies fail at once, other errors retry; hourly purge.
+- **Web:** the sign-in pages from the design with routes `/forgot-password`,
+  `/reset-password` and `/activate` (tokens read from `#token=` and removed
+  from the address bar at once), show-password toggles, network and server
+  errors told apart from a wrong password, the password cleared and focused
+  after a failure, notes for Session ended, Account activated, Password
+  changed and Email off, and the signed-in note when a link opens in a
+  signed-in tab. Members: "Invitation sent to …" when email is on.
+
+## Email verification performed
+
+- Unit: domain `email.test.ts` (3), API `mail/templates.test.ts` (6) and
+  `config/env.test.ts`, worker `mail-sender.test.ts` (4).
+- PostgreSQL (`packages/database/src/mail.integration.test.ts`, 6): sending
+  erases bodies, six-attempt retry within 30 minutes, permanent failure, two
+  concurrent runs never send one message twice, the body-erased constraint,
+  purge keeps pending rows.
+- HTTP + PostgreSQL (`apps/api/src/m9.integration.test.ts`, 12): instance
+  endpoint; invitation link activates and matches the returned token;
+  reissued token invalidates the first link; active account gets a note
+  without a token; a pending account joining a second organization gets
+  nothing; reset answers 202 for unknown, pending and malformed addresses and
+  emails only an active account; completing signs out every session, the
+  old password stops working and a notice is queued; used, replaced, expired
+  and made-up tokens get one answer; per-address limit (4th request 429);
+  Account password change voids a pending reset link; email off: 409
+  `email_disabled`, `emailQueued: false`, nothing queued.
+- Real SMTP (`apps/worker/src/mail-sender.integration.test.ts`, 3, needs
+  `TEST_SMTP_URL` and `TEST_MAILPIT_URL`): delivery to Mailpit with text,
+  HTML, sender and `Auto-Submitted`; an unreachable server is a retryable
+  failure; STARTTLS required against a plain server fails.
+- Browser, demo stack with Mailpit: invite from Members ("Invitation sent"),
+  worker delivery, activation from the emailed link (token gone from the
+  URL), wrong password, Forgot your password → Check your email, reset from
+  the emailed link with live password checks, Password changed, the used link
+  rejected, sign-in with the new password, a link opened in a signed-in tab,
+  and Session ended after the sessions were revoked. Bodies of all three
+  emails were erased in the database after sending.
+- Not verified: the email-off note in a browser (covered by the API test
+  only), delivery through a real provider over TLS.
 
 ## Completed after M6: dashboard management (HANDOVER §12)
 
@@ -99,7 +167,9 @@ in a browser. Remaining gaps are listed under "Not verified / known gaps".
   filters as chips, Who / Area / Action menus (actions grouped by area), Copy
   as JSON, and Load more. Filtering by application or time range is proposed
   in the design and needs API changes.
-- Not designed yet and only restyled by the theme: sign-in. The dashboard has no
+- Sign-in matches its design (Sign in, Reset your password, Check your email,
+  Set a new password, activation from an invitation link or a pasted token;
+  see the email section below). The dashboard has no
   automated UI tests; it was checked by hand in the browser against the demo stack at 1024 px
   width: every page, the revoke and start-rollout dialogs, starting a staged
   rollout and its card, the rollout health scope, Integrations with the
@@ -869,6 +939,12 @@ database, Redis and storage all `ok`.
   Refresh, activation and API-key secrets are 256-bit random values hashed with
   SHA-256 (they are not passwords).
 - Non-members get `404`, members without permission get `403`.
+- Email (ADR 0012, accepted 2026-12-17): optional SMTP via `nodemailer`
+  (`SMTP_URL`, `MAIL_FROM`, `PUBLIC_URL`), a mail queue in PostgreSQL sent by
+  the worker, invitation, added-to-organization, password-reset and
+  password-changed emails with tokens in the URL fragment, and alerts as a
+  fan-out of existing events to subscribed members. With email off nothing
+  changes.
 - Signed manifest v1 format: ADR 0009. Rust verification uses `ed25519-dalek`
   2.x rather than the just-released 3.0 to stay on the widely reviewed API.
 - Artifact objects are written once to random, never-reused keys; finalize
@@ -886,7 +962,9 @@ None. In this development environment, builds that spawn native tools need
    health-gate pauses; per-application telemetry quotas; enabling the Rust
    end-to-end suite and the RustFS service in GitHub Actions; evaluating TUF
    for metadata freshness.
-2. Follow-ups: password reset and user disabling (both need an instance-level
-   administrator role, which does not exist yet); moving large-artifact hashing
+2. Email alerts (ADR 0012 §4), replacing the "notifications for health-gate
+   pauses" candidate: design the settings and the alert emails first.
+3. Follow-ups: user disabling, and password reset while email is off (both
+   need an instance-level administrator role, which does not exist yet); moving large-artifact hashing
    to the worker; a per-application installation registration cap; running
    the workflow on GitHub.

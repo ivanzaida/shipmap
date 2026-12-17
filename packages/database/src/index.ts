@@ -15,3 +15,12 @@ export {
   type WebhookRequest,
   type WebhookSender,
 } from './webhooks';
+export {
+  deliverDueEmails,
+  enqueueEmail,
+  purgeEmailHistory,
+  type MailRequest,
+  type MailRun,
+  type MailSender,
+  type OutgoingEmail,
+} from './mail';

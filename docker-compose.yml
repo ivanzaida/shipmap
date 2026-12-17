@@ -1,8 +1,8 @@
 name: shipmap
 
 # Local development dependencies. The API, worker and web app run with npm
-# against these services. Production deployments point DATABASE_URL, REDIS_URL
-# and the S3_* settings at managed or self-hosted equivalents.
+# against these services. Production deployments point DATABASE_URL, REDIS_URL,
+# the S3_* settings and SMTP_URL at managed or self-hosted equivalents.
 #
 # Local S3-compatible storage is RustFS. MinIO's public images are no longer
 # directly pullable and LocalStack requires a license token, so RustFS supplies
@@ -73,6 +73,18 @@ services:
         rc alias set local http://s3:9000 "$$RUSTFS_ACCESS_KEY" "$$RUSTFS_SECRET_KEY"
         rc bucket create --ignore-existing "local/$$S3_BUCKET"
     restart: 'no'
+
+  # Catches all email locally (ADR 0012); nothing leaves the machine.
+  mailpit:
+    image: axllent/mailpit:v1.27
+    ports:
+      - '127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025'
+      - '127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025'
+    healthcheck:
+      test: ['CMD', '/mailpit', 'readyz']
+      interval: 5s
+      timeout: 5s
+      retries: 12
 
 volumes:
   postgres-data:

@@ -24,6 +24,8 @@ import { ApiError } from '../common/api-error';
 import { toMember } from '../common/mappers';
 import { decodeCursor, toPage } from '../common/pagination';
 import { generateSecret, sha256Hex } from '../common/secrets';
+import { MailService } from '../mail/mail.service';
+import { addedToOrganizationEmail, invitationEmail } from '../mail/templates';
 import { CLOCK, DATA_SOURCE, type Clock } from '../providers';
 
 const ACTIVATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -48,6 +50,7 @@ export class MembersService {
     @Inject(CLOCK) private readonly clock: Clock,
     private readonly access: AccessService,
     private readonly audit: AuditService,
+    private readonly mail: MailService,
   ) {}
 
   async list(actor: Actor, organizationId: string, query: PageQuery): Promise<Page<Member>> {
@@ -140,7 +143,40 @@ export class MembersService {
         },
       });
 
-      const response: AddMemberResponse = { member: toMember(membership, user) };
+      // An invitation for a new account, a note for an active one; a pending
+      // account that joins another organization relies on its first invitation.
+      const recipient = { userId: user.id, email: user.emailNormalized };
+      let emailQueued = false;
+      if (activationToken && activationExpiresAt) {
+        const token = activationToken;
+        const expiresAt = activationExpiresAt;
+        const { organizationName, inviterName } = await this.invitationContext(
+          manager,
+          organizationId,
+          actor,
+        );
+        emailQueued = await this.mail.queue(manager, recipient, (publicUrl) =>
+          invitationEmail({
+            publicUrl,
+            organizationName,
+            inviterName,
+            role: input.role,
+            activationToken: token,
+            expiresAt,
+          }),
+        );
+      } else if (user.status === 'active') {
+        const { organizationName, inviterName } = await this.invitationContext(
+          manager,
+          organizationId,
+          actor,
+        );
+        emailQueued = await this.mail.queue(manager, recipient, (publicUrl) =>
+          addedToOrganizationEmail({ publicUrl, organizationName, inviterName, role: input.role }),
+        );
+      }
+
+      const response: AddMemberResponse = { member: toMember(membership, user), emailQueued };
       if (activationToken && activationExpiresAt) {
         response.activationToken = activationToken;
         response.activationExpiresAt = activationExpiresAt.toISOString();
@@ -251,10 +287,30 @@ export class MembersService {
         requestId: actor.requestId,
         details: { userId, expiresAt: activationExpiresAt.toISOString() },
       });
+      const { organizationName, inviterName } = await this.invitationContext(
+        manager,
+        organizationId,
+        actor,
+      );
+      const role = membership.role;
+      const emailQueued = await this.mail.queue(
+        manager,
+        { userId: saved.id, email: saved.emailNormalized },
+        (publicUrl) =>
+          invitationEmail({
+            publicUrl,
+            organizationName,
+            inviterName,
+            role,
+            activationToken,
+            expiresAt: activationExpiresAt,
+          }),
+      );
       return {
         member: toMember(membership, saved),
         activationToken,
         activationExpiresAt: activationExpiresAt.toISOString(),
+        emailQueued,
       };
     });
   }
@@ -324,6 +380,20 @@ export class MembersService {
     }
     const user = await manager.findOneByOrFail(UserEntity, { id: userId });
     return { membership, user };
+  }
+
+  /** Names for an invitation: the organization and the person who added the member. */
+  private async invitationContext(
+    manager: EntityManager,
+    organizationId: string,
+    actor: Actor,
+  ): Promise<{ organizationName: string; inviterName: string }> {
+    const organization = await manager.findOneByOrFail(OrganizationEntity, { id: organizationId });
+    const inviter = await manager.findOneBy(UserEntity, { id: actor.principal.userId });
+    return {
+      organizationName: organization.name,
+      inviterName: inviter?.displayName ?? 'An admin',
+    };
   }
 
   private ownerCount(manager: EntityManager, organizationId: string): Promise<number> {

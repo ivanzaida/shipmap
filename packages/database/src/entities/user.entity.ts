@@ -31,6 +31,12 @@ export class UserEntity {
   @Column({ name: 'activation_expires_at', type: 'timestamptz', nullable: true })
   activationExpiresAt!: Date | null;
 
+  @Column({ name: 'password_reset_token_hash', type: 'char', length: 64, nullable: true })
+  passwordResetTokenHash!: string | null;
+
+  @Column({ name: 'password_reset_expires_at', type: 'timestamptz', nullable: true })
+  passwordResetExpiresAt!: Date | null;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz', precision: 3 })
   createdAt!: Date;
 

@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { TokenPair } from '@shipmap/contracts';
 import { AuthSessionEntity, RefreshTokenEntity, UserEntity } from '@shipmap/database';
-import { normalizeEmail } from '@shipmap/domain';
+import { normalizeEmail, PASSWORD_RESET_TTL_SECONDS } from '@shipmap/domain';
 import { DataSource, type EntityManager } from 'typeorm';
 import { ApiError } from '../common/api-error';
 import { generateSecret, sha256Hex } from '../common/secrets';
@@ -9,6 +9,8 @@ import type { ApiEnv } from '../config/env';
 import { API_CONFIG, CLOCK, DATA_SOURCE, type Clock } from '../providers';
 import { AccessTokenService } from './access-token.service';
 import { PasswordHasher } from './password-hasher';
+import { MailService } from '../mail/mail.service';
+import { passwordChangedEmail, passwordResetEmail } from '../mail/templates';
 import { RATE_LIMITER, type RateLimiter } from './rate-limiter';
 import type { UserPrincipal } from './principal';
 
@@ -16,6 +18,14 @@ const INVALID_CREDENTIALS = (): ApiError =>
   ApiError.unauthorized('invalid_credentials', 'Invalid email or password');
 const INVALID_REFRESH = (): ApiError =>
   ApiError.unauthorized('invalid_refresh_token', 'Refresh token is invalid or expired');
+const INVALID_RESET = (): ApiError =>
+  ApiError.unauthorized('invalid_reset_token', 'Reset link is invalid, used or expired');
+
+/**
+ * Reset emails one address may trigger per LOGIN_RATE_LIMIT_WINDOW_SECONDS:
+ * few, so the form cannot be used to flood someone's mailbox.
+ */
+const RESET_REQUESTS_PER_ACCOUNT = 3;
 
 @Injectable()
 export class AuthService {
@@ -25,6 +35,7 @@ export class AuthService {
     @Inject(RATE_LIMITER) private readonly rateLimiter: RateLimiter,
     @Inject(CLOCK) private readonly clock: Clock,
     private readonly passwords: PasswordHasher,
+    private readonly mail: MailService,
     private readonly accessTokens: AccessTokenService,
   ) {}
 
@@ -170,6 +181,113 @@ export class AuthService {
         'invalid_activation_token',
         'Activation token is invalid or expired',
       );
+    }
+  }
+
+  /**
+   * Starts a self-service password reset (ADR 0012). Answers the same for any
+   * address: only an active account gets a link, valid 1 hour, which replaces
+   * any earlier unused one. Rate limited per address and per network address.
+   */
+  async requestPasswordReset(email: string, clientIp: string): Promise<void> {
+    if (!this.mail.enabled) {
+      throw ApiError.conflict('email_disabled', 'Email is not set up on this server');
+    }
+    const normalized = normalizeEmail(email);
+    const window = this.config.LOGIN_RATE_LIMIT_WINDOW_SECONDS;
+    const [accountAllowed, ipAllowed] = await Promise.all([
+      this.rateLimiter.consume(
+        `password-reset:account:${sha256Hex(normalized ?? email)}`,
+        RESET_REQUESTS_PER_ACCOUNT,
+        window,
+      ),
+      this.rateLimiter.consume(
+        `password-reset:ip:${clientIp}`,
+        this.config.LOGIN_RATE_LIMIT_ATTEMPTS * 10,
+        window,
+      ),
+    ]);
+    if (!accountAllowed || !ipAllowed) {
+      throw ApiError.rateLimited();
+    }
+    if (!normalized) {
+      return;
+    }
+    const now = this.clock.now();
+    await this.dataSource.transaction(async (manager) => {
+      const user = await manager
+        .getRepository(UserEntity)
+        .createQueryBuilder('user')
+        .setLock('pessimistic_write')
+        .where('user.email_normalized = :email', { email: normalized })
+        .getOne();
+      if (!user || user.status !== 'active' || !user.passwordHash) {
+        return;
+      }
+      const resetToken = generateSecret();
+      const expiresAt = new Date(now.getTime() + PASSWORD_RESET_TTL_SECONDS * 1000);
+      await manager.update(
+        UserEntity,
+        { id: user.id },
+        { passwordResetTokenHash: sha256Hex(resetToken), passwordResetExpiresAt: expiresAt },
+      );
+      await this.mail.queue(
+        manager,
+        { userId: user.id, email: user.emailNormalized },
+        (publicUrl) =>
+          passwordResetEmail({ publicUrl, email: user.emailNormalized, resetToken, expiresAt }),
+      );
+    });
+  }
+
+  /**
+   * Sets a new password with a reset token, signs out every session of the
+   * account and emails a notice. A wrong, used or expired token gets one answer.
+   */
+  async completePasswordReset(resetToken: string, password: string): Promise<void> {
+    const now = this.clock.now();
+    const passwordHash = await this.passwords.hash(password);
+    const done = await this.dataSource.transaction(async (manager) => {
+      const user = await manager
+        .getRepository(UserEntity)
+        .createQueryBuilder('user')
+        .setLock('pessimistic_write')
+        .where('user.password_reset_token_hash = :hash', { hash: sha256Hex(resetToken) })
+        .getOne();
+      if (
+        !user ||
+        user.status !== 'active' ||
+        !user.passwordResetExpiresAt ||
+        user.passwordResetExpiresAt <= now
+      ) {
+        return false;
+      }
+      await manager.update(
+        UserEntity,
+        { id: user.id },
+        { passwordHash, passwordResetTokenHash: null, passwordResetExpiresAt: null },
+      );
+      await manager
+        .createQueryBuilder()
+        .update(AuthSessionEntity)
+        .set({ revokedAt: now, revokeReason: 'password_reset' })
+        .where('user_id = :userId AND revoked_at IS NULL', { userId: user.id })
+        .execute();
+      await this.mail.queue(
+        manager,
+        { userId: user.id, email: user.emailNormalized },
+        (publicUrl) =>
+          passwordChangedEmail({
+            publicUrl,
+            email: user.emailNormalized,
+            changedAt: now,
+            how: 'reset',
+          }),
+      );
+      return true;
+    });
+    if (!done) {
+      throw INVALID_RESET();
     }
   }
 

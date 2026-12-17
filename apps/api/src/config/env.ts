@@ -10,6 +10,30 @@ const falseByDefault = z
   .default('false')
   .transform((value) => value === 'true');
 
+/** An unset or empty variable is absent; `SMTP_URL=` in a .env turns email off. */
+const blankAsUndefined = (value: unknown): unknown => (value === '' ? undefined : value);
+
+/** `smtp://` (STARTTLS) or `smtps://` (implicit TLS), with optional credentials. */
+export const SmtpUrlSchema = z.preprocess(
+  blankAsUndefined,
+  z
+    .url()
+    .refine((value) => /^smtps?:\/\//.test(value), 'must start with smtp:// or smtps://')
+    .optional(),
+);
+
+export const MailFromSchema = z.preprocess(blankAsUndefined, z.string().min(3).max(320).optional());
+
+/** The dashboard origin that email links point to, without a trailing slash. */
+const PublicUrlSchema = z.preprocess(
+  blankAsUndefined,
+  z
+    .url()
+    .refine((value) => /^https?:\/\//.test(value), 'must be an http(s) URL')
+    .transform((value) => value.replace(/\/+$/, ''))
+    .optional(),
+);
+
 export const ApiEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   HOST: z.string().min(1).default('0.0.0.0'),
@@ -84,6 +108,13 @@ export const ApiEnvSchema = z.object({
     .default(60 * 60 * 24 * 30),
   LOGIN_RATE_LIMIT_ATTEMPTS: z.coerce.number().int().min(1).max(1000).default(10),
   LOGIN_RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().min(1).max(86400).default(900),
+  /**
+   * Email (ADR 0012) is on only when SMTP_URL, MAIL_FROM and PUBLIC_URL are all
+   * set. The API only queues messages; the worker sends them.
+   */
+  SMTP_URL: SmtpUrlSchema,
+  MAIL_FROM: MailFromSchema,
+  PUBLIC_URL: PublicUrlSchema,
 });
 
 export type ApiEnv = z.infer<typeof ApiEnvSchema>;
@@ -93,6 +124,13 @@ export class EnvironmentValidationError extends Error {
     super(message);
     this.name = 'EnvironmentValidationError';
   }
+}
+
+/** Whether this server sends email (ADR 0012). */
+export function emailEnabled(
+  config: Pick<ApiEnv, 'SMTP_URL' | 'MAIL_FROM' | 'PUBLIC_URL'>,
+): boolean {
+  return Boolean(config.SMTP_URL && config.MAIL_FROM && config.PUBLIC_URL);
 }
 
 export function parseApiEnv(source: NodeJS.ProcessEnv = process.env): ApiEnv {

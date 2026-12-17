@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+const blankAsUndefined = (value: unknown): unknown => (value === '' ? undefined : value);
+
 export const WorkerEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   DATABASE_URL: z.url(),
@@ -25,6 +27,24 @@ export const WorkerEnvSchema = z.object({
     .enum(['true', 'false'])
     .default('false')
     .transform((value) => value === 'true'),
+  /** SMTP server for queued email (ADR 0012); unset means queued email is not sent. */
+  SMTP_URL: z.preprocess(
+    blankAsUndefined,
+    z
+      .url()
+      .refine((value) => /^smtps?:\/\//.test(value), 'must start with smtp:// or smtps://')
+      .optional(),
+  ),
+  MAIL_FROM: z.preprocess(blankAsUndefined, z.string().min(3).max(320).optional()),
+  /** Send over smtp:// without STARTTLS, e.g. to a local Mailpit. Never in production. */
+  SMTP_ALLOW_INSECURE: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((value) => value === 'true'),
+  /** How often due email is sent. */
+  EMAIL_DELIVERY_INTERVAL_SECONDS: z.coerce.number().int().min(1).max(3600).default(10),
+  /** Sent or failed email metadata is kept this many days. */
+  EMAIL_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(30),
 });
 
 export type WorkerEnv = z.infer<typeof WorkerEnvSchema>;

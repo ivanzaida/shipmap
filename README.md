@@ -101,8 +101,9 @@ Use the returned `accessToken` as `Authorization: Bearer …` on `/v1` routes an
 exchange the single-use `refreshToken` at `POST /v1/auth/refresh`. Owners and
 admins add members with `POST /v1/organizations/:orgId/members`; for an email
 without an account the response contains a one-time `activationToken` that the
-new user redeems at `POST /v1/auth/activate` (or under **Activate an account**
-on the dashboard's sign-in page) within 7 days. If it expires,
+new user redeems at `POST /v1/auth/activate` (or under **Activate your account**
+on the dashboard's sign-in page) within 7 days. With email on (below) they also
+get an invitation email whose link opens that page with the token filled in. If it expires,
 `POST /v1/organizations/:orgId/members/:userId/activation-token` issues a new
 one and the old one stops working; this is refused while the pending account
 also belongs to another organization. The full contract is in
@@ -113,9 +114,22 @@ Signed-in users change their password with `POST /v1/me/password` (current
 password required, rate-limited) and sign out their other sessions with
 `POST /v1/me/sessions/revoke-others`; both are under the account menu (click
 your email) in the dashboard. A password change also signs out every other
-session. There is no password recovery yet: a forgotten password cannot be
-reset through the API or dashboard (see the next tasks in
-[docs/implementation-status.md](docs/implementation-status.md)).
+session.
+
+## Email (ADR 0012)
+
+Email is optional and on only when `SMTP_URL` (`smtp://` with STARTTLS or
+`smtps://`), `MAIL_FROM` and `PUBLIC_URL` (the dashboard origin links point
+to) are set. Then Shipmap emails invitations, "you were added" notes, password
+resets (**Forgot your password?** on the sign-in page, or
+`POST /v1/auth/password-reset` and `/complete`) and "your password was changed"
+notices. The API queues each message in PostgreSQL with the change that
+causes it; the worker sends it (6 attempts over about 30 minutes) and then
+erases the body. Links carry one-time tokens after `#`, so they never reach a
+server log. Locally, `docker compose up -d mailpit` catches everything at
+<http://localhost:8025>; the `.env.example` defaults point there. With email
+off, activation tokens are delivered by hand and a forgotten password cannot
+be reset.
 
 ## Publishing a release (M2)
 

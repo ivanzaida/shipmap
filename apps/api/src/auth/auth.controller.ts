@@ -3,6 +3,8 @@ import {
   ActivateAccountRequestSchema,
   LoginRequestSchema,
   LogoutRequestSchema,
+  PasswordResetCompleteSchema,
+  PasswordResetRequestSchema,
   RefreshRequestSchema,
   type TokenPair,
 } from '@shipmap/contracts';
@@ -35,6 +37,20 @@ export class AuthController {
   async logout(@Body() body: unknown): Promise<void> {
     const input = parseInput(LogoutRequestSchema, body);
     await this.auth.logout(input.refreshToken);
+  }
+
+  @Post('password-reset')
+  @HttpCode(HttpStatus.ACCEPTED)
+  async requestPasswordReset(@Body() body: unknown, @Req() request: Request): Promise<void> {
+    const input = parseInput(PasswordResetRequestSchema, body);
+    await this.auth.requestPasswordReset(input.email, request.ip ?? 'unknown');
+  }
+
+  @Post('password-reset/complete')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async completePasswordReset(@Body() body: unknown): Promise<void> {
+    const input = parseInput(PasswordResetCompleteSchema, body);
+    await this.auth.completePasswordReset(input.resetToken, input.password);
   }
 
   @Post('activate')

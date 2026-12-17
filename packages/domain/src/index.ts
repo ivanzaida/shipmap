@@ -13,3 +13,4 @@ export * from './selection';
 export * from './telemetry';
 export * from './versions';
 export * from './webhooks';
+export * from './email';

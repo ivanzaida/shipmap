@@ -34,6 +34,11 @@ function; keep eligibility rules there, not in services. The dashboard's
 authorization, and keep it in step with the API's role permissions. Do not
 start UI polish or speculative abstractions before a milestone calls for them.
 
+Account email (ADR 0012) is optional and goes only through the
+`email_messages` queue, written in the transaction of the change that causes
+it and sent by the worker; never send mail from a request, never log bodies,
+recipients or links, and keep one-time tokens after `#` in links.
+
 Product analytics, session tracking, custom events and crash reporting are out
 of scope; external crash tools integrate only through the SDK's local
 `update_context`, signed outbound webhooks fed by the outbox, and the

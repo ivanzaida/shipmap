@@ -70,6 +70,9 @@ export function testConfig(overrides: Partial<ApiEnv> = {}): ApiEnv {
     SESSION_MAX_AGE_SECONDS: 86400,
     LOGIN_RATE_LIMIT_ATTEMPTS: 5,
     LOGIN_RATE_LIMIT_WINDOW_SECONDS: 900,
+    SMTP_URL: undefined,
+    MAIL_FROM: undefined,
+    PUBLIC_URL: undefined,
     ...overrides,
   };
 }

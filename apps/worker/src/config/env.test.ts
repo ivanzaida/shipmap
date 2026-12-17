@@ -22,6 +22,9 @@ describe('parseWorkerEnv', () => {
       WEBHOOK_DELIVERY_RETENTION_DAYS: 30,
       WEBHOOK_ALLOW_PRIVATE_TARGETS: false,
       WEBHOOK_ALLOW_INSECURE_HTTP: false,
+      SMTP_ALLOW_INSECURE: false,
+      EMAIL_DELIVERY_INTERVAL_SECONDS: 10,
+      EMAIL_RETENTION_DAYS: 30,
     });
   });
 

@@ -190,6 +190,38 @@ publish, promote, revoke), manual rollouts and the public client protocol
   `Shipmap-Delivery`. NAT64 addresses (64:ff9b::/96) are not specially
   treated.
 
+## Email controls and residual risks (ADR 0012)
+
+- Email is optional; with it off, no account email exists and none of the
+  controls below apply. Recipients are only Shipmap accounts at their own
+  address; nothing is sent to addresses typed by anyone else, and emails carry
+  no tracking pixels or redirect links.
+- Password-reset tokens are 256-bit, stored only as a SHA-256 hash, valid for
+  1 hour, single use, replaced by a newer request and voided by a password
+  change in Account. Completing a reset revokes every session of the account
+  and emails a "password changed" notice. Requests answer 202 for any address
+  (unknown, pending and active alike) and are rate limited to 3 per address
+  and to LOGIN_RATE_LIMIT_ATTEMPTS × 10 per network address per window, which
+  also bounds mailbox flooding. Pending accounts get no reset email.
+- Links carry tokens after `#` so they do not reach server, proxy or analytics
+  logs or `Referer` headers; the dashboard removes the fragment from the
+  address bar on load. Names inside emails are HTML-escaped and headers are
+  reduced to one line (no header injection).
+- The API only queues; the worker alone talks to SMTP and requires STARTTLS
+  or implicit TLS unless `SMTP_ALLOW_INSECURE` is set. Logs carry counts and
+  error codes, never recipients, bodies or links.
+- Residual: control of a mailbox is control of the account. Anyone who can
+  read a member's email can reset their password.
+- Residual: a queued message holds a live link in PostgreSQL until it is sent
+  or abandoned (about 30 minutes at most); the database enforces that sent and
+  failed rows have no body. A backup taken in that window contains the link.
+- Residual: requesting a reset for an active account does slightly more work
+  (one update and one insert) than for an unknown address, a timing
+  difference small next to network jitter but not eliminated.
+- Residual: an invitation link is valid for 7 days; anyone who receives a
+  forwarded invitation can activate the account first. The owner or admin can
+  remove the member or issue a new token.
+
 ## Residual risks (known from the handover)
 
 - Revocation cannot uninstall an update, invalidate cached artifacts or stop

@@ -5,6 +5,7 @@ import { AuditLogEntity } from './audit-log.entity';
 import { AuthSessionEntity } from './auth-session.entity';
 import { ChannelReleaseEntity } from './channel-release.entity';
 import { ChannelEntity } from './channel.entity';
+import { EmailMessageEntity } from './email-message.entity';
 import { InstallationEntity } from './installation.entity';
 import { MembershipEntity } from './membership.entity';
 import { OrganizationEntity } from './organization.entity';
@@ -22,6 +23,7 @@ import { WebhookDeliveryEntity } from './webhook-delivery.entity';
 import { WebhookEndpointEntity } from './webhook-endpoint.entity';
 
 export {
+  EmailMessageEntity,
   IncomingWebhookEntity,
   WebhookEndpointEntity,
   WebhookDeliveryEntity,
@@ -55,9 +57,11 @@ export type { RolloutStatusValue } from './rollout.entity';
 export type { RolloutDecisionKind } from './rollout-decision.entity';
 export type { ChannelVisibility } from './channel.entity';
 export type { WebhookDeliveryStatus } from './webhook-delivery.entity';
+export type { EmailMessageStatus } from './email-message.entity';
 export type { IncomingEventType, IncomingWebhookResult } from './incoming-webhook.entity';
 
 export const ENTITIES = [
+  EmailMessageEntity,
   IncomingWebhookEntity,
   WebhookEndpointEntity,
   WebhookDeliveryEntity,

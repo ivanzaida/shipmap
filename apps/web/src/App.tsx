@@ -16,9 +16,11 @@ import {
   type Application,
 } from '@shipmap/contracts';
 import { useQuery } from '@tanstack/react-query';
+import { Route as RouteIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api } from './api/client';
 import { can } from './auth/permissions';
+import { AUTH_PATHS, authRouteOf, type AuthRoute } from './auth/routes';
 import { useSession } from './auth/session';
 import { AccountDialog } from './components/AccountDialog';
 import { MutationError, useApiMutation } from './components/mutation';
@@ -345,14 +347,56 @@ function Dashboard() {
   );
 }
 
+/**
+ * Signed out, every path shows the sign-in pages; signed in, only reset and
+ * activation links do (with a note naming who is signed in), since a link may
+ * belong to another account. The dashboard itself lives at `/`.
+ */
 export function App() {
   const { status } = useSession();
+  const [path, setPath] = useState(() => window.location.pathname);
+  const route = authRouteOf(path);
+  const linkPage = route === 'reset' || route === 'activate';
+  const me = useQuery({
+    queryKey: ['me'],
+    queryFn: ({ signal }) => api.get('/v1/me', MeResponseSchema, signal),
+    enabled: status === 'signed-in' && linkPage,
+  });
+  const navigate = (next: AuthRoute) => {
+    const target = AUTH_PATHS[next];
+    if (window.location.pathname !== target) {
+      window.history.replaceState(null, '', target);
+    }
+    setPath(target);
+  };
+  useEffect(() => {
+    if (status === 'signed-in' && !linkPage && window.location.pathname !== '/') {
+      window.history.replaceState(null, '', '/');
+    }
+  }, [status, linkPage]);
+
   if (status === 'restoring') {
     return (
-      <Stack sx={{ minHeight: '100vh', alignItems: 'center', justifyContent: 'center' }}>
-        <CircularProgress />
+      <Stack
+        spacing={1.5}
+        sx={{ minHeight: '100vh', alignItems: 'center', justifyContent: 'center' }}
+      >
+        <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+          <RouteIcon size={18} color={tokens.ink} aria-hidden />
+          <Typography sx={{ fontSize: 16, fontWeight: 600 }}>Shipmap</Typography>
+        </Stack>
+        <CircularProgress size={20} aria-label="Restoring your session" />
       </Stack>
     );
   }
-  return status === 'signed-in' ? <Dashboard /> : <LoginPage />;
+  if (status === 'signed-in' && !linkPage) {
+    return <Dashboard />;
+  }
+  return (
+    <LoginPage
+      route={route ?? 'sign-in'}
+      onNavigate={navigate}
+      signedInAs={status === 'signed-in' ? (me.data?.user.displayName ?? '…') : null}
+    />
+  );
 }

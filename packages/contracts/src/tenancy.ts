@@ -86,6 +86,12 @@ export const AddMemberResponseSchema = z.object({
    */
   activationToken: z.string().optional(),
   activationExpiresAt: z.iso.datetime().optional(),
+  /**
+   * Whether an email was queued for the member: an invitation with an
+   * activation link for a new account, or a note for an existing active one.
+   * False when email is off (ADR 0012).
+   */
+  emailQueued: z.boolean(),
 });
 export type AddMemberResponse = z.infer<typeof AddMemberResponseSchema>;
 
@@ -97,6 +103,8 @@ export const ActivationTokenResponseSchema = z.object({
   member: MemberSchema,
   activationToken: z.string(),
   activationExpiresAt: z.iso.datetime(),
+  /** Whether a new invitation email was queued; false when email is off. */
+  emailQueued: z.boolean(),
 });
 export type ActivationTokenResponse = z.infer<typeof ActivationTokenResponseSchema>;
 
