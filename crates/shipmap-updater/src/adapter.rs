@@ -2,8 +2,9 @@
 //!
 //! Adapters receive only [`VerifiedArtifact`]s and re-verify the bytes right
 //! before handing them to the operating system installer. Platform code
-//! signing (Authenticode, notarization) is still enforced by the OS; the
-//! manifest signature is an additional layer, not a replacement.
+//! signing (Authenticode, notarization) is still enforced by the OS, and the
+//! macOS bundle adapter also checks it itself; the manifest signature is an
+//! additional layer, not a replacement.
 
 use crate::download::VerifiedArtifact;
 use std::ffi::OsString;
@@ -22,6 +23,17 @@ pub enum InstallError {
     UnsupportedPlatform,
     #[error("failed to start the installer: {0}")]
     Spawn(#[from] std::io::Error),
+    #[error("the running executable is not inside an .app bundle")]
+    NotInAppBundle,
+    #[error("{0}")]
+    InvalidBundle(&'static str),
+    #[error("the update's code signature is missing, invalid or from another publisher")]
+    CodeSignature,
+    #[error("{tool} failed with exit code {code:?}")]
+    Tool {
+        tool: &'static str,
+        code: Option<i32>,
+    },
 }
 
 /// Starts installation of a verified artifact. Installers that replace the

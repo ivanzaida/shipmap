@@ -8,8 +8,9 @@ use semver::Version;
 use sha2::{Digest, Sha256};
 use shipmap_updater::manifest::{canonical_manifest_bytes, ManifestArtifact, ManifestV1};
 use shipmap_updater::{
-    download_verified, verify_offer, InstallError, MsiUi, PlatformAdapter, Target, TrustedKey,
-    UntrustedOffer, UpdateError, VerificationPolicy, WindowsMsiAdapter,
+    download_verified, verify_offer, InstallError, MacAppBundleAdapter, MacPkgAdapter, MsiUi,
+    PlatformAdapter, Target, TrustedKey, UntrustedOffer, UpdateError, VerificationPolicy,
+    WindowsMsiAdapter,
 };
 use std::path::Path;
 use wiremock::matchers::{method, path};
@@ -34,14 +35,22 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn target() -> Target {
+    target_for("windows", "msi")
+}
+
+fn target_for(platform: &str, package_type: &str) -> Target {
     Target {
-        platform: "windows".into(),
+        platform: platform.into(),
         arch: "x86_64".into(),
-        package_type: "msi".into(),
+        package_type: package_type.into(),
     }
 }
 
 fn manifest(version: &str, artifact: &[u8]) -> ManifestV1 {
+    manifest_for(version, artifact, &target())
+}
+
+fn manifest_for(version: &str, artifact: &[u8], target: &Target) -> ManifestV1 {
     ManifestV1 {
         schema: "shipmap.manifest.v1".into(),
         application_id: APP.into(),
@@ -49,9 +58,9 @@ fn manifest(version: &str, artifact: &[u8]) -> ManifestV1 {
         version: version.into(),
         issued_at: "2026-12-15T10:00:00Z".into(),
         artifacts: vec![ManifestArtifact {
-            platform: "windows".into(),
-            arch: "x86_64".into(),
-            package_type: "msi".into(),
+            platform: target.platform.clone(),
+            arch: target.arch.clone(),
+            package_type: target.package_type.clone(),
             size: artifact.len() as u64,
             sha256: sha256_hex(artifact),
         }],
@@ -202,13 +211,13 @@ async fn serve(body: Vec<u8>, status: u16) -> MockServer {
     server
 }
 
-fn verified_offer() -> shipmap_updater::VerifiedOffer {
+fn verified_offer_for(target: &Target) -> shipmap_updater::VerifiedOffer {
     let key = signing_key(1);
     let keys = [trusted(&key)];
-    let (t, installed) = (target(), Version::new(1, 0, 0));
+    let installed = Version::new(1, 0, 0);
     verify_offer(
-        &offer(&key, &manifest("2.0.0", ARTIFACT)),
-        &policy(&keys, &t, &installed),
+        &offer(&key, &manifest_for("2.0.0", ARTIFACT, target)),
+        &policy(&keys, target, &installed),
     )
     .expect("valid")
 }
@@ -218,11 +227,19 @@ async fn download(
     url: String,
     directory: std::path::PathBuf,
 ) -> Result<shipmap_updater::VerifiedArtifact, UpdateError> {
+    download_for(url, directory, target()).await
+}
+
+async fn download_for(
+    url: String,
+    directory: std::path::PathBuf,
+    target: Target,
+) -> Result<shipmap_updater::VerifiedArtifact, UpdateError> {
     tokio::task::spawn_blocking(move || {
         download_verified(
             &reqwest::blocking::Client::new(),
             &url,
-            &verified_offer(),
+            &verified_offer_for(&target),
             &directory,
         )
     })
@@ -323,6 +340,113 @@ async fn a_file_replaced_after_download_is_never_installed() {
         adapter.install(&artifact),
         Err(InstallError::Verification(UpdateError::DigestMismatch))
     ));
+}
+
+fn bundle_adapter(dir: &Path) -> MacAppBundleAdapter {
+    MacAppBundleAdapter {
+        app_path: dir.join("Desk.app"),
+        wait_for_pid: std::process::id(),
+        relaunch: false,
+    }
+}
+
+#[tokio::test]
+async fn macos_adapters_never_install_a_file_replaced_after_download() {
+    for package_type in ["zip", "app-tar-gz", "pkg"] {
+        let server = serve(ARTIFACT.to_vec(), 200).await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let artifact = download_for(
+            format!("{}/artifact", server.uri()),
+            dir.path().to_path_buf(),
+            target_for("macos", package_type),
+        )
+        .await
+        .expect("verified download");
+        let mut evil = ARTIFACT.to_vec();
+        evil[3] ^= 0x20;
+        std::fs::write(artifact.path(), evil).expect("tamper");
+        let result = if package_type == "pkg" {
+            MacPkgAdapter.install(&artifact)
+        } else {
+            bundle_adapter(dir.path()).install(&artifact)
+        };
+        assert!(
+            matches!(
+                result,
+                Err(InstallError::Verification(UpdateError::DigestMismatch))
+            ),
+            "{package_type}: {result:?}"
+        );
+        // Nothing was staged next to the installed bundle.
+        assert_eq!(
+            files_in(dir.path()).len(),
+            1,
+            "{package_type}: {:?}",
+            files_in(dir.path())
+        );
+    }
+}
+
+#[tokio::test]
+async fn each_adapter_refuses_package_types_it_does_not_install() {
+    let server = serve(ARTIFACT.to_vec(), 200).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let msi = download(
+        format!("{}/artifact", server.uri()),
+        dir.path().to_path_buf(),
+    )
+    .await
+    .expect("verified download");
+    assert!(matches!(
+        bundle_adapter(dir.path()).install(&msi),
+        Err(InstallError::WrongPackageType { .. })
+    ));
+    assert!(matches!(
+        MacPkgAdapter.install(&msi),
+        Err(InstallError::WrongPackageType { .. })
+    ));
+
+    let zip = download_for(
+        format!("{}/artifact", server.uri()),
+        dir.path().to_path_buf(),
+        target_for("macos", "zip"),
+    )
+    .await
+    .expect("verified download");
+    let msi_adapter = WindowsMsiAdapter {
+        ui: MsiUi::Quiet,
+        log_path: dir.path().join("install.log"),
+    };
+    assert!(matches!(
+        msi_adapter.install(&zip),
+        Err(InstallError::WrongPackageType { .. })
+    ));
+    assert!(matches!(
+        MacPkgAdapter.install(&zip),
+        Err(InstallError::WrongPackageType { .. })
+    ));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn macos_adapters_refuse_to_run_elsewhere() {
+    let server = serve(ARTIFACT.to_vec(), 200).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    for package_type in ["zip", "pkg"] {
+        let artifact = download_for(
+            format!("{}/artifact", server.uri()),
+            dir.path().to_path_buf(),
+            target_for("macos", package_type),
+        )
+        .await
+        .expect("verified download");
+        let result = if package_type == "pkg" {
+            MacPkgAdapter.install(&artifact)
+        } else {
+            bundle_adapter(dir.path()).install(&artifact)
+        };
+        assert!(matches!(result, Err(InstallError::UnsupportedPlatform)));
+    }
 }
 
 #[test]

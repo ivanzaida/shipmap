@@ -11,6 +11,35 @@ Everything passes against real PostgreSQL and RustFS; the automatic rollout
 path was additionally exercised end to end with the real worker and checked
 in a browser. Remaining gaps are listed under "Not verified / known gaps".
 
+## Completed after M6: macOS updater adapters (ADR 0013)
+
+- **`MacAppBundleAdapter`** (`zip`, `app-tar-gz`): reads the installed
+  bundle's designated requirement with `codesign`, extracts the archive with
+  `ditto` / `tar` into a hidden staging directory next to the installed
+  bundle, accepts exactly one real `.app` directory, requires
+  `codesign --verify --deep --strict -R=<requirement>` to pass, then starts a
+  detached helper (fixed `/bin/sh` script, values as positional parameters)
+  that waits up to 10 minutes for the application to exit, swaps the bundles
+  with a backup, rolls back if the new bundle cannot move in, and optionally
+  relaunches. `for_current_app()` finds the outermost `.app` around the
+  running executable.
+- **`MacPkgAdapter`** (`pkg`): `pkgutil --check-signature`, then opens the
+  package in Installer.
+- Both re-verify the artifact first, refuse other package types and refuse to
+  run off macOS. New `InstallError` variants: `NotInAppBundle`,
+  `InvalidBundle`, `CodeSignature`, `Tool`. The SDK re-exports both adapters
+  and the integration example picks the adapter for the platform.
+- **Verification:** 9 unit tests in `macos.rs` (commands, requirement parser,
+  bundle lookup, staging checks; the symlink and two swap tests run only on
+  Unix) and 3 integration tests in `update_trust.rs` (a tampered file is never
+  installed by either adapter and nothing is staged, wrong package types are
+  refused, refusal off macOS). Removing re-verification fails the tamper
+  test. The swap script was run by hand under Git Bash `sh`: swap, roll-back
+  when the new bundle is missing, and timeout with a live process. The
+  Unix-only code was type-checked for `aarch64-apple-darwin`; the whole crate
+  cannot be cross-checked here (`ring` needs a C toolchain for that target).
+  Not run on a Mac.
+
 ## Completed after M6: email alerts (ADR 0012 §4)
 
 - **Design:** `design/design.pen` rows "Settings — notifications" (screen,
@@ -904,67 +933,59 @@ a Nest application with mocked dependency checks (HTTP status, body and
 
 ## Not verified / known gaps
 
-- The GitHub Actions workflow has not been executed on GitHub. Its Node job
-  includes a PostgreSQL service and runs the database integration tests.
-- The worker was not started as a long-running process against real
-  dependencies; its connection lifecycle is not integration-tested.
+Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
 
-Compose runtime check (2026-12-15, Docker 27.0.3): `postgres`, `redis` and
-`s3` (RustFS 1.0.7) reached `healthy`, `s3-init` exited 0 after creating the
-`shipmap` bucket, migrations reported up to date, and the built API started
-against those services returned `200 {"status":"ok"}` from `GET /readyz` with
-database, Redis and storage all `ok`.
+**Never run for real**
 
-- The web dashboard has no sign-in or M1 management screens; it still shows
-  only the API readiness panel and was not viewed in a browser.
-- The web production build was not re-verified after M1 (environmental esbuild
-  temp-file failure described above).
-- The Redis-backed rate limiter is not integration-tested against real Redis;
-  the integration suite uses the in-memory implementation.
-- The GitHub Actions configuration added in M1/M2 (database `shipmap_test`,
-  RustFS service container and `TEST_S3_*`) has not run on GitHub; the RustFS
-  service definition in particular is unverified in that environment.
-- Not implemented: password reset (forgot password), disabling users, session
-  listing and deleting organizations/applications/channels. Password change
-  and "sign out other sessions" were added after M6.
-- M2 gaps: finalize hashes the artifact synchronously inside the API request
-  (fine for the 4 GiB default bound, but a worker job would be better for very
-  large files); abandoned staging objects and objects of deleted draft
-  artifacts are not garbage-collected yet; there is no channel withdrawal,
-  rollout or update-offer endpoint (M3); the Rust side only verifies
-  signatures and canonical form — full manifest interpretation, download and
-  install are M4; there is no TUF-style metadata freshness (ADR 0004).
+- The GitHub Actions workflow has not run on GitHub (the repository has no
+  remote yet). Its RustFS and Redis service containers were only emulated
+  locally; the Rust end-to-end suite (`TEST_RUST_E2E=1`) is not enabled there.
+- The Windows MSI adapter has not been run against a real Windows Installer
+  in automated tests (its command line and pre-install re-verification are
+  tested). The macOS adapters have not been run on a Mac: the bundle swap
+  script ran only under a POSIX shell on Windows and its Unix tests have not
+  run on a Unix machine.
+- Email was delivered only to Mailpit, never through a real provider over TLS;
+  the health-gate pause alert was not exercised end to end (its template and
+  fan-out are tested).
+- The worker ran as a long-running process only in the local demo stack; its
+  connection lifecycle (reconnects, shutdown) is not integration-tested.
+- The backup drill runs against the local Compose stack, not a production
+  backup system.
+- The dashboard has no automated UI tests; it is checked by hand in a browser.
+
+**Not implemented**
+
+- Platforms: Windows MSI and macOS (`zip` / `app-tar-gz` bundles, `pkg`)
+  adapters exist; no Linux adapter and no `dmg` support. The installation credential lives in an app-scoped file, not the OS
+  credential store (ADR 0010).
+- Accounts: no instance-level administrator, so no disabling of users and no
+  password reset while email is off; no session listing (only "sign out other
+  sessions").
+- Deletion: organizations, applications and channels cannot be deleted.
+- Rollouts: a policy cannot be edited after start (cancel and start a new
+  rollout); the scheduler polls (default 60 s) instead of using delayed jobs,
+  which is enough at MVP scale.
+- Installations: private channels have no scoped enrollment tokens (only
+  admin assignment); registration has a per-IP rate limit but no
+  per-application cap.
+- Telemetry: the server does not record `update.check.completed` /
+  `update.offered` itself; metrics are computed on demand from indexed
+  PostgreSQL tables and were only exercised at test scale.
+- Artifacts: finalize hashes the artifact inside the API request (fine for the
+  4 GiB default bound; a worker job would suit very large files). There is no
+  TUF-style metadata freshness (ADR 0004).
+- Audit log: filtering by application or time range (proposed in the design)
+  needs API changes.
+
+**Accepted behavior to keep in mind**
+
 - Adding a member by email reveals whether that email already has an account
   on the instance (no activation token is returned for existing accounts).
-- M6 gaps: the scheduler polls (default 60 s) rather than using BullMQ
-  delayed jobs, which is sufficient at MVP scale; alerts are shown in the
-  dashboard only (no e-mail/webhook notifications); policies cannot be edited
-  after start (cancel and start a new rollout instead); the backup drill runs
-  against the local Compose stack, not a production backup system.
-- M5 gaps: the dashboard has no release, member or key management UI
-  (rollout pause/resume/cancel were added in M6) and the permission-denied state was verified through the API
-  tests, not visually; the server does not yet record `update.check.completed`
-  / `update.offered` itself; telemetry per-application quotas beyond the
-  per-installation rate limit are not implemented; metrics are computed on
-  demand from indexed PostgreSQL tables (no pre-aggregation), which was only
-  exercised at test scale.
-- M4 gaps: only the Windows MSI adapter exists and it was not run against a
-  real Windows Installer in automated tests (its command and pre-install
-  re-verification are tested); no macOS/Linux adapters; the installation
-  credential lives in an app-scoped file, not the OS credential store
-  (ADR 0010); completed attempts are queued locally but not reported until the
-  M5 endpoint exists; the end-to-end suite is opt-in (`TEST_RUST_E2E=1`) and is
-  not enabled in GitHub Actions.
-- M3 gaps: no update-attempt reporting or metrics (M5) and no automatic,
-  scheduled or health-gated rollouts (M6); private channels have no scoped
-  enrollment tokens yet (only admin assignment); registration has a per-IP rate
-  limit but no per-application quota; behind a reverse proxy the API must be
-  configured to see real client IPs for that limit to be meaningful; a release
-  revoked after an update check can still be downloaded through an already
-  issued URL until it expires (`authorize` rechecks before install).
-- The local verification used a temporary PostgreSQL instance created outside
-  the project (data and logs under the git-ignored `.tmp/`), not a production
-  setup.
+- A release revoked after an update check can still be downloaded through an
+  already issued URL until it expires (`authorize` rechecks before install).
+- Behind a reverse proxy the API must see real client IPs for the per-IP
+  limits to mean anything.
 
 ## Decisions
 
@@ -1008,10 +1029,9 @@ None. In this development environment, builds that spawn native tools need
 
 ## Next tasks
 
-1. Post-MVP candidates (none started): macOS and Linux
-   updater adapters; OS credential storage in the SDK; per-application telemetry quotas; enabling the Rust
-   end-to-end suite and the RustFS service in GitHub Actions; evaluating TUF
-   for metadata freshness.
+1. Post-MVP candidates: a Linux updater adapter; running the macOS adapters
+   on a Mac against real signed bundles; OS credential storage in the SDK; enabling the Rust
+   end-to-end suite in GitHub Actions; evaluating TUF for metadata freshness.
 2. Follow-ups: user disabling, and password reset while email is off (both
    need an instance-level administrator role, which does not exist yet); moving large-artifact hashing
    to the worker; a per-application installation registration cap; running

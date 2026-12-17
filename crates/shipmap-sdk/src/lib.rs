@@ -20,7 +20,8 @@ pub use config::ShipmapConfig;
 pub use context::UpdateContext;
 pub use error::SdkError;
 pub use shipmap_updater::{
-    InstallError, MsiUi, PlatformAdapter, Target, TrustedKey, VerifiedArtifact, WindowsMsiAdapter,
+    InstallError, MacAppBundleAdapter, MacPkgAdapter, MsiUi, PlatformAdapter, Target, TrustedKey,
+    VerifiedArtifact, WindowsMsiAdapter,
 };
 
 /// The version of this SDK crate, reported to the server as `sdkVersion`.

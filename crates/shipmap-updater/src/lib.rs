@@ -8,12 +8,14 @@
 pub mod adapter;
 pub mod download;
 pub mod error;
+pub mod macos;
 pub mod manifest;
 pub mod verify;
 
 pub use adapter::{InstallError, MsiUi, PlatformAdapter, WindowsMsiAdapter};
 pub use download::{download_verified, VerifiedArtifact};
 pub use error::UpdateError;
+pub use macos::{MacAppBundleAdapter, MacPkgAdapter};
 pub use verify::{
     verify_offer, Target, TrustedKey, UntrustedOffer, VerificationPolicy, VerifiedOffer,
 };

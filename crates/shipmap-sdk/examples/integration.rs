@@ -11,10 +11,40 @@
 
 use semver::Version;
 use shipmap_sdk::{
-    backoff::next_poll_delay, LaunchReport, MsiUi, PlatformAdapter, ShipmapClient, ShipmapConfig,
-    Target, TrustedKey, UpdateCheck, WindowsMsiAdapter,
+    backoff::next_poll_delay, InstallError, LaunchReport, MacAppBundleAdapter, MsiUi,
+    PlatformAdapter, ShipmapClient, ShipmapConfig, Target, TrustedKey, UpdateCheck,
+    VerifiedArtifact, WindowsMsiAdapter,
 };
+use std::path::Path;
 use std::time::Duration;
+
+/// The package this build installs: an MSI on Windows, a zipped `.app` on macOS.
+fn target() -> Target {
+    let (platform, package_type) = if cfg!(target_os = "macos") {
+        ("macos", "zip")
+    } else {
+        ("windows", "msi")
+    };
+    Target {
+        platform: platform.into(),
+        arch: std::env::consts::ARCH.into(),
+        package_type: package_type.into(),
+    }
+}
+
+/// Hands the verified artifact to the platform's installer adapter.
+fn install(artifact: &VerifiedArtifact, data_dir: &Path) -> Result<(), InstallError> {
+    if cfg!(target_os = "macos") {
+        // Swaps the bundle once this process exits, then relaunches it.
+        MacAppBundleAdapter::for_current_app()?.install(artifact)
+    } else {
+        WindowsMsiAdapter {
+            ui: MsiUi::Passive,
+            log_path: data_dir.join("install.log"),
+        }
+        .install(artifact)
+    }
+}
 
 /// The key is pinned at build time; it never comes from the server.
 fn pinned_keys() -> Result<Vec<TrustedKey>, Box<dyn std::error::Error>> {
@@ -28,11 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::env::var("SHIPMAP_ENDPOINT").unwrap_or_else(|_| "https://updates.example.com".into()),
         std::env::var("SHIPMAP_APP_ID").unwrap_or_default(),
         Version::parse(env!("CARGO_PKG_VERSION"))?,
-        Target {
-            platform: "windows".into(),
-            arch: "x86_64".into(),
-            package_type: "msi".into(),
-        },
+        target(),
         pinned_keys()?,
         &data_dir,
     );
@@ -50,16 +76,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(UpdateCheck::Available(offer)) => {
                     match client.download(&offer, &data_dir) {
                         Ok(artifact) => {
-                            if client.begin_install(&artifact).is_ok() {
-                                let adapter = WindowsMsiAdapter {
-                                    ui: MsiUi::Passive,
-                                    log_path: data_dir.join("install.log"),
-                                };
-                                if adapter.install(&artifact).is_ok() {
-                                    // A real application would now exit so the
-                                    // installer can replace its files.
-                                    return;
-                                }
+                            if client.begin_install(&artifact).is_ok()
+                                && install(&artifact, &data_dir).is_ok()
+                            {
+                                // A real application would now exit so the
+                                // installer can replace its files.
+                                return;
                             }
                         }
                         Err(error) => eprintln!("update rejected: {error}"),

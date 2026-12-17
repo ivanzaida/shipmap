@@ -16,7 +16,7 @@ Instructions for AI agents working in this repository.
 
 All MVP milestones M0–M6 are complete: identity and tenancy, releases and
 artifacts, the client protocol, manual and automatic rollouts with health
-gates, the Rust SDK, updater (Windows MSI adapter) and CLI, update-attempt
+gates, the Rust SDK, updater (Windows MSI and macOS adapters, ADR 0013) and CLI, update-attempt
 telemetry with release metrics, the dashboard and operations docs
 ([docs/operations.md](docs/operations.md)). Rollout decisions live in the pure
 `evaluateRollout` domain function and are applied only by `runDueRollouts`

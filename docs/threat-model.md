@@ -118,6 +118,13 @@ publish, promote, revoke), manual rollouts and the public client protocol
   delete SDK state (losing the highest-version record and the credential) or
   swap the file after re-verification; this is outside the update channel's
   protection, and Windows still enforces the MSI's Authenticode signature.
+- macOS (ADR 0013): a new `.app` bundle must satisfy the installed bundle's
+  designated requirement (`codesign --verify --deep --strict -R`), so a leaked
+  Shipmap signing key alone cannot replace the application with code from
+  another team; an unsigned installed application cannot be updated. A `pkg`
+  must pass `pkgutil --check-signature` and is installed by the user through
+  Installer. The bundle swap runs a fixed `/bin/sh` script that takes every
+  path as a quoted positional parameter.
 - The installation credential is stored in an app-scoped file (ADR 0010), not
   the OS credential store.
 - Manifest signatures do not expire; there is no TUF-style freshness. A
