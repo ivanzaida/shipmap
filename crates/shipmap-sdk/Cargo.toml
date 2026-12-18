@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 base64.workspace = true
 getrandom.workspace = true
+keyring-core = { workspace = true, optional = true }
 reqwest = { workspace = true, features = ["blocking"] }
 semver.workspace = true
 serde.workspace = true
@@ -16,6 +17,27 @@ sha2.workspace = true
 shipmap-updater = { path = "../shipmap-updater" }
 thiserror.workspace = true
 uuid.workspace = true
+
+[features]
+default = []
+# Keep the installation credential in the OS credential store (Windows
+# Credential Manager, macOS Keychain, Linux Secret Service) instead of the
+# state file. Off by default: it adds platform keychain dependencies (ADR 0017).
+os-credential-store = [
+  "dep:keyring-core",
+  "dep:windows-native-keyring-store",
+  "dep:apple-native-keyring-store",
+  "dep:zbus-secret-service-keyring-store",
+]
+
+[target.'cfg(windows)'.dependencies]
+windows-native-keyring-store = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { workspace = true, optional = true }
+
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
+zbus-secret-service-keyring-store = { workspace = true, optional = true }
 
 [dev-dependencies]
 ed25519-dalek.workspace = true

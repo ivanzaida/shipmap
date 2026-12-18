@@ -50,12 +50,25 @@ describeIntegration('release and artifact immutability constraints', () => {
     );
   }
 
-  async function finalize(artifactId: string): Promise<void> {
+  async function requestVerification(artifactId: string): Promise<void> {
     await dataSource.query(
-      `UPDATE artifacts SET status = 'finalized', object_key = $2, size_bytes = 10, sha256 = $3,
-         finalized_at = now() WHERE id = $1`,
-      [artifactId, `artifacts/${artifactId}`, 'a'.repeat(64)],
+      `UPDATE artifacts SET status = 'verifying', verification_requested_at = now() WHERE id = $1`,
+      [artifactId],
     );
+  }
+
+  /** What the worker commits after measuring the declared size and digest (ADR 0015). */
+  function finalizeVerified(artifactId: string, sha256 = 'a'.repeat(64)): Promise<unknown> {
+    return dataSource.query(
+      `UPDATE artifacts SET status = 'finalized', object_key = $2, size_bytes = 10, sha256 = $3,
+         finalized_at = now(), verification_requested_at = NULL WHERE id = $1`,
+      [artifactId, `artifacts/${artifactId}`, sha256],
+    );
+  }
+
+  async function finalize(artifactId: string): Promise<void> {
+    await requestVerification(artifactId);
+    await finalizeVerified(artifactId);
   }
 
   async function publish(releaseId: string): Promise<void> {
@@ -187,6 +200,62 @@ describeIntegration('release and artifact immutability constraints', () => {
     await expect(
       dataSource.query(`DELETE FROM artifacts WHERE id = $1`, [artifactId]),
     ).rejects.toThrow(/non-draft release/);
+  });
+
+  it('finalizes artifacts only by verifying their declaration (ADR 0015)', async () => {
+    const releaseId = await draft('6.1.0');
+    const artifactId = await artifact(releaseId);
+    // Never straight from pending, and never with other bytes than declared.
+    await expect(finalizeVerified(artifactId)).rejects.toThrow(/only by verifying/);
+    await requestVerification(artifactId);
+    await expect(finalizeVerified(artifactId, 'b'.repeat(64))).rejects.toThrow(/only by verifying/);
+    await expect(
+      dataSource.query(`UPDATE artifacts SET declared_sha256 = $2 WHERE id = $1`, [
+        artifactId,
+        'b'.repeat(64),
+      ]),
+    ).rejects.toThrow(/cannot be re-declared/);
+    await expect(
+      dataSource.query(`UPDATE artifacts SET verification_requested_at = NULL WHERE id = $1`, [
+        artifactId,
+      ]),
+    ).rejects.toThrow(/CHK_artifacts_verifying/);
+    await expect(
+      dataSource.query(
+        `UPDATE artifacts SET verification_token = gen_random_uuid() WHERE id = $1`,
+        [artifactId],
+      ),
+    ).rejects.toThrow(/CHK_artifacts_verification_claim/);
+
+    // Publishing waits until every artifact is finalized.
+    await expect(publish(releaseId)).rejects.toThrow(/not finalized/);
+    await expect(
+      dataSource.query(
+        `UPDATE artifacts SET status = 'rejected', verification_requested_at = NULL WHERE id = $1`,
+        [artifactId],
+      ),
+    ).rejects.toThrow(/CHK_artifacts_rejected/);
+    await dataSource.query(
+      `UPDATE artifacts SET status = 'rejected', failure_reason = 'digest_mismatch',
+         verification_requested_at = NULL WHERE id = $1`,
+      [artifactId],
+    );
+    await expect(publish(releaseId)).rejects.toThrow(/not finalized/);
+    await requestVerification(artifactId);
+    await finalizeVerified(artifactId);
+    await publish(releaseId);
+  });
+
+  it('creates artifacts only as pending', async () => {
+    const releaseId = await draft('6.2.0');
+    await expect(
+      dataSource.query(
+        `INSERT INTO artifacts (id, release_id, application_id, platform, arch, package_type,
+           declared_size, declared_sha256, staging_key, status, verification_requested_at)
+         VALUES ($1, $2, $3, 'windows', 'x86_64', 'msi', 10, $4, 'staging/x', 'verifying', now())`,
+        [randomUUID(), releaseId, appId, 'a'.repeat(64)],
+      ),
+    ).rejects.toThrow(/start pending/);
   });
 
   it('rejects artifacts whose application differs from their release', async () => {

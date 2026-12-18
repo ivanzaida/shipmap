@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { PageQuerySchema } from './pagination';
-import { RoleSchema } from './tenancy';
+import { AuditEntrySchema, RoleSchema } from './tenancy';
 
 // Own sessions (ADR 0018) -----------------------------------------------------
 
@@ -98,3 +98,14 @@ export const SoleOwnerDetailsSchema = z.object({
   organizations: z.array(z.object({ id: z.uuid(), slug: z.string(), name: z.string() })),
 });
 export type SoleOwnerDetails = z.infer<typeof SoleOwnerDetailsSchema>;
+
+/**
+ * An entry of the instance audit log: instance-level actions (no
+ * organization) and the history of organizations that were deleted (ADR
+ * 0019), which no organization member can read any more.
+ */
+export const AdminAuditEntrySchema = AuditEntrySchema.extend({
+  /** Null for instance-level actions; the deleted organization's id otherwise. */
+  organizationId: z.uuid().nullable(),
+});
+export type AdminAuditEntry = z.infer<typeof AdminAuditEntrySchema>;

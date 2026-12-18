@@ -45,6 +45,15 @@ describeRedis('RedisRateLimiter (real Redis)', () => {
     expect(ttl).toBeLessThanOrEqual(5_000);
   });
 
+  it('reports the seconds left in the window, or null without one', async () => {
+    const key = `${prefix}:reset`;
+    expect(await limiter.secondsUntilReset(key)).toBeNull();
+    await limiter.consume(key, 1, 120);
+    const left = await limiter.secondsUntilReset(key);
+    expect(left).toBeGreaterThan(110);
+    expect(left).toBeLessThanOrEqual(120);
+  });
+
   it('counts concurrent attempts atomically', async () => {
     const key = `${prefix}:concurrent`;
     const results = await Promise.all(

@@ -27,6 +27,8 @@ import { RATE_LIMITER, RedisRateLimiter } from './auth/rate-limiter';
 import { ErrorEnvelopeFilter } from './common/error.filter';
 import { parseApiEnv } from './config/env';
 import { ConnectivityService } from './connectivity.service';
+import { DeletionController } from './deletion/deletion.controller';
+import { DeletionService } from './deletion/deletion.service';
 import { HealthController } from './health/health.controller';
 import { InstanceController } from './mail/instance.controller';
 import { MailService } from './mail/mail.service';
@@ -44,6 +46,8 @@ import { SigningKeysController } from './signing-keys/signing-keys.controller';
 import { SigningKeysService } from './signing-keys/signing-keys.service';
 import { ARTIFACT_STORAGE, S3ArtifactStorage } from './storage/artifact-storage';
 import { DistributionService } from './distribution/distribution.service';
+import { EnrollmentTokensController } from './enrollment/enrollment-tokens.controller';
+import { EnrollmentTokensService } from './enrollment/enrollment-tokens.service';
 import { InstallationsController } from './installations/installations.controller';
 import { InstallationsService } from './installations/installations.service';
 import { RolloutsController } from './rollouts/rollouts.controller';
@@ -77,8 +81,10 @@ import { createS3Client } from './s3-client';
     ReleasesController,
     RolloutsController,
     InstallationsController,
+    EnrollmentTokensController,
     ClientController,
     MetricsController,
+    DeletionController,
   ],
   providers: [
     NotificationsService,
@@ -161,9 +167,11 @@ import { createS3Client } from './s3-client';
     DistributionService,
     RolloutsService,
     InstallationsService,
+    EnrollmentTokensService,
     UpdatesService,
     TelemetryService,
     MetricsService,
+    DeletionService,
     {
       provide: ARTIFACT_STORAGE,
       useFactory: (s3: ReturnType<typeof createS3Client>, config: ReturnType<typeof parseApiEnv>) =>

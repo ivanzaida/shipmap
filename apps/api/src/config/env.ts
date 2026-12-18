@@ -61,7 +61,18 @@ export const ApiEnvSchema = z.object({
   DOWNLOAD_URL_TTL_SECONDS: z.coerce.number().int().min(30).max(3600).default(300),
   /** Installation registrations allowed per client IP and application per hour. */
   REGISTRATION_RATE_LIMIT_PER_HOUR: z.coerce.number().int().min(1).max(100000).default(60),
-  /** Minimum interval between last-seen writes for one installation. */
+  /**
+   * Successful installation registrations per application per 24-hour window
+   * (ADR 0016). Bounds how fast one application's installations can grow;
+   * refused clients back off and retry.
+   */
+  REGISTRATION_QUOTA_PER_APPLICATION_PER_DAY: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(100_000_000)
+    .default(50_000),
+  /** Minimum interval between last-seen writes for one installation (also throttles offer records). */
   LAST_SEEN_WRITE_INTERVAL_SECONDS: z.coerce.number().int().min(0).max(86400).default(300),
   /** Update-attempt report requests per installation per hour (each up to 50 reports). */
   UPDATE_REPORT_RATE_LIMIT_PER_HOUR: z.coerce.number().int().min(1).max(100000).default(120),

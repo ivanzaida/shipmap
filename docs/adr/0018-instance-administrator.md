@@ -27,8 +27,10 @@ Nobody looks after the server's accounts as a whole, which leaves three gaps:
   organization roles do not grant it. Both stay as they are.
 - Instance administrators manage accounts only: list and inspect them,
   disable and enable them, issue password-reset tokens, grant and revoke the
-  flag, and read the instance-level audit log (entries with no
-  organization). Anything inside an organization still needs a membership.
+  flag, and read the instance-level audit log: entries with no organization
+  and the history of deleted organizations (ADR 0019), which no member can
+  read any more; each entry carries `organizationId`. Anything inside an
+  existing organization still needs a membership.
 - Only an active account can be granted the flag (a pending one is refused by
   the API and by a database check).
 - **There is never zero active administrators once one exists.** Revoking the
@@ -143,5 +145,8 @@ authorization.
 - Instance-level audit entries have no organization, so organization audit
   logs do not show that a member was disabled; the member list shows the
   status.
+- Deleting an organization removes its memberships, so its former sole owner
+  can be disabled afterwards; a deletion that races a disable is skipped by
+  the disable's row lock.
 - `apps/web/src/auth/permissions.ts` does not model the flag; the dashboard
   screens for it come later from a design.

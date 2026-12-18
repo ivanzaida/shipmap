@@ -11,17 +11,20 @@
 
 use semver::Version;
 use shipmap_sdk::{
-    backoff::next_poll_delay, InstallError, LaunchReport, MacAppBundleAdapter, MsiUi,
-    PlatformAdapter, ShipmapClient, ShipmapConfig, Target, TrustedKey, UpdateCheck,
-    VerifiedArtifact, WindowsMsiAdapter,
+    backoff::next_poll_delay, InstallError, LaunchReport, LinuxAppImageAdapter,
+    MacAppBundleAdapter, MsiUi, PlatformAdapter, ShipmapClient, ShipmapConfig, Target, TrustedKey,
+    UpdateCheck, VerifiedArtifact, WindowsMsiAdapter,
 };
 use std::path::Path;
 use std::time::Duration;
 
-/// The package this build installs: an MSI on Windows, a zipped `.app` on macOS.
+/// The package this build installs: an MSI on Windows, a zipped `.app` on
+/// macOS and an AppImage on Linux.
 fn target() -> Target {
     let (platform, package_type) = if cfg!(target_os = "macos") {
         ("macos", "zip")
+    } else if cfg!(target_os = "linux") {
+        ("linux", "appimage")
     } else {
         ("windows", "msi")
     };
@@ -37,6 +40,10 @@ fn install(artifact: &VerifiedArtifact, data_dir: &Path) -> Result<(), InstallEr
     if cfg!(target_os = "macos") {
         // Swaps the bundle once this process exits, then relaunches it.
         MacAppBundleAdapter::for_current_app()?.install(artifact)
+    } else if cfg!(target_os = "linux") {
+        // Replaces the AppImage named by $APPIMAGE once this process exits,
+        // then starts the new one.
+        LinuxAppImageAdapter::for_current_app()?.install(artifact)
     } else {
         WindowsMsiAdapter {
             ui: MsiUi::Passive,

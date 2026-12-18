@@ -13,6 +13,7 @@ import {
   startHarness,
   testConfig,
   type Harness,
+  type Session,
 } from './test-support/integration-harness';
 
 /**
@@ -67,8 +68,11 @@ function lastJson(stdout: string): Record<string, unknown> {
 
 describeE2E('M4 end-to-end: CLI publishes, SDK updates v1 to v2', () => {
   let harness: Harness;
+  /** Stands in for the worker's artifact verification job (ADR 0015). */
+  let stopVerifier: () => Promise<void> = () => Promise.resolve();
   let endpoint: string;
   let appId: string;
+  let owner: Session;
   let channelId: string;
   let apiKey: string;
   let publicKey: string;
@@ -144,13 +148,19 @@ describeE2E('M4 end-to-end: CLI publishes, SDK updates v1 to v2', () => {
     return releaseId;
   }
 
-  const client = (dataDir: string, currentVersion: string, endpointOverride = endpoint) =>
+  const client = (
+    dataDir: string,
+    currentVersion: string,
+    endpointOverride = endpoint,
+    extra: Record<string, string> = {},
+  ) =>
     exec(clientBinary, [], {
       SHIPMAP_ENDPOINT: endpointOverride,
       SHIPMAP_APP_ID: appId,
       SHIPMAP_PUBLIC_KEY: publicKey,
       SHIPMAP_DATA_DIR: dataDir,
       SHIPMAP_CURRENT_VERSION: currentVersion,
+      ...extra,
     });
 
   beforeAll(async () => {
@@ -188,12 +198,13 @@ describeE2E('M4 end-to-end: CLI publishes, SDK updates v1 to v2', () => {
     }
 
     harness = await startHarness();
+    stopVerifier = harness.startArtifactVerifier();
     await harness.app.listen(0, '127.0.0.1');
     const address = harness.app.getHttpServer().address() as AddressInfo;
     endpoint = `http://127.0.0.1:${address.port}`;
 
     await harness.createUser('owner@example.test');
-    const owner = await harness.login('owner@example.test');
+    owner = await harness.login('owner@example.test');
     const orgId = (
       (
         await harness
@@ -239,6 +250,7 @@ describeE2E('M4 end-to-end: CLI publishes, SDK updates v1 to v2', () => {
   }, 900_000);
 
   afterAll(async () => {
+    await stopVerifier();
     await harness?.close();
   });
 
@@ -364,5 +376,115 @@ describeE2E('M4 end-to-end: CLI publishes, SDK updates v1 to v2', () => {
     );
     expect(unreachable.code).toBe(4);
     expect(unreachable.stdout + unreachable.stderr).not.toContain(apiKey);
+  }, 300_000);
+
+  it('waits for artifact verification within a bound, and publish waits for it too', async () => {
+    await stopVerifier();
+    const release = await cliOk(['release', 'create', '--app', appId, '--version', '5.0.0']);
+    const releaseId = String(release.id);
+    const file = join(work, 'app-5.0.0.msi');
+    writeFileSync(file, Buffer.from('5.0.0 payload'));
+    // No worker runs: the upload is accepted but never verified in time.
+    const started = Date.now();
+    const timedOut = await cli([
+      'artifact',
+      'upload',
+      '--release',
+      releaseId,
+      '--platform',
+      'windows',
+      '--arch',
+      'x86_64',
+      '--type',
+      'msi',
+      '--verify-timeout',
+      '2',
+      '--poll-interval',
+      '1',
+      file,
+    ]);
+    expect(timedOut.code).toBe(4);
+    expect(timedOut.stderr).toMatch(/did not finish within 2 s/);
+    expect(Date.now() - started).toBeLessThan(30_000);
+    const shown = await cliOk(['release', 'show', '--release', releaseId]);
+    expect(shown.artifacts).toEqual([expect.objectContaining({ status: 'verifying' })]);
+
+    // Once a worker verifies it, publish (which waits first) succeeds.
+    stopVerifier = harness.startArtifactVerifier();
+    const published = await cliOk([
+      'release',
+      'publish',
+      '--release',
+      releaseId,
+      '--app',
+      appId,
+      '--version',
+      '5.0.0',
+      '--signing-key',
+      keyFile,
+      '--artifact',
+      `windows/x86_64/msi=${file}`,
+    ]);
+    expect(published).toMatchObject({ status: 'published' });
+  }, 300_000);
+
+  it('enrolls into a private channel with a token and shows up in the offer funnel', async () => {
+    const pilot = (
+      (
+        await harness
+          .as(owner)
+          .post(`/v1/applications/${appId}/channels`, { slug: 'pilot', name: 'Pilot' })
+          .expect(201)
+      ).body as { id: string }
+    ).id;
+    const v2 = (
+      (await harness.dataSource.query(
+        `SELECT id FROM releases WHERE application_id = $1 AND version = '2.0.0'`,
+        [appId],
+      )) as { id: string }[]
+    )[0]?.id;
+    expect(v2).toBeDefined();
+    await harness
+      .as(apiKey)
+      .post(`/v1/channels/${pilot}/rollouts`, { releaseId: v2, percentageBps: 10000 })
+      .expect(201);
+    const { token } = (
+      await harness
+        .as(owner)
+        .post(`/v1/channels/${pilot}/enrollment-tokens`, { name: 'Pilot', maxUses: 1 })
+        .expect(201)
+    ).body as { token: string };
+
+    const dataDir = mkdtempSync(join(work, 'client-'));
+    const enrolled = { SHIPMAP_ENROLLMENT_TOKEN: token };
+    const first = await client(dataDir, '1.0.0', endpoint, enrolled);
+    expect(lastJson(first.stdout)).toMatchObject({ result: 'installed', version: '2.0.0' });
+    expect(first.stdout + first.stderr).not.toContain(token);
+    expect(readFileSync(join(dataDir, 'shipmap-state.json'), 'utf8')).not.toContain(token);
+    const second = lastJson((await client(dataDir, '2.0.0', endpoint, enrolled)).stdout);
+    expect(second).toMatchObject({ result: 'no_update', launch: { kind: 'succeeded' } });
+
+    const installations = (
+      await harness
+        .as(owner)
+        .get(`/v1/applications/${appId}/installations?channelId=${pilot}`)
+        .expect(200)
+    ).body as { items: { enrollmentTokenId: string | null }[] };
+    expect(installations.items).toHaveLength(1);
+    expect(installations.items[0]?.enrollmentTokenId).not.toBeNull();
+    // Both installations that were offered 2.0.0 (here and in the first test) installed it.
+    const funnel = (
+      await harness
+        .as(owner)
+        .get(`/v1/applications/${appId}/metrics/funnel?releaseId=${v2}`)
+        .expect(200)
+    ).body as { offered: number; started: number; succeeded: number };
+    expect(funnel).toMatchObject({ offered: 2, started: 2, succeeded: 2 });
+    // The single-use token is spent: another fresh installation is refused.
+    const refused = lastJson(
+      (await client(mkdtempSync(join(work, 'client-')), '1.0.0', endpoint, enrolled)).stdout,
+    );
+    expect(refused).toMatchObject({ result: 'error' });
+    expect(String(refused.error)).toContain('invalid_enrollment_token');
   }, 300_000);
 });

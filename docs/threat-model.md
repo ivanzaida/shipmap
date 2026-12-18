@@ -83,7 +83,13 @@ publish, promote, revoke), manual rollouts and the public client protocol
   objects until garbage collection exists.
 - Finalize reads the whole object through the API to hash it; very large or
   many concurrent finalizations consume API bandwidth and time. Uploads are
-  bounded by `MAX_ARTIFACT_SIZE_BYTES`.
+  bounded by `MAX_ARTIFACT_SIZE_BYTES`. (Since ADR 0015 the worker hashes,
+  one artifact at a time per worker; a flood of finalize requests now builds
+  a verification backlog instead of tying up API requests, and the worker
+  holds read and write access to the bucket. A verifying artifact cannot be
+  re-declared, its result commits only under the worker's current claim,
+  and the database refuses to finalize anything but the declared size and
+  digest or to publish a release with unverified artifacts.)
 - Revoking a signing key does not revoke releases already signed with it;
   after a key compromise, revoke affected releases explicitly and ship a new
   version signed with a new pinned key.
@@ -93,9 +99,10 @@ publish, promote, revoke), manual rollouts and the public client protocol
 
 - Installation registration is public. It is rate limited per client IP and
   application, can be disabled per application, and can only join the default
-  or a public channel; private channels require admin assignment. There is no
-  per-application quota yet, and an attacker with many IPs can still create
-  installations.
+  or a public channel; private channels require admin assignment or an
+  enrollment token (see "Enrollment and registration quota controls"). A
+  per-application daily quota bounds how many installations an attacker with
+  many IPs can create.
 - Installation credentials (`smi_…`) are scoped to one installation, stored
   hashed, accepted only on `/v1/client` routes and never on administrative or
   release routes. They are not proof of a trusted device.
@@ -126,8 +133,23 @@ publish, promote, revoke), manual rollouts and the public client protocol
   must pass `pkgutil --check-signature` and is installed by the user through
   Installer. The bundle swap runs a fixed `/bin/sh` script that takes every
   path as a quoted positional parameter.
-- The installation credential is stored in an app-scoped file (ADR 0010), not
-  the OS credential store.
+- Linux (ADR 0014): there is no platform code-signing check, so the manifest
+  signature and SHA-256 are the only integrity check and a leaked Shipmap
+  signing key alone is enough to replace a Linux application. AppImage and
+  `tar-gz` updates are streamed through the SHA-256 check into the staged file
+  or into `tar`'s input, so the installed bytes are exactly the verified ones;
+  a `tar-gz` must hold one top-level directory and GNU tar refuses `..`
+  members. `deb` / `rpm` packages are installed as root only through `pkexec`
+  after the user authenticates, never silently, with apt's `--no-remove`; the
+  package manager reads the file after re-verification, as for MSI. The swap
+  helper is a fixed `/bin/sh` script with quoted positional parameters, and
+  nothing is swapped into a directory the user cannot write.
+- The installation credential is stored in an app-scoped file (ADR 0010)
+  unless the host enables the SDK feature `os-credential-store`. With it, the
+  credential goes to the OS credential store and the file keeps only the
+  installation ID (ADR 0017). Any store failure falls back to the file, and
+  the host can see it through `credential_storage()`. Code running as the same
+  user can usually still read the store.
 - Manifest signatures do not expire; there is no TUF-style freshness. A
   compromised server can withhold updates or replay an older still-valid
   offer, which the client rejects if it is not newer than what it runs.
@@ -280,6 +302,73 @@ publish, promote, revoke), manual rollouts and the public client protocol
 - Residual: membership changes still count a disabled owner as an owner, so an
   organization owner can be removed or demoted while the only other owner is
   disabled; an instance administrator can enable that account again.
+
+## Enrollment and registration quota controls and residual risks (ADR 0016)
+
+- Enrollment tokens (`sme_…`) carry 256 bits of secret, are shown once, stored
+  as SHA-256 hashes and compared in constant time. Only owners and admins
+  (`credentials.manage`, user sessions; never API keys) create, list and
+  revoke them, each route resolves the tenant through the token's application,
+  and creation and revocation are audited without the secret.
+- A token is bound to one application and one private channel. Registration
+  rejects malformed, unknown, revoked, expired, used-up and other
+  applications' tokens with the same 403 `invalid_enrollment_token`, so a
+  holder cannot learn more about a token than they already know. It is not a
+  bearer credential on any route, cannot name another channel, and does not
+  bypass `registrationEnabled`, the per-IP limit or the quota.
+- The use limit is enforced by one conditional `UPDATE` in the registration
+  transaction and a database check (`use_count <= max_uses`), so concurrent
+  registrations cannot exceed it.
+- Registration is capped per application per 24 hours
+  (`REGISTRATION_QUOTA_PER_APPLICATION_PER_DAY`) after validation, so invalid
+  requests spend only the per-IP limit. 429 responses carry `Retry-After`; the
+  SDK persists the retry time (capped at 30 hours) and makes no registration
+  request before it.
+- Offer records are written only by the server from its own selection result;
+  clients cannot create, alter or inflate them, and they feed only the funnel
+  metric, never rollout gates or security decisions.
+- Residual: a token compiled into a distributed build can be extracted by
+  anyone who has the build. Expiry, use limits and revocation bound the
+  damage; installations it already enrolled stay in the private channel until
+  an admin moves or deletes them.
+- Residual: an attacker with many IPs can use up an application's daily
+  quota and delay genuine new installations for up to a day (existing
+  installations are unaffected). Operators can raise the quota; enrollment
+  tokens count toward it as well.
+
+## Deletion controls and residual risks (ADR 0019)
+
+- Deleting a channel or application needs `applications.manage` (owner,
+  admin) and a user session; deleting an organization needs
+  `organization.manage` (owner). The owning tenant is resolved through
+  `AccessService` before anything else, so a foreign or unknown resource is
+  404 and the slug confirmation (`?confirm=`) is compared only after
+  authorization: it cannot be used to probe other tenants' slugs.
+- The slug confirmation guards against mistakes (a wrong ID in a script, a
+  misclick), not against a compromised owner or admin session.
+- Deletion is one transaction under the lock order application → channels →
+  releases → rollouts; concurrent writes of children wait and then fail on
+  their foreign keys instead of leaving rows behind.
+- Releases stay undeletable and artifacts of non-draft releases immutable
+  except while a transaction has set `shipmap.purge_application` to their own
+  application id. Only the deletion service sets it, after authorization;
+  setting it for one application does not unlock another (tested).
+- Installation credentials, API keys, incoming-webhook URLs and outbound
+  webhook secrets of a deleted application are deleted with it and stop
+  working at once. Unsent outbox events and webhook deliveries are dropped,
+  so nothing about the application leaves the instance afterwards.
+- Residual: deletion is final. A compromised owner session can delete an
+  organization and its bucket objects; recovery needs database and bucket
+  backups from before the deletion.
+- Residual: the audit history of a deleted organization stays in the database
+  for the operator; it contains member and API key IDs, slugs and names until
+  the operator deletes it.
+- Residual: an upload through a presigned URL issued before the deletion can
+  still write a staging object for up to `UPLOAD_URL_TTL_SECONDS`; it is an
+  orphan that `storage:gc` removes. Download URLs issued before the deletion
+  fail once the object is gone.
+- Residual: anyone who can run SQL as the application's database user can set
+  the purge switch, but such a user can already drop the triggers.
 
 ## Residual risks (known from the handover)
 

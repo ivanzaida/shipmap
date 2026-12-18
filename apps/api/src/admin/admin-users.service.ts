@@ -1,11 +1,11 @@
 import { HttpStatus, Inject, Injectable } from '@nestjs/common';
 import type {
+  AdminAuditEntry,
   AdminPasswordResetResponse,
   AdminUser,
   AdminUserDetail,
   AdminUserQuery,
   AdminUserSummary,
-  AuditEntry,
   AuditQuery,
   DisableUserResponse,
   Page,
@@ -349,14 +349,20 @@ export class AdminUsersService {
     };
   }
 
-  /** Instance-level audit entries (no organization), newest first. */
-  async auditLog(actor: Actor, query: AuditQuery): Promise<Page<AuditEntry>> {
+  /**
+   * Instance-level audit entries (no organization) and the entries of
+   * organizations that were deleted, newest first. Entries of existing
+   * organizations stay with those organizations.
+   */
+  async auditLog(actor: Actor, query: AuditQuery): Promise<Page<AdminAuditEntry>> {
     await this.access.requireInstanceAdmin(actor.principal);
     const cursor = decodeCursor(query.cursor);
     const builder = this.dataSource
       .getRepository(AuditLogEntity)
       .createQueryBuilder('l')
-      .where('l.organization_id IS NULL')
+      .where(
+        '(l.organization_id IS NULL OR NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id = l.organization_id))',
+      )
       .orderBy('l.created_at', 'DESC')
       .addOrderBy('l.id', 'DESC')
       .limit(query.limit + 1);
@@ -376,7 +382,10 @@ export class AdminUsersService {
         builder.andWhere(`${column} = :${field}`, { [field]: value });
       }
     }
-    return toPage(await builder.getMany(), query.limit, toAuditEntry);
+    return toPage(await builder.getMany(), query.limit, (entry) => ({
+      ...toAuditEntry(entry),
+      organizationId: entry.organizationId,
+    }));
   }
 
   private async lockUser(manager: EntityManager, userId: string): Promise<UserEntity> {

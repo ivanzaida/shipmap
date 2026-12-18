@@ -31,6 +31,8 @@ describeIntegration('storage garbage collection (PostgreSQL + S3)', () => {
   let releaseId: string;
   const keys = {
     pendingStaging: '',
+    verifyingStaging: '',
+    verifyingCopy: '',
     finalizedObject: '',
     finalizedStaging: '',
     abandonedStaging: '',
@@ -43,7 +45,7 @@ describeIntegration('storage garbage collection (PostgreSQL + S3)', () => {
     await s3.send(new PutObjectCommand({ Bucket: TEST_S3.bucket, Key: key, Body: body }));
   }
 
-  async function prepare(packageType: 'msi' | 'nsis', bytes: Buffer) {
+  async function prepare(packageType: 'msi' | 'nsis' | 'msix', bytes: Buffer) {
     const response = await harness
       .as(owner)
       .post(`/v1/releases/${releaseId}/artifacts/uploads`, {
@@ -119,13 +121,21 @@ describeIntegration('storage garbage collection (PostgreSQL + S3)', () => {
     keys.pendingStaging = `staging/${appId}/${releaseId}/${pendingId}`;
 
     const finalizedId = await prepare('msi', Buffer.from('finalized installer'));
-    await harness.as(owner).post(`/v1/artifacts/${finalizedId}/finalize`).expect(200);
+    await harness.as(owner).post(`/v1/artifacts/${finalizedId}/finalize`).expect(202);
+    await harness.verifyArtifacts();
     const row = await harness.dataSource.query<{ object_key: string }[]>(
       'SELECT object_key FROM artifacts WHERE id = $1',
       [finalizedId],
     );
     keys.finalizedObject = row[0]?.object_key ?? '';
     expect(keys.finalizedObject).toMatch(/^artifacts\//);
+
+    // Finalize requested, the worker still hashing its copy (ADR 0015).
+    const verifyingId = await prepare('msix', Buffer.from('verifying installer'));
+    await harness.as(owner).post(`/v1/artifacts/${verifyingId}/finalize`).expect(202);
+    keys.verifyingStaging = `staging/${appId}/${releaseId}/${verifyingId}`;
+    keys.verifyingCopy = `artifacts/${appId}/${releaseId}/${verifyingId}/${randomUUID()}`;
+    await put(keys.verifyingCopy, 'verifying installer');
 
     // Leftovers a crash or failed cleanup could leave behind.
     keys.finalizedStaging = `staging/${appId}/${releaseId}/${finalizedId}`;
@@ -148,7 +158,13 @@ describeIntegration('storage garbage collection (PostgreSQL + S3)', () => {
   it('keeps everything during the grace period', async () => {
     const report = await run({ apply: false, nowOffsetSeconds: 0 });
     expect(report.orphans).toEqual([]);
-    expect(report.kept).toEqual({ referenced: 1, pending_upload: 1, recent: 3, unknown_layout: 1 });
+    expect(report.kept).toEqual({
+      referenced: 1,
+      pending_upload: 2,
+      verifying: 1,
+      recent: 3,
+      unknown_layout: 1,
+    });
   });
 
   it('reports orphans in a dry run without deleting or auditing', async () => {
@@ -176,6 +192,8 @@ describeIntegration('storage garbage collection (PostgreSQL + S3)', () => {
     }
     for (const key of [
       keys.pendingStaging,
+      keys.verifyingStaging,
+      keys.verifyingCopy,
       keys.finalizedObject,
       keys.unknownLayout,
       keys.otherApplication,

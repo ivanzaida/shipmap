@@ -63,9 +63,9 @@ export class RetentionJob implements OnApplicationBootstrap, OnApplicationShutdo
         },
         now,
       );
-      if (result.reportsDeleted > 0 || result.attemptsDeleted > 0) {
+      if (result.reportsDeleted > 0 || result.attemptsDeleted > 0 || result.offersDeleted > 0) {
         this.logger.log(
-          `Retention removed ${result.reportsDeleted} reports and ${result.attemptsDeleted} attempts`,
+          `Retention removed ${result.reportsDeleted} reports, ${result.attemptsDeleted} attempts and ${result.offersDeleted} offers`,
         );
       }
       return result;

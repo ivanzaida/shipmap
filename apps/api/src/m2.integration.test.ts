@@ -7,6 +7,7 @@ import {
   signingKeyId,
   verifyManifestSignature,
 } from '@shipmap/domain';
+import { verifyDueArtifacts, type ArtifactObjectStore } from '@shipmap/database';
 import type request from 'supertest';
 import { ChannelReleasesService } from './releases/channel-releases.service';
 import { createS3Client } from './s3-client';
@@ -89,7 +90,14 @@ interface ReleaseBody {
   id: string;
   version: string;
   status: string;
-  artifacts: { id: string; status: string; sha256: string | null; failureReason: string | null }[];
+  artifacts: {
+    id: string;
+    status: string;
+    sha256: string | null;
+    size: number | null;
+    failureReason: string | null;
+    verificationRequestedAt: string | null;
+  }[];
   signedManifest: { manifest: string; signature: string; keyId: string } | null;
 }
 
@@ -157,13 +165,39 @@ describeIntegration('M2 releases, artifacts and signed publishing (HTTP + Postgr
     bytes: Buffer,
   ): Promise<string> {
     const { artifactId, finalize } = await upload(releaseId, target, bytes);
-    const finalized = await finalize().expect(200);
-    expect(finalized.body).toMatchObject({
+    const requested = await finalize().expect(202);
+    expect(requested.body).toMatchObject({
+      status: 'verifying',
+      sha256: null,
+      verificationRequestedAt: expect.any(String) as unknown,
+    });
+    expect((await harness.verifyArtifacts()).finalized).toBeGreaterThanOrEqual(1);
+    expect(await artifactOf(releaseId, artifactId)).toMatchObject({
       status: 'finalized',
       sha256: sha256(bytes),
       size: bytes.length,
+      verificationRequestedAt: null,
     });
     return artifactId;
+  }
+
+  async function artifactOf(releaseId: string, artifactId: string) {
+    const release = (await ci().get(`/v1/releases/${releaseId}`).expect(200)).body as ReleaseBody;
+    return release.artifacts.find((artifact) => artifact.id === artifactId);
+  }
+
+  /** Every object stored for one artifact, staging copy included. */
+  async function objectsOf(artifactId: string): Promise<string[]> {
+    const storage = harness.app.get<ArtifactStorage>(ARTIFACT_STORAGE);
+    const keys: string[] = [];
+    for (const prefix of [`artifacts/${appId}/`, `staging/${appId}/`]) {
+      for await (const object of storage.list(prefix)) {
+        if (object.key.includes(artifactId)) {
+          keys.push(object.key);
+        }
+      }
+    }
+    return keys;
   }
 
   function publishBody(
@@ -446,28 +480,51 @@ describeIntegration('M2 releases, artifacts and signed publishing (HTTP + Postgr
       const releaseId = await createDraft('2.0.0');
       const tampered = Buffer.from(msi);
       tampered[10] = tampered[10] === 0x41 ? 0x42 : 0x41;
-      const { finalize, artifactId } = await upload(releaseId, winTarget, tampered, {
+      const { finalize, artifactId, url } = await upload(releaseId, winTarget, tampered, {
         sha256: sha256(msi),
       });
-      const response = await finalize().expect(422);
-      expect(response.body).toMatchObject({ code: 'digest_mismatch' });
-      const release = (await ci().get(`/v1/releases/${releaseId}`).expect(200)).body as ReleaseBody;
-      expect(release.artifacts).toEqual([
-        expect.objectContaining({
-          id: artifactId,
-          status: 'pending',
-          failureReason: 'digest_mismatch',
-        }),
-      ]);
-      const publish = await ci()
-        .post(
-          `/v1/releases/${releaseId}/publish`,
-          publishBody(releaseId, '2.0.0', {
-            artifacts: [{ ...winTarget, size: msi.length, sha256: sha256(msi) }],
-          }),
-        )
+      const requested = await finalize().expect(202);
+      expect(requested.body).toMatchObject({ status: 'verifying' });
+      // Repeating finalize while verifying is a no-op.
+      await finalize().expect(202);
+      const manifest = publishBody(releaseId, '2.0.0', {
+        artifacts: [{ ...winTarget, size: msi.length, sha256: sha256(msi) }],
+      });
+
+      // Publishing waits for verification, and the target cannot be re-declared meanwhile.
+      const early = await ci().post(`/v1/releases/${releaseId}/publish`, manifest).expect(409);
+      expect(early.body).toMatchObject({ code: 'artifacts_verifying' });
+      const redeclare = await ci()
+        .post(`/v1/releases/${releaseId}/artifacts/uploads`, {
+          ...winTarget,
+          size: msi.length,
+          sha256: sha256(msi),
+        })
         .expect(409);
+      expect(redeclare.body).toMatchObject({ code: 'artifact_verifying' });
+
+      expect(await harness.verifyArtifacts()).toMatchObject({ rejected: 1, finalized: 0 });
+      expect(await artifactOf(releaseId, artifactId)).toMatchObject({
+        status: 'rejected',
+        failureReason: 'digest_mismatch',
+        sha256: null,
+        verificationRequestedAt: null,
+      });
+      // The measured copy is deleted; only the staging upload remains.
+      expect(await objectsOf(artifactId)).toEqual([`staging/${appId}/${releaseId}/${artifactId}`]);
+      const publish = await ci().post(`/v1/releases/${releaseId}/publish`, manifest).expect(409);
       expect(publish.body).toMatchObject({ code: 'artifacts_pending' });
+
+      // A rejected artifact is finalized again after a correct upload.
+      expect((await fetch(url, { method: 'PUT', body: msi })).status).toBe(200);
+      await finalize().expect(202);
+      expect(await harness.verifyArtifacts()).toMatchObject({ finalized: 1 });
+      expect(await artifactOf(releaseId, artifactId)).toMatchObject({
+        status: 'finalized',
+        sha256: sha256(msi),
+        failureReason: null,
+      });
+      await ci().post(`/v1/releases/${releaseId}/publish`, manifest).expect(200);
     });
 
     it('rejects a size mismatch and a missing upload', async () => {
@@ -486,6 +543,12 @@ describeIntegration('M2 releases, artifacts and signed publishing (HTTP + Postgr
         .expect(201);
       const sized = await short.finalize().expect(422);
       expect(sized.body).toMatchObject({ code: 'size_mismatch' });
+      // The size is checked at once; nothing is left for the worker.
+      expect(await artifactOf(releaseId, short.artifactId)).toMatchObject({
+        status: 'rejected',
+        failureReason: 'size_mismatch',
+      });
+      expect(await harness.verifyArtifacts()).toMatchObject({ finalized: 0, rejected: 0 });
 
       const prepared = await ci()
         .post(`/v1/releases/${releaseId}/artifacts/uploads`, {
@@ -517,12 +580,17 @@ describeIntegration('M2 releases, artifacts and signed publishing (HTTP + Postgr
     it('never replaces a finalized object, even if staging is overwritten', async () => {
       const releaseId = await createDraft('2.3.0');
       const { finalize, url, artifactId } = await upload(releaseId, winTarget, msi);
-      await finalize().expect(200);
+      await finalize().expect(202);
+      await harness.verifyArtifacts();
       // The presigned URL is still valid: write different bytes to staging.
       const evil = Buffer.alloc(msi.length, 0x45);
       expect((await fetch(url, { method: 'PUT', body: evil })).status).toBe(200);
       const again = await finalize().expect(200);
-      expect(again.body).toMatchObject({ id: artifactId, sha256: sha256(msi) });
+      expect(again.body).toMatchObject({
+        id: artifactId,
+        status: 'finalized',
+        sha256: sha256(msi),
+      });
 
       const objectKey = (await harness.dataSource.query(
         `SELECT object_key FROM artifacts WHERE id = $1`,
@@ -542,6 +610,143 @@ describeIntegration('M2 releases, artifacts and signed publishing (HTTP + Postgr
         })
         .expect(409);
       expect(prepared.body).toMatchObject({ code: 'artifact_exists' });
+    });
+
+    it('hashes its own copy, so staging rewritten during verification cannot slip in', async () => {
+      const releaseId = await createDraft('2.5.0');
+      const { finalize, url, artifactId } = await upload(releaseId, winTarget, msi);
+      await finalize().expect(202);
+      const storage = harness.app.get<ArtifactStorage>(ARTIFACT_STORAGE);
+      const evil = Buffer.alloc(msi.length, 0x45);
+      const racing: ArtifactObjectStore = {
+        size: (key) => storage.size(key),
+        delete: (key) => storage.delete(key),
+        digest: (key) => storage.digest(key),
+        copy: async (source, destination) => {
+          await storage.copy(source, destination);
+          // Overwrite staging right after the copy, before hashing.
+          expect((await fetch(url, { method: 'PUT', body: evil })).status).toBe(200);
+        },
+      };
+      const run = await verifyDueArtifacts(harness.dataSource, racing, {
+        leaseSeconds: 60,
+        retrySeconds: 1,
+        limit: 10,
+      });
+      expect(run).toMatchObject({ finalized: 1 });
+      const rows = (await harness.dataSource.query(
+        `SELECT object_key FROM artifacts WHERE id = $1`,
+        [artifactId],
+      )) as { object_key: string }[];
+      expect(await storage.digest(rows[0]?.object_key ?? '')).toEqual({
+        size: msi.length,
+        sha256: sha256(msi),
+      });
+    });
+
+    it('discards a result when the artifact is deleted or re-claimed during verification', async () => {
+      const releaseId = await createDraft('2.6.0');
+      const storage = harness.app.get<ArtifactStorage>(ARTIFACT_STORAGE);
+      const options = { leaseSeconds: 60, retrySeconds: 1, limit: 1 };
+
+      // Deleted while hashing: the copy is removed and nothing is committed.
+      const deleted = await upload(releaseId, winTarget, msi);
+      await deleted.finalize().expect(202);
+      const deleting: ArtifactObjectStore = {
+        size: (key) => storage.size(key),
+        copy: (source, destination) => storage.copy(source, destination),
+        delete: (key) => storage.delete(key),
+        digest: async (key) => {
+          await ci().delete(`/v1/artifacts/${deleted.artifactId}`).expect(204);
+          return storage.digest(key);
+        },
+      };
+      expect(await verifyDueArtifacts(harness.dataSource, deleting, options)).toMatchObject({
+        lost: 1,
+      });
+      expect(await objectsOf(deleted.artifactId)).toEqual([]);
+
+      // Re-claimed after its lease lapsed: only the new claim may commit.
+      const slow = await upload(releaseId, linuxTarget, appImage);
+      await slow.finalize().expect(202);
+      const reclaiming: ArtifactObjectStore = {
+        size: (key) => storage.size(key),
+        copy: (source, destination) => storage.copy(source, destination),
+        delete: (key) => storage.delete(key),
+        digest: async (key) => {
+          await harness.dataSource.query(
+            `UPDATE artifacts SET verification_token = gen_random_uuid() WHERE id = $1`,
+            [slow.artifactId],
+          );
+          return storage.digest(key);
+        },
+      };
+      expect(await verifyDueArtifacts(harness.dataSource, reclaiming, options)).toMatchObject({
+        lost: 1,
+      });
+      expect(await artifactOf(releaseId, slow.artifactId)).toMatchObject({ status: 'verifying' });
+      expect(await objectsOf(slow.artifactId)).toEqual([
+        `staging/${appId}/${releaseId}/${slow.artifactId}`,
+      ]);
+      // A live claim is not taken by another worker until its lease lapses.
+      expect(await harness.verifyArtifacts()).toMatchObject({ finalized: 0, lost: 0 });
+      harness.clock.advance(61_000);
+      try {
+        expect(await harness.verifyArtifacts()).toMatchObject({ finalized: 1 });
+      } finally {
+        harness.clock.reset();
+      }
+      expect(await artifactOf(releaseId, slow.artifactId)).toMatchObject({
+        status: 'finalized',
+        sha256: sha256(appImage),
+      });
+    });
+
+    it('rejects an upload that disappeared before the worker read it', async () => {
+      const releaseId = await createDraft('2.7.0');
+      const { finalize, artifactId } = await upload(releaseId, winTarget, msi);
+      await finalize().expect(202);
+      const storage = harness.app.get<ArtifactStorage>(ARTIFACT_STORAGE);
+      await storage.delete(`staging/${appId}/${releaseId}/${artifactId}`);
+      expect(await harness.verifyArtifacts()).toMatchObject({ rejected: 1 });
+      expect(await artifactOf(releaseId, artifactId)).toMatchObject({
+        status: 'rejected',
+        failureReason: 'upload_missing',
+      });
+    });
+
+    it('retries after a storage failure instead of rejecting', async () => {
+      const releaseId = await createDraft('2.8.0');
+      const { finalize, artifactId } = await upload(releaseId, winTarget, msi);
+      await finalize().expect(202);
+      const storage = harness.app.get<ArtifactStorage>(ARTIFACT_STORAGE);
+      const failing: ArtifactObjectStore = {
+        size: (key) => storage.size(key),
+        copy: (source, destination) => storage.copy(source, destination),
+        delete: (key) => storage.delete(key),
+        digest: () => Promise.reject(new Error('connection reset')),
+      };
+      const errors: string[] = [];
+      expect(
+        await verifyDueArtifacts(harness.dataSource, failing, {
+          leaseSeconds: 60,
+          retrySeconds: 30,
+          limit: 5,
+          now: () => harness.clock.now(),
+          onError: (_id, error) => errors.push(error instanceof Error ? error.message : ''),
+        }),
+      ).toMatchObject({ retrying: 1 });
+      expect(errors).toEqual(['connection reset']);
+      expect(await artifactOf(releaseId, artifactId)).toMatchObject({ status: 'verifying' });
+      // The failed attempt's copy is gone, and the retry waits for its delay.
+      expect(await objectsOf(artifactId)).toEqual([`staging/${appId}/${releaseId}/${artifactId}`]);
+      expect(await harness.verifyArtifacts()).toMatchObject({ finalized: 0 });
+      harness.clock.advance(31_000);
+      try {
+        expect(await harness.verifyArtifacts()).toMatchObject({ finalized: 1 });
+      } finally {
+        harness.clock.reset();
+      }
     });
 
     it('lets a draft drop a wrong artifact and upload it again', async () => {
@@ -802,7 +1007,10 @@ describeIntegration('M2 releases, artifacts and signed publishing (HTTP + Postgr
       'user:signing_key.revoked',
       'api_key:release.created',
       'api_key:artifact.upload_prepared',
-      'api_key:artifact.finalized',
+      'api_key:artifact.verification_requested',
+      'system:artifact.finalized',
+      'system:artifact.rejected',
+      'api_key:artifact.rejected',
       'api_key:artifact.deleted',
       'api_key:release.published',
       'api_key:release.promoted',

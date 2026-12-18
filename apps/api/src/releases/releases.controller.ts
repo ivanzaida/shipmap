@@ -9,6 +9,7 @@ import {
   Patch,
   Post,
   Query,
+  Res,
 } from '@nestjs/common';
 import {
   CreateReleaseRequestSchema,
@@ -24,6 +25,7 @@ import {
   type PrepareArtifactUploadResponse,
   type Release,
 } from '@shipmap/contracts';
+import type { Response } from 'express';
 import { CurrentCaller, type Caller } from '../auth/current.decorator';
 import { uuidParam } from '../common/uuid.pipe';
 import { parseInput } from '../common/validation';
@@ -95,13 +97,16 @@ export class ReleasesController {
     );
   }
 
+  /** 200 when the artifact is finalized, 202 while the worker verifies it (ADR 0015). */
   @Post('artifacts/:artifactId/finalize')
-  @HttpCode(HttpStatus.OK)
-  finalize(
+  async finalize(
     @CurrentCaller() caller: Caller,
     @Param('artifactId', uuidParam('artifactId')) artifactId: string,
+    @Res({ passthrough: true }) response: Response,
   ): Promise<Artifact> {
-    return this.artifacts.finalize(caller, artifactId);
+    const artifact = await this.artifacts.finalize(caller, artifactId);
+    response.status(artifact.status === 'finalized' ? HttpStatus.OK : HttpStatus.ACCEPTED);
+    return artifact;
   }
 
   @Delete('artifacts/:artifactId')

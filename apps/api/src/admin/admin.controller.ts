@@ -16,7 +16,7 @@ import {
   type AdminUser,
   type AdminUserDetail,
   type AdminUserSummary,
-  type AuditEntry,
+  type AdminAuditEntry,
   type DisableUserResponse,
   type Page,
 } from '@shipmap/contracts';
@@ -91,9 +91,9 @@ export class AdminController {
     return this.users.issuePasswordReset(actor, userId);
   }
 
-  /** Instance-level audit entries, newest first. */
+  /** Instance-level entries and those of deleted organizations, newest first. */
   @Get('audit')
-  audit(@CurrentActor() actor: Actor, @Query() query: unknown): Promise<Page<AuditEntry>> {
+  audit(@CurrentActor() actor: Actor, @Query() query: unknown): Promise<Page<AdminAuditEntry>> {
     return this.users.auditLog(actor, parseInput(AuditQuerySchema, query));
   }
 }

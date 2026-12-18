@@ -18,8 +18,13 @@ export const RegisterInstallationRequestSchema = z.object({
   packageType: PackageTypeSchema,
   currentVersion: VersionText,
   sdkVersion: SdkVersion.optional(),
-  /** Slug of a public channel to join; omitted means the default channel. */
+  /**
+   * Slug of a public channel to join; omitted means the default channel, or
+   * the enrollment token's channel when a token is sent.
+   */
   channel: z.string().min(2).max(63).optional(),
+  /** Enrollment token (`sme_…`) that places the installation in a private channel (ADR 0016). */
+  enrollmentToken: z.string().min(1).max(128).optional(),
 });
 export type RegisterInstallationRequest = z.infer<typeof RegisterInstallationRequestSchema>;
 

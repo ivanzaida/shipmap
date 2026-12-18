@@ -4,6 +4,7 @@ import {
   ApplicationEntity,
   ArtifactEntity,
   ChannelEntity,
+  EnrollmentTokenEntity,
   MembershipEntity,
   OrganizationEntity,
   ReleaseEntity,
@@ -215,6 +216,27 @@ export class AccessService {
       'Signing key',
     );
     return { ...access, signingKey };
+  }
+
+  /** Resolves an enrollment token's tenant through its application (ADR 0016). */
+  async requireEnrollmentToken(
+    principal: UserPrincipal,
+    tokenId: string,
+    permission: Permission,
+    manager: EntityManager = this.dataSource.manager,
+  ): Promise<ApplicationAccess & { enrollmentToken: EnrollmentTokenEntity }> {
+    const enrollmentToken = await manager.findOneBy(EnrollmentTokenEntity, { id: tokenId });
+    if (!enrollmentToken) {
+      throw ApiError.notFound('Enrollment token');
+    }
+    const access = await this.requireApplication(
+      principal,
+      enrollmentToken.applicationId,
+      permission,
+      manager,
+      'Enrollment token',
+    );
+    return { ...access, enrollmentToken };
   }
 
   async requireApiKey(

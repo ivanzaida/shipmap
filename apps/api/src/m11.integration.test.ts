@@ -426,6 +426,36 @@ describeIntegration('Instance administration and sessions (HTTP + PostgreSQL)', 
       );
     });
 
+    it('stops counting a deleted organization, whose history moves to the instance audit log', async () => {
+      const { id: oscarId, session: oscar } = await person('oscar@example.test');
+      const orgId = await createOrganization(oscar, 'oscar-solo');
+      const refused = await harness.as(root).post(`/v1/admin/users/${oscarId}/disable`).expect(409);
+      expect(refused.body).toMatchObject({ code: 'sole_owner' });
+
+      // While the organization exists its history stays with it.
+      const before = (await harness.as(root).get(`/v1/admin/audit?resourceId=${orgId}`).expect(200))
+        .body as { items: unknown[] };
+      expect(before.items).toEqual([]);
+
+      await harness.as(oscar).delete(`/v1/organizations/${orgId}?confirm=oscar-solo`).expect(200);
+      await harness.as(root).post(`/v1/admin/users/${oscarId}/disable`).expect(200);
+      const detail = (await harness.as(root).get(`/v1/admin/users/${oscarId}`).expect(200))
+        .body as { memberships: unknown[] };
+      expect(detail.memberships).toEqual([]);
+
+      const after = (await harness.as(root).get(`/v1/admin/audit?resourceId=${orgId}`).expect(200))
+        .body as { items: { action: string; organizationId: string | null }[] };
+      expect(after.items.map((entry) => [entry.action, entry.organizationId])).toEqual([
+        ['organization.deleted', orgId],
+        ['organization.created', orgId],
+      ]);
+      const own = (await harness.as(root).get(`/v1/admin/audit?resourceId=${oscarId}`).expect(200))
+        .body as { items: { action: string; organizationId: string | null }[] };
+      expect(own.items).toEqual([
+        expect.objectContaining({ action: 'user.disabled', organizationId: null }),
+      ]);
+    });
+
     it('revokes every session and refresh token, blocks sign-in and keeps history', async () => {
       const { id: erinId, session: first } = await person('erin@example.test');
       const second = await harness.login('erin@example.test');

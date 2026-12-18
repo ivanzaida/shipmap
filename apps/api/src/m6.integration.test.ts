@@ -78,7 +78,8 @@ describeIntegration('M6 automatic rollouts (HTTP + PostgreSQL + S3 + scheduler)'
         .expect(201)
     ).body as { artifact: { id: string }; upload: { url: string } };
     expect((await fetch(prepared.upload.url, { method: 'PUT', body: bytes })).status).toBe(200);
-    await ci().post(`/v1/artifacts/${prepared.artifact.id}/finalize`).expect(200);
+    await ci().post(`/v1/artifacts/${prepared.artifact.id}/finalize`).expect(202);
+    await harness.verifyArtifacts();
     const manifest = Buffer.from(
       canonicalJson({
         schema: 'shipmap.manifest.v1',

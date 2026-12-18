@@ -6,6 +6,15 @@ const config: WorkerEnv = {
   NODE_ENV: 'test',
   DATABASE_URL: 'postgresql://x:y@localhost:5432/z',
   REDIS_URL: 'redis://localhost:6379',
+  S3_ENDPOINT: 'http://localhost:9000',
+  S3_REGION: 'us-east-1',
+  S3_BUCKET: 'shipmap',
+  S3_ACCESS_KEY_ID: 'access',
+  S3_SECRET_ACCESS_KEY: 'secret',
+  S3_FORCE_PATH_STYLE: true,
+  ARTIFACT_VERIFICATION_INTERVAL_SECONDS: 2,
+  ARTIFACT_VERIFICATION_LEASE_SECONDS: 120,
+  ARTIFACT_VERIFICATION_RETRY_SECONDS: 30,
   TELEMETRY_RAW_RETENTION_DAYS: 30,
   UPDATE_ATTEMPT_RETENTION_DAYS: 120,
   RETENTION_INTERVAL_MINUTES: 60,
@@ -25,10 +34,16 @@ describe('RetentionJob', () => {
 
   it('passes the configured retention windows to the purge', async () => {
     const job = new RetentionJob(dataSource, config);
-    const purge = jest.fn().mockResolvedValue({ reportsDeleted: 3, attemptsDeleted: 1 });
+    const purge = jest
+      .fn()
+      .mockResolvedValue({ reportsDeleted: 3, attemptsDeleted: 1, offersDeleted: 2 });
     job.purge = purge;
     const now = new Date('2026-12-15T00:00:00Z');
-    await expect(job.runOnce(now)).resolves.toEqual({ reportsDeleted: 3, attemptsDeleted: 1 });
+    await expect(job.runOnce(now)).resolves.toEqual({
+      reportsDeleted: 3,
+      attemptsDeleted: 1,
+      offersDeleted: 2,
+    });
     expect(purge).toHaveBeenCalledWith(dataSource, { rawReportDays: 30, attemptDays: 120 }, now);
   });
 
@@ -38,7 +53,7 @@ describe('RetentionJob', () => {
     job.purge = jest.fn(
       () =>
         new Promise((resolve) => {
-          release = () => resolve({ reportsDeleted: 0, attemptsDeleted: 0 });
+          release = () => resolve({ reportsDeleted: 0, attemptsDeleted: 0, offersDeleted: 0 });
         }),
     );
     const first = job.runOnce();

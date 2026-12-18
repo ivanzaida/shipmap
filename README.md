@@ -23,7 +23,7 @@ artifacts or configure CI (see
 > **Status:** all MVP milestones (M0–M6) are implemented: the API (identity and
 > tenancy, releases and artifacts, client protocol, manual and automatic
 > rollouts with health gates, update telemetry and release metrics), the Rust
-> SDK, updater (Windows MSI and macOS adapters) and CLI, the dashboard, and operations
+> SDK, updater (Windows MSI, macOS and Linux adapters) and CLI, the dashboard, and operations
 > documentation. See [docs/operations.md](docs/operations.md) to run it. See [docs/implementation-status.md](docs/implementation-status.md)
 > for what exists, what was verified, and what is next.
 
@@ -136,7 +136,8 @@ Administrators use `/v1/admin`: list and inspect accounts
 them (`POST …/disable`, `POST …/enable`), grant and revoke the flag
 (`PUT` / `DELETE …/instance-admin`), issue a one-time password-reset token
 when email is off (`POST …/password-reset`, shown once, valid 1 hour) and read
-instance-level audit entries (`GET /v1/admin/audit`). Disabling revokes every
+instance-level audit entries and the history of deleted organizations
+(`GET /v1/admin/audit`). Disabling revokes every
 session and pending token but keeps memberships and history; it is refused
 for the only active owner of an organization (make someone else owner first)
 and for the last active administrator. `GET /v1/me` reports
@@ -178,7 +179,12 @@ Shipmap; Shipmap never builds anything (ADR 0007). With a CI API key
 2. `POST /v1/releases/:releaseId/artifacts/uploads` declares
    `{platform, arch, packageType, size, sha256}` and returns a presigned `PUT`
    URL; upload the file there, then `POST /v1/artifacts/:artifactId/finalize`.
-   The server recomputes size and SHA-256 itself.
+   Finalize checks the size and answers `202` with status `verifying`; the
+   worker then copies the upload, recomputes size and SHA-256 itself and marks
+   the artifact `finalized` or `rejected` with a `failureReason`. Poll
+   `GET /v1/releases/:releaseId` for the result
+   ([ADR 0015](docs/adr/0015-artifact-verification-in-worker.md)); the worker
+   must be running for artifacts to finalize.
 3. Publisher tooling builds the canonical manifest v1 and signs it with a
    private Ed25519 key whose public half an owner/admin registered at
    `POST /v1/applications/:appId/signing-keys` (format, key IDs and test
@@ -205,6 +211,16 @@ API and by database triggers.
   `POST /v1/client/updates/authorize` right before installing. Clients must
   verify the manifest with a pinned key and the artifact's SHA-256 before
   installing anything.
+- Private channels can take new installations directly with an enrollment
+  token (ADR 0016): an owner or admin creates one with
+  `POST /v1/channels/:channelId/enrollment-tokens` (`name`, optional
+  `expiresInDays` and `maxUses`; the `sme_…` token is shown once), lists them
+  with `GET /v1/applications/:appId/enrollment-tokens` and revokes them with
+  `POST /v1/enrollment-tokens/:id/revoke`. The SDK sends it at registration
+  from `ShipmapConfig::enrollment_token`. Registration is also capped per
+  application per day (`REGISTRATION_QUOTA_PER_APPLICATION_PER_DAY`); a
+  refused client gets 429 with `Retry-After` and the SDK backs off
+  (`SdkError::RegistrationDeferred`) without affecting startup.
 
 ## Automatic rollouts (M6)
 
@@ -285,6 +301,12 @@ or turn reporting off per application with
 deletes raw reports after `TELEMETRY_RAW_RETENTION_DAYS` (90) and attempts
 after `UPDATE_ATTEMPT_RETENTION_DAYS` (365).
 
+The server records its own offers, one row per installation and release
+(ADR 0016), and `GET /v1/applications/:appId/metrics/funnel` returns the
+offer → install funnel: installations offered a release in the window and how
+many of exactly those started, installed or only failed it. The dashboard does
+not show the funnel or enrollment tokens yet.
+
 ## Crash-reporting tools (ADR 0011)
 
 Shipmap does not collect crashes. It helps the crash tool you already run:
@@ -328,9 +350,17 @@ Webhooks go only to public `https` URLs unless the instance sets
   that no artifact row needs (abandoned uploads, stale staging copies, objects
   of rows that are gone); add `-- --apply` to delete them. See
   [docs/operations.md](docs/operations.md#reclaim-orphaned-storage).
+- Channels, applications and organizations can be deleted (ADR 0019):
+  immediately and for good, by owners and admins (organizations: owners only),
+  with the slug echoed as `?confirm=<slug>`. An application's objects are
+  removed from the bucket after its rows; the audit log is kept. See
+  [docs/operations.md](docs/operations.md#deleting-a-channel-application-or-organization-adr-0019).
 - Update reports are capped per application at
   `UPDATE_REPORT_QUOTA_PER_APPLICATION_PER_DAY` (default 500000 per 24 hours)
   in addition to the per-installation rate limit.
+- New installations are capped per application at
+  `REGISTRATION_QUOTA_PER_APPLICATION_PER_DAY` (default 50000 per 24 hours)
+  in addition to the per-IP registration rate limit (ADR 0016).
 
 ## Root commands
 
@@ -388,12 +418,22 @@ cargo test --workspace
   is synchronous (blocking with timeouts): call it from a background thread,
   or from `spawn_blocking` in an async application — never directly inside an
   async task. No async runtime is required. Pin the publisher's public key in
-  the application; never take keys from the server.
+  the application; never take keys from the server. The installation
+  credential is kept in `shipmap-state.json` in the data directory. With the
+  opt-in feature `os-credential-store` it goes to Windows Credential Manager,
+  the macOS Keychain or the Linux Secret Service instead, and an existing file
+  credential moves there on first use. If the store fails, the credential
+  stays in the file. `ShipmapClient::credential_storage()` reports where it
+  is, so the host can log a fallback (ADR 0017).
 - `shipmap-updater` — offer verification, bounded verified downloads and the
   installer adapters: Windows MSI (ADR 0010), and on macOS a signed `.app`
   bundle in a `zip` or `app-tar-gz` (replaced after the application exits,
   only if its code signature matches the installed bundle) or a signed `pkg`
-  opened in Installer (ADR 0013).
+  opened in Installer (ADR 0013), and on Linux an AppImage or a `tar-gz`
+  directory tree (replaced after the application exits) or a `deb` / `rpm`
+  installed by apt-get / dnf through `pkexec`, which asks the user to
+  authenticate (ADR 0014). Linux packages have no platform signature check;
+  the Shipmap manifest signature and SHA-256 are the only check.
 - `shipmap` CLI — post-build release operations for an external pipeline:
 
 ```bash
@@ -409,6 +449,15 @@ shipmap rollout start --channel <channelId> --release <id> --percentage 1000
 `release publish` signs digests computed from the local files. Add `--json` for
 machine-readable output; exit codes are 0 success, 2 usage, 3 rejected by
 Shipmap, 4 server/network, 5 local file or key error.
+
+The server verifies uploads in the worker (ADR 0015). `artifact upload` waits
+until its artifact is verified, and `release publish` waits until no artifact
+of the release is still verifying: they poll every `--poll-interval` seconds
+(default 2) for at most `--verify-timeout` seconds (default 900). A rejected
+artifact exits 3 with the reason as `code` (`digest_mismatch`,
+`size_mismatch`, `upload_missing`); verification that does not finish in time
+exits 4, and running the command again keeps waiting. `artifact upload
+--no-wait` returns as soon as verification is requested.
 
 The end-to-end suite (CLI publishes, SDK updates 1.0.0 → 2.0.0, tampered
 storage is rejected) runs with `TEST_RUST_E2E=1` in addition to the database
