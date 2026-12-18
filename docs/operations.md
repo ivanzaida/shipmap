@@ -43,8 +43,11 @@ row locks (`FOR UPDATE SKIP LOCKED`), never through Redis.
    action). Further administrators are best granted by an existing one with
    `PUT /v1/admin/users/:userId/instance-admin`.
 
-Production requirements: TLS in front of the API and dashboard, the API
-configured to see real client IPs behind the proxy (rate limits are per IP),
+Production requirements: TLS in front of the API and dashboard, `TRUST_PROXY`
+set to the proxy in front of the API so it sees real client IPs (rate limits
+are per IP; for one proxy on the same host `TRUST_PROXY=loopback`, for a proxy
+network a CIDR range such as `10.0.0.0/8`, or the hop count; `true` is
+refused because clients could then choose their own address),
 the dashboard host serving `index.html` for `/forgot-password`,
 `/reset-password` and `/activate` (single-page-app fallback; email links open
 them), `CORS_ORIGINS` limited to the dashboard origin, `S3_PUBLIC_ENDPOINT` set when

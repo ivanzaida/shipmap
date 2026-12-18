@@ -86,8 +86,10 @@ export async function bootstrapOwner(
           activationTokenHash: null,
           activationExpiresAt: null,
           // The person who set up the server is its first instance
-          // administrator (ADR 0018).
+          // administrator (ADR 0018), and the operator vouches for the
+          // address (ADR 0022).
           isInstanceAdmin: true,
+          emailVerifiedAt: new Date(),
         }),
       );
       const organization = await manager.save(

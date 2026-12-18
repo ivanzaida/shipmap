@@ -182,6 +182,42 @@ from this branch. On Windows the SIGTERM test makes the worker raise SIGTERM on
 itself (Windows cannot deliver it to another process); the real signal path
 runs only on Linux, in CI.
 
+## Completed after M6: fixes from the security review (2026-12-18)
+
+An independent read-only review (one high, three medium and five low
+findings) led to these fixes; the low findings remain open (see known gaps).
+
+- **Invitation takeover (high), ADR 0022.** An account must prove its mailbox
+  before a second organization can add it: `users.email_verified_at` is set by
+  an emailed activation or password reset, the bootstrap owner or an instance
+  administrator (`POST /v1/admin/users/:userId/verify-email`, Administration →
+  Confirm email…). Tokens shown to whoever added the member or issued by an
+  administrator do not count (`activation_token_disclosed`,
+  `password_reset_via_email`). Other organizations get 409
+  `account_unverified`. With email on, add and reissue no longer return the
+  activation token. Migration `AddEmailVerification1798300000000` treats
+  existing active accounts as proven and existing pending ones as disclosed.
+  Suite `m12-mailbox.integration.test.ts` (7 tests: the takeover with email
+  off, a disclosed pending account, administrator confirmation and its 403,
+  an administrator-issued reset is no proof, emailed activation and reset are,
+  no token in responses with email on); removing the rule fails 4 of them.
+- **Per-IP limits behind a proxy (medium).** `TRUST_PROXY` (`false` by
+  default, a hop count, or addresses, CIDR ranges and `loopback` /
+  `linklocal` / `uniquelocal`; `true` refused) sets Express `trust proxy`.
+  Tests: environment parsing and `trust-proxy.test.ts` (ignored without a
+  trusted proxy, taken from a trusted one, spoofed leftmost entries ignored).
+- **Health gates from one installation (medium).** A stage sample is one
+  installation, by its latest outcome in the window, and only installations
+  the server offered the release (`update_offers`). Two new scheduler tests:
+  50 attempts from one installation hold, and 20 installations never offered
+  the release hold.
+- **deb/rpm swap before the root install (medium), ADR 0014 amended.**
+  `pkexec` runs a fixed root helper that copies the package into a
+  root-only directory, checks the signed SHA-256 and installs the copy; a
+  mismatch exits 73 and is reported as `DigestMismatch`. The helper's tests
+  (installs the checked copy, refuses a swapped file before the package
+  manager runs) passed on Linux (WSL Debian 12), with the whole updater suite.
+
 ## Completed after M6: dashboard for instance administration, sessions and rollout plan edits
 
 - **Instance pages** live under `/-/` (no organization slug can start with
@@ -1528,6 +1564,14 @@ branches (ADRs 0014–0017, 0019, 0021); items fixed since M6 were removed.
   channel head.
 - Audit log: filtering by application or time range exists in the API
   (ADR 0020) but the dashboard does not offer it yet.
+
+- Open from the security review (low): the Windows MSI adapter starts
+  `msiexec.exe` by name and msiexec re-reads the file after re-verification,
+  and the threat model's claim that Windows enforces the MSI's Authenticode
+  signature is unverified; invitation email, unauthenticated activation and
+  reset completion (Argon2 before the token lookup) and webhook pings have no
+  rate limit; the macOS `pkg` adapter does not compare the signer with the
+  installed application's team.
 
 **Accepted behavior to keep in mind**
 

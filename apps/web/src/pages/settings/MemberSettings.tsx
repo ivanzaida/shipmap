@@ -134,7 +134,10 @@ export function MemberSettings({
         ActivationTokenResponseSchema,
       ),
     [['members', orgId]],
-    (result) => setActivation({ result, reissued: true }),
+    (result) =>
+      result.activationToken
+        ? setActivation({ result, reissued: true })
+        : toast(`We emailed ${result.member.email} a new invitation; the old link stops working.`),
   );
 
   const isSelf = (member: Member) => member.userId === currentUserId;
@@ -449,7 +452,7 @@ function AddMemberDialog({
           />
           <Note icon={<Info size={14} />}>
             {emailEnabled
-              ? 'If the email has no account, Shipmap creates one and emails them an invitation; you also get the activation token once.'
+              ? 'If the email has no account, Shipmap creates one and emails them an invitation with the activation link; only they get it.'
               : 'If the email has no account, Shipmap creates one and gives you a one-time activation token.'}
           </Note>
           <MutationError error={add.error} />

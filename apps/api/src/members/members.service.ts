@@ -111,6 +111,17 @@ export class MembersService {
         if (existing) {
           throw ApiError.conflict('already_member', 'User is already a member');
         }
+        // ADR 0022: an account joins another organization only if its owner
+        // proved the mailbox, or it is pending with a token nobody but the
+        // mailbox has seen. Otherwise whoever added the address first (and
+        // got the token) could hold this organization's role.
+        const untouchedPending = user.status === 'pending' && !user.activationTokenDisclosed;
+        if (!user.emailVerifiedAt && !untouchedPending) {
+          throw ApiError.conflict(
+            'account_unverified',
+            'This address has an account whose owner has not confirmed the mailbox yet. They can confirm it by resetting their password by email, or an instance administrator can confirm it.',
+          );
+        }
       } else {
         activationToken = generateSecret();
         activationExpiresAt = new Date(now.getTime() + ACTIVATION_TTL_MS);
@@ -179,8 +190,13 @@ export class MembersService {
 
       const response: AddMemberResponse = { member: toMember(membership, user), emailQueued };
       if (activationToken && activationExpiresAt) {
-        response.activationToken = activationToken;
         response.activationExpiresAt = activationExpiresAt.toISOString();
+        // With email on the token goes only to the mailbox, so activating
+        // proves the address; otherwise it is shown here once (ADR 0022).
+        if (!emailQueued) {
+          response.activationToken = activationToken;
+          await manager.update(UserEntity, { id: user.id }, { activationTokenDisclosed: true });
+        }
       }
       return response;
     });
@@ -309,9 +325,15 @@ export class MembersService {
             expiresAt: activationExpiresAt,
           }),
       );
+      // Same rule as adding (ADR 0022): emailed tokens are not shown here.
+      await manager.update(
+        UserEntity,
+        { id: saved.id },
+        { activationTokenDisclosed: !emailQueued },
+      );
       return {
         member: toMember(membership, saved),
-        activationToken,
+        ...(emailQueued ? {} : { activationToken }),
         activationExpiresAt: activationExpiresAt.toISOString(),
         emailQueued,
       };

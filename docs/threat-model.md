@@ -59,13 +59,27 @@ publish, promote, revoke), manual rollouts and the public client protocol
   every other session; users can also revoke their other sessions directly.
   There is no email-based reset, so there is no reset-token flow to attack
   (superseded by ADR 0012 and ADR 0018 below).
-- Login rate limiting is per account and per client IP in Redis. Behind a
-  reverse proxy, the API must be configured to see real client IPs before the
-  per-IP limit is meaningful; without Redis, login fails closed.
+- Login rate limiting is per account and per client IP in Redis; without
+  Redis, login fails closed. Behind a reverse proxy every request would come
+  from the proxy's address, so one client could exhaust a per-IP limit for
+  everyone: `TRUST_PROXY` names the proxies (hop count, addresses, CIDR ranges)
+  whose `X-Forwarded-For` the API believes. It defaults to `false` (the socket
+  address is the client), and `true` is refused because it would let any
+  client choose its own address.
 - Activation tokens and API-key secrets are returned once in API responses;
   delivering activation tokens to users is an out-of-band operator task.
 - Adding a member by email reveals to org admins whether that email already has
   an account on the instance.
+- Accounts are instance-wide, so an account must prove its mailbox before a
+  second organization can add it (ADR 0022). Otherwise anyone could create an
+  organization, add a victim's address, activate the account with the token
+  returned to them, and hold the role the victim's organization later grants
+  that address. Proof is an emailed activation or password-reset token being
+  used, the bootstrap owner, or an instance administrator's explicit
+  confirmation; tokens shown to whoever added the member, or issued by an
+  administrator, do not count. With email on, activation tokens are no longer
+  returned to the person adding the member. Accounts existing before ADR 0022
+  were treated as proven.
 - Bootstrap is disabled by a database row, not a configuration flag; restoring
   a database backup taken before bootstrap would re-enable it.
 
@@ -140,8 +154,12 @@ publish, promote, revoke), manual rollouts and the public client protocol
   or into `tar`'s input, so the installed bytes are exactly the verified ones;
   a `tar-gz` must hold one top-level directory and GNU tar refuses `..`
   members. `deb` / `rpm` packages are installed as root only through `pkexec`
-  after the user authenticates, never silently, with apt's `--no-remove`; the
-  package manager reads the file after re-verification, as for MSI. The swap
+  after the user authenticates, never silently, with apt's `--no-remove`. The
+  user's download directory is writable by anything running as the user, so
+  `pkexec` runs a fixed root helper that copies the package into a fresh
+  directory only root can write, checks the copy against the signed SHA-256
+  and installs that copy: replacing the download while the authentication
+  dialog is open installs nothing (the helper exits 73). The swap
   helper is a fixed `/bin/sh` script with quoted positional parameters, and
   nothing is swapped into a directory the user cannot write.
 - The installation credential is stored in an app-scoped file (ADR 0010)
@@ -180,9 +198,13 @@ publish, promote, revoke), manual rollouts and the public client protocol
   with re-checked state; concurrent workers, retries and restarts cannot
   advance a rollout twice, and revocation serializes with evaluation through
   the release lock.
-- Health gates use update telemetry, which clients can falsify. A malicious or
-  buggy client fleet can hold a rollout (no data) or pause it (fake failures),
-  and many fake successes could let a bad release advance. Gates are
+- Health gates use update telemetry, which clients can falsify. Each
+  installation counts once per stage, by its latest outcome, and only if the
+  server offered it the release (`update_offers`), so one installation in the
+  cohort cannot outweigh others by inventing thousands of attempts. A
+  malicious or buggy fleet of many installations can still hold a rollout (no
+  data) or pause it (fake failures), and many fake successes could let a bad
+  release advance. Gates are
   operational guardrails, never authorization; keep minimum durations and
   human review for high-risk releases.
 - A manual advance past the gates is possible for publishers and CI keys with
@@ -224,8 +246,10 @@ publish, promote, revoke), manual rollouts and the public client protocol
 
 - Email is optional; with it off, no account email exists and none of the
   controls below apply. Recipients are only Shipmap accounts at their own
-  address; nothing is sent to addresses typed by anyone else, and emails carry
-  no tracking pixels or redirect links.
+  address, except invitations, which go to the address an owner or admin
+  types; emails carry no tracking pixels or redirect links. Invitations have no
+  per-organization rate limit yet, so an organization owner can make the
+  instance send invitation email to arbitrary addresses (residual).
 - Password-reset tokens are 256-bit, stored only as a SHA-256 hash, valid for
   1 hour, single use, replaced by a newer request and voided by a password
   change in Account. Completing a reset revokes every session of the account

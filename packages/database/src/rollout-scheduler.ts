@@ -267,7 +267,15 @@ async function apply(
   }
 }
 
-/** Health of the current stage, from the update-attempt projection only. */
+/**
+ * Health of the current stage, from the update-attempt projection only.
+ *
+ * Reports are untrusted input (ADR 0006), so a sample is one installation,
+ * not one attempt: each installation counts once, by its latest outcome in
+ * the window, and only if the server itself offered it this release
+ * (`update_offers`, ADR 0016). One installation sending thousands of
+ * invented attempts therefore weighs as much as any other.
+ */
 async function stageHealth(
   manager: EntityManager,
   rollout: RolloutEntity,
@@ -278,12 +286,31 @@ async function stageHealth(
   const windowStart = healthWindowStart({ policy, stageEnteredAt, now });
   const [counts, latest] = await Promise.all([
     manager.query(
-      `SELECT
-         count(*) FILTER (WHERE outcome IS NOT NULL AND outcome_at >= $2 AND outcome_at <= $3) AS terminal,
-         count(*) FILTER (WHERE outcome = 'failed' AND outcome_at >= $2 AND outcome_at <= $3) AS failed,
-         count(*) FILTER (WHERE outcome IS NULL AND first_occurred_at >= $4 AND last_occurred_at < $5) AS overdue
-       FROM update_attempts WHERE rollout_id = $1`,
-      [rollout.id, windowStart, now, stageEnteredAt, new Date(now.getTime() - OVERDUE_MS)],
+      `WITH offered AS (
+         SELECT a.* FROM update_attempts a
+          WHERE a.rollout_id = $1
+            AND EXISTS (SELECT 1 FROM update_offers o
+                         WHERE o.installation_id = a.installation_id AND o.release_id = $6)
+       ),
+       latest AS (
+         SELECT DISTINCT ON (installation_id) installation_id, outcome
+           FROM offered
+          WHERE outcome IS NOT NULL AND outcome_at >= $2 AND outcome_at <= $3
+          ORDER BY installation_id, outcome_at DESC
+       )
+       SELECT
+         (SELECT count(*) FROM latest) AS terminal,
+         (SELECT count(*) FROM latest WHERE outcome = 'failed') AS failed,
+         (SELECT count(DISTINCT installation_id) FROM offered
+           WHERE outcome IS NULL AND first_occurred_at >= $4 AND last_occurred_at < $5) AS overdue`,
+      [
+        rollout.id,
+        windowStart,
+        now,
+        stageEnteredAt,
+        new Date(now.getTime() - OVERDUE_MS),
+        rollout.releaseId,
+      ],
     ) as Promise<{ terminal: string; failed: string; overdue: string }[]>,
     manager.query(
       `SELECT max(received_at) AS latest FROM update_attempt_reports

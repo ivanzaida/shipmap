@@ -38,6 +38,11 @@ impl VerifiedArtifact {
     pub fn package_type(&self) -> &str {
         &self.package_type
     }
+    /// The signed SHA-256 (lowercase hex), for installers that verify a copy
+    /// of their own, such as the Linux package adapter's root helper.
+    pub(crate) fn sha256(&self) -> &str {
+        &self.sha256
+    }
 
     /// Re-hashes the file right before installation, so a file replaced on
     /// disk after download is never handed to an installer.

@@ -55,6 +55,32 @@ if [ -n "$relaunch" ]; then "$relaunch" </dev/null >/dev/null 2>&1 & fi
 exit 0
 "#;
 
+/// The root helper the package adapter runs through `pkexec`. Like the swap
+/// script it is fixed: every value is a positional parameter, only expanded in
+/// double quotes. It copies the package into a fresh directory only root can
+/// write, checks the copy against the signed SHA-256 and installs that copy,
+/// so replacing the user's download while the authentication dialog is open
+/// installs nothing.
+///
+/// `$1` the downloaded package, `$2` its signed SHA-256 (lowercase hex),
+/// `$3` the file suffix the package manager expects (`.deb` or `.rpm`), then
+/// the package manager and its options; the copy's path is appended to them.
+pub const PACKAGE_INSTALL_SCRIPT: &str = r#"src=$1; sum=$2; suffix=$3
+shift 3
+umask 077
+dir=$(/usr/bin/mktemp -d /var/tmp/shipmap-install.XXXXXXXXXX) || exit 70
+trap '/bin/rm -rf -- "$dir"' EXIT
+copy="$dir/package$suffix"
+/bin/cp -- "$src" "$copy" || exit 71
+actual=$(/usr/bin/sha256sum -- "$copy") || exit 72
+actual=${actual%% *}
+if [ "$actual" != "$sum" ]; then exit 73; fi
+"$@" "$copy"
+"#;
+
+/// Exit code of the root helper when the copy does not match the signed digest.
+pub const PACKAGE_DIGEST_MISMATCH: i32 = 73;
+
 /// Replaces the installed AppImage file with a verified `appimage` artifact.
 #[derive(Debug, Clone)]
 pub struct LinuxAppImageAdapter {
@@ -260,10 +286,25 @@ pub struct LinuxPackageAdapter;
 
 impl LinuxPackageAdapter {
     /// The exact program and arguments for a package type, or `None` if this
-    /// adapter does not install that type. `package` must be absolute, so
-    /// the package manager treats it as a file and never as an option.
-    pub fn command(package_type: &str, package: &Path) -> Option<Invocation> {
-        let arguments: &[&str] = match package_type {
+    /// adapter does not install that type: `pkexec` runs the fixed root
+    /// helper with the package, its signed SHA-256 and the package manager.
+    /// `package` must be absolute.
+    pub fn command(package_type: &str, package: &Path, sha256: &str) -> Option<Invocation> {
+        let (suffix, manager) = Self::manager(package_type)?;
+        let mut arguments: Vec<OsString> = [SH, "-c", PACKAGE_INSTALL_SCRIPT, "shipmap-install"]
+            .iter()
+            .map(OsString::from)
+            .collect();
+        arguments.push(package.as_os_str().to_owned());
+        arguments.push(OsString::from(sha256));
+        arguments.push(OsString::from(suffix));
+        arguments.extend(manager.iter().map(OsString::from));
+        Some((OsString::from(PKEXEC), arguments))
+    }
+
+    /// The suffix and package-manager command for a package type.
+    fn manager(package_type: &str) -> Option<(&'static str, &'static [&'static str])> {
+        let manager: &'static [&'static str] = match package_type {
             // --no-remove aborts rather than remove other packages; the
             // dpkg options keep locally changed configuration files without
             // prompting.
@@ -281,9 +322,14 @@ impl LinuxPackageAdapter {
             "rpm" => &[DNF, "install", "--assumeyes"],
             _ => return None,
         };
-        let mut arguments: Vec<OsString> = arguments.iter().map(OsString::from).collect();
-        arguments.push(package.as_os_str().to_owned());
-        Some((OsString::from(PKEXEC), arguments))
+        Some((
+            if package_type == "deb" {
+                ".deb"
+            } else {
+                ".rpm"
+            },
+            manager,
+        ))
     }
 }
 
@@ -310,16 +356,23 @@ impl PlatformAdapter for LinuxPackageAdapter {
             return Err(InstallError::MissingTool(manager_name));
         }
         let package = fs::canonicalize(artifact.path())?;
-        let invocation = Self::command(artifact.package_type(), &package).ok_or_else(|| {
-            InstallError::WrongPackageType {
+        let invocation = Self::command(artifact.package_type(), &package, artifact.sha256())
+            .ok_or_else(|| InstallError::WrongPackageType {
                 expected: "deb or rpm",
                 actual: artifact.package_type().to_owned(),
-            }
-        })?;
+            })?;
         // pkexec exits with 126 when the user dismisses the authentication
-        // dialog and 127 when authorization is refused.
-        run("pkexec", invocation)?;
-        Ok(())
+        // dialog and 127 when authorization is refused; the helper exits with
+        // PACKAGE_DIGEST_MISMATCH when the file changed after reverify().
+        match run("pkexec", invocation) {
+            Err(InstallError::Tool {
+                code: Some(PACKAGE_DIGEST_MISMATCH),
+                ..
+            }) => Err(InstallError::Verification(
+                crate::error::UpdateError::DigestMismatch,
+            )),
+            other => other.map(|_| ()),
+        }
     }
 }
 
@@ -503,43 +556,54 @@ mod tests {
     }
 
     #[test]
-    fn installs_packages_through_pkexec_with_separate_arguments() {
+    fn installs_packages_through_a_verifying_root_helper() {
         let package = Path::new("/data/shipmap-x.deb");
+        let sum = "ab".repeat(32);
+        let (program, args) =
+            strings(&LinuxPackageAdapter::command("deb", package, &sum).expect("deb"));
+        assert_eq!(program, "/usr/bin/pkexec");
         assert_eq!(
-            strings(&LinuxPackageAdapter::command("deb", package).expect("deb")),
-            (
-                "/usr/bin/pkexec".into(),
-                vec![
-                    "/usr/bin/apt-get".into(),
-                    "install".into(),
-                    "--yes".into(),
-                    "--no-remove".into(),
-                    "-o".into(),
-                    "Dpkg::Options::=--force-confdef".into(),
-                    "-o".into(),
-                    "Dpkg::Options::=--force-confold".into(),
-                    "/data/shipmap-x.deb".into(),
-                ]
-            )
+            args,
+            [
+                "/bin/sh",
+                "-c",
+                PACKAGE_INSTALL_SCRIPT,
+                "shipmap-install",
+                "/data/shipmap-x.deb",
+                sum.as_str(),
+                ".deb",
+                "/usr/bin/apt-get",
+                "install",
+                "--yes",
+                "--no-remove",
+                "-o",
+                "Dpkg::Options::=--force-confdef",
+                "-o",
+                "Dpkg::Options::=--force-confold",
+            ]
+        );
+        let (_, rpm) = strings(
+            &LinuxPackageAdapter::command("rpm", Path::new("/data/shipmap-x.rpm"), &sum)
+                .expect("rpm"),
         );
         assert_eq!(
-            strings(
-                &LinuxPackageAdapter::command("rpm", Path::new("/data/shipmap-x.rpm"))
-                    .expect("rpm")
-            ),
-            (
-                "/usr/bin/pkexec".into(),
-                vec![
-                    "/usr/bin/dnf".into(),
-                    "install".into(),
-                    "--assumeyes".into(),
-                    "/data/shipmap-x.rpm".into(),
-                ]
-            )
+            rpm[4..],
+            [
+                "/data/shipmap-x.rpm",
+                sum.as_str(),
+                ".rpm",
+                "/usr/bin/dnf",
+                "install",
+                "--assumeyes"
+            ]
         );
         for other in ["appimage", "tar-gz", "msi", "pkg", "zip"] {
-            assert!(LinuxPackageAdapter::command(other, package).is_none());
+            assert!(LinuxPackageAdapter::command(other, package, &sum).is_none());
         }
+        // The script reads each value once, into a variable, and installs
+        // only the checked copy.
+        assert!(PACKAGE_INSTALL_SCRIPT.contains(r#"if [ "$actual" != "$sum" ]; then exit 73; fi"#));
+        assert!(PACKAGE_INSTALL_SCRIPT.ends_with("\"$@\" \"$copy\"\n"));
     }
 
     #[test]
@@ -869,6 +933,58 @@ mod tests {
             );
             assert!(!backup.exists());
             assert!(!staging.exists());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    mod package_helper {
+        use super::*;
+        use sha2::{Digest, Sha256};
+        use std::process::Command;
+
+        fn hex(bytes: &[u8]) -> String {
+            Sha256::digest(bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        }
+
+        /// Runs the root helper as the current user, with `/bin/cp` standing
+        /// in for the package manager so the "installed" copy can be checked.
+        fn helper(package: &Path, sum: &str, installed: &Path) -> std::process::ExitStatus {
+            Command::new(SH)
+                .args(["-c", PACKAGE_INSTALL_SCRIPT, "shipmap-install"])
+                .arg(package)
+                .arg(sum)
+                .arg(".deb")
+                .args(["/bin/sh", "-c", r#"/bin/cp -- "$1" "$0""#])
+                .arg(installed)
+                .status()
+                .expect("run helper")
+        }
+
+        #[test]
+        fn installs_the_checked_copy() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let package = dir.path().join("shipmap-x.deb");
+            std::fs::write(&package, b"genuine package").expect("write");
+            let installed = dir.path().join("installed");
+            assert!(helper(&package, &hex(b"genuine package"), &installed).success());
+            assert_eq!(
+                std::fs::read(&installed).expect("installed"),
+                b"genuine package"
+            );
+        }
+
+        #[test]
+        fn refuses_a_package_replaced_after_verification() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let package = dir.path().join("shipmap-x.deb");
+            std::fs::write(&package, b"swapped by an attacker").expect("write");
+            let installed = dir.path().join("installed");
+            let status = helper(&package, &hex(b"genuine package"), &installed);
+            assert_eq!(status.code(), Some(PACKAGE_DIGEST_MISMATCH));
+            assert!(!installed.exists(), "nothing reaches the package manager");
         }
     }
 }

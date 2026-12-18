@@ -53,6 +53,7 @@ describeIntegration('automatic rollout scheduler (PostgreSQL, test clock)', () =
   let appId: string;
   let keyId: string;
   let installationId: string;
+  let homeChannelId: string;
   let version = 0;
 
   async function publishedRelease(): Promise<string> {
@@ -141,7 +142,29 @@ describeIntegration('automatic rollout scheduler (PostgreSQL, test clock)', () =
     return rows.map((row) => (row.reason ? `${row.decision}:${row.reason}` : row.decision));
   }
 
-  /** Terminal attempts for a rollout, with reports received at `receivedAt`. */
+  /** A fresh installation, optionally offered `releaseId` as the server records it. */
+  async function installation(offered: { releaseId: string; rolloutId: string } | null) {
+    const id = randomUUID();
+    await dataSource.query(
+      `INSERT INTO installations (id, application_id, organization_id, channel_id, credential_hash, platform, arch,
+         package_type, current_version) VALUES ($1, $2, $3, $4, $5, 'windows', 'x86_64', 'msi', '1.0.0')`,
+      [id, appId, orgId, homeChannelId, randomBytes(32).toString('hex')],
+    );
+    if (offered) {
+      await dataSource.query(
+        `INSERT INTO update_offers (installation_id, release_id, application_id, organization_id, rollout_id,
+           first_offered_at, last_offered_at) VALUES ($1, $2, $3, $4, $5, now(), now())`,
+        [id, offered.releaseId, appId, orgId, offered.rolloutId],
+      );
+    }
+    return id;
+  }
+
+  /**
+   * Terminal attempts for a rollout, each from its own installation that was
+   * offered the release, with reports received at `receivedAt`. `from` puts
+   * them all on one given installation instead.
+   */
   async function attempts(
     rolloutId: string,
     releaseId: string,
@@ -149,10 +172,12 @@ describeIntegration('automatic rollout scheduler (PostgreSQL, test clock)', () =
     failed: number,
     outcomeAt: Date,
     receivedAt = outcomeAt,
+    from?: string,
   ) {
     for (let i = 0; i < succeeded + failed; i += 1) {
       const attemptId = randomUUID();
       const outcome = i < failed ? 'failed' : 'succeeded';
+      const installationId = from ?? (await installation({ releaseId, rolloutId }));
       await dataSource.query(
         `INSERT INTO update_attempts (installation_id, attempt_id, application_id, organization_id, release_id,
            rollout_id, last_state, outcome, outcome_at, source_version, first_occurred_at, last_occurred_at)
@@ -230,6 +255,7 @@ describeIntegration('automatic rollout scheduler (PostgreSQL, test clock)', () =
       `INSERT INTO channels (application_id, slug, name) VALUES ($1, 'install-home', 'h') RETURNING id`,
       [appId],
     );
+    homeChannelId = channel;
     installationId = randomUUID();
     await dataSource.query(
       `INSERT INTO installations (id, application_id, organization_id, channel_id, credential_hash, platform, arch,
@@ -305,6 +331,31 @@ describeIntegration('automatic rollout scheduler (PostgreSQL, test clock)', () =
     const { rolloutId, releaseId } = await rollout(gated, { enteredAt: at(0) });
     // Plenty of data, but all before the stage began.
     await attempts(rolloutId, releaseId, 50, 0, at(-60));
+    expect(await runDueRollouts(dataSource, at(HOUR))).toMatchObject({ held: 1 });
+  });
+
+  it('counts one installation once, however many attempts it reports', async () => {
+    const { rolloutId, releaseId } = await rollout(gated);
+    // A single installation inventing 50 successes is one sample, not fifty.
+    const lone = await installation({ releaseId, rolloutId });
+    await attempts(rolloutId, releaseId, 50, 0, at(HOUR - 60), at(HOUR - 60), lone);
+    expect(await runDueRollouts(dataSource, at(HOUR))).toMatchObject({ held: 1 });
+    expect(await decisions(rolloutId)).toEqual(['held:insufficient_data']);
+  });
+
+  it('ignores installations the server never offered the release to', async () => {
+    const { rolloutId, releaseId } = await rollout(gated);
+    for (let i = 0; i < 20; i += 1) {
+      await attempts(
+        rolloutId,
+        releaseId,
+        1,
+        0,
+        at(HOUR - 60),
+        at(HOUR - 60),
+        await installation(null),
+      );
+    }
     expect(await runDueRollouts(dataSource, at(HOUR))).toMatchObject({ held: 1 });
   });
 

@@ -6,9 +6,15 @@ import type { ApiEnv } from './config/env';
 import { requestIdMiddleware } from './common/request-id.middleware';
 
 /** Shared HTTP configuration for the server and for HTTP-level tests. */
-export function configureApp(app: INestApplication, env: Pick<ApiEnv, 'CORS_ORIGINS'>): void {
+export function configureApp(
+  app: INestApplication,
+  env: Pick<ApiEnv, 'CORS_ORIGINS' | 'TRUST_PROXY'>,
+): void {
   const express = app as NestExpressApplication;
   express.disable('x-powered-by');
+  // Per-IP limits use request.ip; behind a reverse proxy only the proxies
+  // named here may set it through X-Forwarded-For.
+  express.set('trust proxy', env.TRUST_PROXY);
   express.use(requestIdMiddleware);
   // Incoming webhooks (ADR 0011) keep the raw bytes, whatever the content
   // type, for signature checks; the JSON parser then skips those requests.

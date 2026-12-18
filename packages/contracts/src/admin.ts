@@ -40,6 +40,12 @@ export const AdminUserSchema = z.object({
   instanceAdmin: z.boolean(),
   createdAt: z.iso.datetime(),
   disabledAt: z.iso.datetime().nullable(),
+  /**
+   * Whether control of the address was shown (ADR 0022). Another
+   * organization can add an unproven account only while it is pending with a
+   * token nobody but the mailbox has seen.
+   */
+  emailVerified: z.boolean(),
 });
 export type AdminUser = z.infer<typeof AdminUserSchema>;
 

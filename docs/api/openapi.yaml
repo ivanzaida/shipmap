@@ -389,6 +389,25 @@ paths:
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
+  /v1/admin/users/{userId}/verify-email:
+    parameters: [{ $ref: '#/components/parameters/UserId' }]
+    post:
+      operationId: adminVerifyEmail
+      summary: Confirm that the address belongs to the account holder (instance administrator)
+      description: |
+        For instances without email (ADR 0022): lets other organizations add
+        the account. Idempotent; audited as `user.email_verified`. 409
+        `user_not_active` for pending or disabled accounts.
+      responses:
+        '200':
+          description: The account, now with `emailVerified`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminUser' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
   /v1/admin/users/{userId}/password-reset:
     parameters: [{ $ref: '#/components/parameters/UserId' }]
     post:
@@ -545,7 +564,16 @@ paths:
     post:
       operationId: addMember
       summary: Add a member (owner/admin)
-      description: Adds an existing account, or creates a pending account and returns a one-time activation token (valid 7 days) to deliver out of band. Only owners may grant the owner role (403 cannot_grant_owner).
+      description: |
+        Adds an existing account, or creates a pending account with a one-time
+        activation token (valid 7 days). With email on, the token goes only to
+        the member's mailbox; with email off it is returned here once to
+        deliver out of band (ADR 0022). Only owners may grant the owner role
+        (403 cannot_grant_owner). 409 already_member; 409 account_unverified
+        when the address belongs to an account whose mailbox is not proven
+        (activated with a token someone else saw, or pending with such a
+        token): the person resets their password by email, or an instance
+        administrator confirms the address.
       requestBody:
         required: true
         content:
@@ -2994,7 +3022,8 @@ components:
       enum: [pending, active, disabled]
     AdminUser:
       type: object
-      required: [id, email, displayName, status, instanceAdmin, createdAt, disabledAt]
+      required:
+        [id, email, displayName, status, instanceAdmin, createdAt, disabledAt, emailVerified]
       properties:
         id: { type: string, format: uuid }
         email: { type: string }
@@ -3005,6 +3034,9 @@ components:
         disabledAt:
           type: [string, 'null']
           format: date-time
+        emailVerified:
+          type: boolean
+          description: Whether control of the address was shown (ADR 0022).
     AdminUserPage:
       type: object
       required: [items, nextCursor]
@@ -3160,12 +3192,13 @@ components:
         activationExpiresAt: { $ref: '#/components/schemas/Timestamp' }
     ActivationTokenResponse:
       type: object
-      required: [member, activationToken, activationExpiresAt, emailQueued]
+      required: [member, activationExpiresAt, emailQueued]
       properties:
         emailQueued: { type: boolean, description: Whether a new invitation email was queued. }
         member: { $ref: '#/components/schemas/Member' }
         activationToken:
-          { type: string, description: Shown once. The previous token stops working. }
+          type: string
+          description: Present only when email is off (ADR 0022). Shown once. The previous token stops working.
         activationExpiresAt: { $ref: '#/components/schemas/Timestamp' }
     UpdateMemberRequest:
       type: object

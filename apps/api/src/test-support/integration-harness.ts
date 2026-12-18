@@ -71,6 +71,7 @@ export function testConfig(overrides: Partial<ApiEnv> = {}): ApiEnv {
     WEBHOOK_ALLOW_PRIVATE_TARGETS: false,
     WEBHOOK_ALLOW_INSECURE_HTTP: false,
     CORS_ORIGINS: [],
+    TRUST_PROXY: false,
     JWT_ACCESS_SECRET: 'integration-test-access-secret-0123456789',
     ACCESS_TOKEN_TTL_SECONDS: 900,
     REFRESH_TOKEN_TTL_SECONDS: 3600,
@@ -157,7 +158,7 @@ export async function startHarness(config: ApiEnv = testConfig()): Promise<Harne
     .useValue(clock)
     .compile();
   const app = moduleRef.createNestApplication<NestExpressApplication>({ bodyParser: false });
-  configureApp(app, { CORS_ORIGINS: [] });
+  configureApp(app, { CORS_ORIGINS: [], TRUST_PROXY: config.TRUST_PROXY });
   await app.init();
   const server = app.getHttpServer() as Server;
   const dataSource = app.get<DataSource>(DATA_SOURCE);
@@ -186,6 +187,8 @@ export async function startHarness(config: ApiEnv = testConfig()): Promise<Harne
           status: 'active',
           activationTokenHash: null,
           activationExpiresAt: null,
+          // An established account, as after an emailed activation (ADR 0022).
+          emailVerifiedAt: new Date(),
         }),
       );
       return user.id;

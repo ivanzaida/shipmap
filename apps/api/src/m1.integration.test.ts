@@ -556,7 +556,16 @@ describeIntegration('M1 identity, tenancy and access control (HTTP + PostgreSQL)
         .post(`/v1/organizations/${orgA}/members`, { email: 'shared@example.test', role: 'viewer' })
         .expect(201);
       const userId = (added.body as { member: { userId: string } }).member.userId;
-      // Tenant B adds the same pending account; it gets no token.
+      // Email is off, so A saw the token: B cannot add the account at all (ADR 0022).
+      const unproven = await as(bob)
+        .post(`/v1/organizations/${orgB}/members`, { email: 'shared@example.test', role: 'admin' })
+        .expect(409);
+      expect(unproven.body).toMatchObject({ code: 'account_unverified' });
+
+      // Had the token only been emailed, B could add the pending account; it gets no token.
+      await dataSource.query(`UPDATE users SET activation_token_disclosed = false WHERE id = $1`, [
+        userId,
+      ]);
       const inB = await as(bob)
         .post(`/v1/organizations/${orgB}/members`, { email: 'shared@example.test', role: 'admin' })
         .expect(201);

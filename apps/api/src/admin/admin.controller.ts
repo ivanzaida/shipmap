@@ -81,6 +81,16 @@ export class AdminController {
     return this.users.setInstanceAdmin(actor, userId, false);
   }
 
+  /** Confirms the address belongs to the account holder (ADR 0022). */
+  @Post('users/:userId/verify-email')
+  @HttpCode(HttpStatus.OK)
+  verifyEmail(
+    @CurrentActor() actor: Actor,
+    @Param('userId', uuidParam('userId')) userId: string,
+  ): Promise<AdminUser> {
+    return this.users.verifyEmail(actor, userId);
+  }
+
   /** Issues a one-time password-reset token, returned once. */
   @Post('users/:userId/password-reset')
   @HttpCode(HttpStatus.CREATED)

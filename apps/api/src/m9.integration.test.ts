@@ -89,8 +89,10 @@ describeIntegration('Email: invitations and password reset (HTTP + PostgreSQL)',
         .as(owner)
         .post(`/v1/organizations/${orgId}/members`, { email: 'Oleh@Example.test', role: 'analyst' })
         .expect(201);
-      const body = added.body as { activationToken: string; emailQueued: boolean };
+      const body = added.body as { activationToken?: string; emailQueued: boolean };
       expect(body.emailQueued).toBe(true);
+      // The token goes only to the mailbox (ADR 0022).
+      expect(body.activationToken).toBeUndefined();
 
       const [invitation, ...rest] = await queued('oleh@example.test');
       expect(rest).toHaveLength(0);
@@ -100,7 +102,6 @@ describeIntegration('Email: invitations and password reset (HTTP + PostgreSQL)',
       });
       expect(invitation?.body_text).toContain('as an analyst');
       const token = tokenIn(invitation?.body_text ?? '', '/activate');
-      expect(token).toBe(body.activationToken);
 
       await request(server)
         .post('/v1/auth/activate')

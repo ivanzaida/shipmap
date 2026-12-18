@@ -103,13 +103,20 @@ curl -s localhost:3000/v1/auth/login -H 'content-type: application/json' \
 Use the returned `accessToken` as `Authorization: Bearer …` on `/v1` routes and
 exchange the single-use `refreshToken` at `POST /v1/auth/refresh`. Owners and
 admins add members with `POST /v1/organizations/:orgId/members`; for an email
-without an account the response contains a one-time `activationToken` that the
-new user redeems at `POST /v1/auth/activate` (or under **Activate your account**
-on the dashboard's sign-in page) within 7 days. With email on (below) they also
-get an invitation email whose link opens that page with the token filled in. If it expires,
+without an account Shipmap creates a pending account with a one-time
+activation token that the new user redeems at `POST /v1/auth/activate` (or
+under **Activate your account** on the dashboard's sign-in page) within 7
+days. With email on (below) the token goes only to their mailbox, in an
+invitation email whose link opens that page with the token filled in; with
+email off the response contains it once (`activationToken`) to deliver out of
+band. If it expires,
 `POST /v1/organizations/:orgId/members/:userId/activation-token` issues a new
 one and the old one stops working; this is refused while the pending account
-also belongs to another organization. The full contract is in
+also belongs to another organization. An account can only be added by a
+further organization once its owner has proven the mailbox (ADR 0022: an
+emailed activation or password reset, or an instance administrator's
+`POST /v1/admin/users/:userId/verify-email`); otherwise the answer is 409
+`account_unverified`. The full contract is in
 [docs/api/openapi.yaml](docs/api/openapi.yaml). The dashboard's Settings tab
 does the same and shows each activation token once.
 
@@ -122,6 +129,10 @@ session. `GET /v1/me/sessions` lists the caller's live sessions (created, last
 used, expiry, the User-Agent sent at sign-in, which one is current; no IP is
 stored) and
 `DELETE /v1/me/sessions/:sessionId` signs one of them out.
+
+Behind a reverse proxy set `TRUST_PROXY` (for example `loopback`, a CIDR
+range or a hop count) so per-IP rate limits see real client addresses; see
+[docs/operations.md](docs/operations.md).
 
 ## Instance administrators (ADR 0018)
 

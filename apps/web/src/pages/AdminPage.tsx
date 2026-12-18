@@ -31,6 +31,7 @@ import { useInfiniteQuery } from '@tanstack/react-query';
 import {
   KeyRound,
   Lock,
+  MailCheck,
   LogOut,
   Search,
   ShieldCheck,
@@ -89,7 +90,8 @@ type Action =
   | { kind: 'disable'; user: AdminUserSummary }
   | { kind: 'reset'; user: AdminUserSummary }
   | { kind: 'grant'; user: AdminUserSummary }
-  | { kind: 'revoke'; user: AdminUserSummary };
+  | { kind: 'revoke'; user: AdminUserSummary }
+  | { kind: 'verify'; user: AdminUserSummary };
 
 /**
  * Administration · Users (ADR 0018): every account on the instance, for
@@ -294,6 +296,16 @@ export function AdminPage({
         />
       )}
       {action?.kind === 'reset' && <ResetLinkDialog user={action.user} onClose={close} />}
+      {action?.kind === 'verify' && (
+        <VerifyEmailDialog
+          user={action.user}
+          onClose={close}
+          onDone={(message) => {
+            close();
+            toast(message);
+          }}
+        />
+      )}
       {(action?.kind === 'grant' || action?.kind === 'revoke') && (
         <AdminFlagDialog
           user={action.user}
@@ -315,7 +327,7 @@ type MenuEntry =
       label: string;
       icon: LucideIcon;
       danger?: boolean;
-      do: 'account' | 'enable' | 'disable' | 'reset' | 'grant' | 'revoke';
+      do: 'account' | 'enable' | 'disable' | 'reset' | 'grant' | 'revoke' | 'verify';
     };
 
 /** What the row menu offers for an account (see the design's states). */
@@ -329,6 +341,9 @@ function rowMenu(user: AdminUserSummary, you: boolean): MenuEntry[] {
   const entries: MenuEntry[] = [];
   if (user.status === 'active') {
     entries.push({ label: 'Create password reset link…', icon: KeyRound, do: 'reset' });
+    if (!user.emailVerified) {
+      entries.push({ label: 'Confirm email…', icon: MailCheck, do: 'verify' });
+    }
     entries.push(
       user.instanceAdmin
         ? { label: 'Remove administrator…', icon: ShieldOff, do: 'revoke' }
@@ -397,7 +412,14 @@ function UserRow({
                 </Stack>
               )}
             </Stack>
-            <Typography sx={{ fontSize: 12, color: tokens.textSecondary }}>{user.email}</Typography>
+            <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+              <Typography sx={{ fontSize: 12, color: tokens.textSecondary }}>
+                {user.email}
+              </Typography>
+              {user.status === 'active' && !user.emailVerified && (
+                <Typography sx={{ fontSize: 11, color: tokens.warning }}>unconfirmed</Typography>
+              )}
+            </Stack>
           </Stack>
         </Stack>
       </TableCell>
@@ -699,6 +721,44 @@ function AdminFlagDialog({
       {!lastAdmin && change.error && (
         <Box sx={{ mt: 1.5 }}>
           <MutationError error={change.error} />
+        </Box>
+      )}
+    </ConfirmDialog>
+  );
+}
+
+/** ADR 0022: lets other organizations add this account, for instances without email. */
+function VerifyEmailDialog({
+  user,
+  onClose,
+  onDone,
+}: {
+  user: AdminUserSummary;
+  onClose: () => void;
+  onDone: (message: string) => void;
+}) {
+  const name = nameOf(user);
+  const verify = useApiMutation(
+    () => api.post(`/v1/admin/users/${user.id}/verify-email`, {}, AdminUserSchema),
+    [['admin-users']],
+    () => onDone(`${user.email} is confirmed as ${name}'s address.`),
+  );
+  return (
+    <ConfirmDialog
+      open
+      title={`Confirm that ${user.email} is ${name}'s?`}
+      confirmLabel="Confirm email"
+      cancelLabel="Cancel"
+      busy={verify.isPending}
+      onConfirm={() => verify.mutate(undefined)}
+      onClose={onClose}
+    >
+      Do this only if you know {name} controls this mailbox. Until then other organizations cannot
+      add the account, because whoever first added the address could have activated it. With email
+      on, {name} can confirm it themselves by resetting their password by email.
+      {verify.error && (
+        <Box sx={{ mt: 1.5 }}>
+          <MutationError error={verify.error} />
         </Box>
       )}
     </ConfirmDialog>

@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { z } from 'zod';
 
 const booleanString = z
@@ -12,6 +13,58 @@ const falseByDefault = z
 
 /** An unset or empty variable is absent; `SMTP_URL=` in a .env turns email off. */
 const blankAsUndefined = (value: unknown): unknown => (value === '' ? undefined : value);
+
+const PROXY_NAMES = ['loopback', 'linklocal', 'uniquelocal'];
+
+/** An address or CIDR range such as `10.0.0.0/8` or `fd00::/8`. */
+function isAddressOrRange(value: string): boolean {
+  const [address = '', prefix, extra] = value.split('/');
+  const family = isIP(address);
+  if (family === 0 || extra !== undefined) return false;
+  if (prefix === undefined) return true;
+  const bits = Number(prefix);
+  return /^\d{1,3}$/.test(prefix) && bits <= (family === 4 ? 32 : 128);
+}
+
+/**
+ * Which proxies may set `X-Forwarded-For` (Express `trust proxy`): `false`
+ * (default, the socket address is the client), a hop count, or a comma list of
+ * proxy addresses, CIDR ranges and `loopback` / `linklocal` / `uniquelocal`.
+ * `true` is refused: it would let any client choose its own address and so
+ * escape every per-IP limit.
+ */
+export const TrustProxySchema = z.preprocess(
+  (value) => (value === undefined || value === '' ? 'false' : value),
+  z
+    .string()
+    .trim()
+    .transform((value, context): false | number | string[] => {
+      if (value === 'false') return false;
+      if (/^\d+$/.test(value)) {
+        const hops = Number(value);
+        if (hops >= 1 && hops <= 10) return hops;
+        context.addIssue({ code: 'custom', message: 'a hop count must be 1 to 10' });
+        return z.NEVER;
+      }
+      const entries = value
+        .split(',')
+        .map((entry) => entry.trim())
+        .filter((entry) => entry !== '');
+      const bad = entries.filter(
+        (entry) => !PROXY_NAMES.includes(entry) && !isAddressOrRange(entry),
+      );
+      if (entries.length === 0 || bad.length > 0 || value === 'true') {
+        context.addIssue({
+          code: 'custom',
+          message:
+            'use false, a hop count, or proxy addresses, CIDR ranges, loopback, linklocal or uniquelocal (true is not allowed)',
+        });
+        return z.NEVER;
+      }
+      return entries;
+    }),
+);
+export type TrustProxy = z.infer<typeof TrustProxySchema>;
 
 /** `smtp://` (STARTTLS) or `smtps://` (implicit TLS), with optional credentials. */
 export const SmtpUrlSchema = z.preprocess(
@@ -91,6 +144,8 @@ export const ApiEnvSchema = z.object({
   WEBHOOK_ALLOW_PRIVATE_TARGETS: falseByDefault,
   /** Allow plain-http webhook URLs. */
   WEBHOOK_ALLOW_INSECURE_HTTP: falseByDefault,
+  /** Proxies whose X-Forwarded-For is believed for per-IP limits; see TrustProxySchema. */
+  TRUST_PROXY: TrustProxySchema,
   CORS_ORIGINS: z
     .string()
     .default('http://localhost:5173')

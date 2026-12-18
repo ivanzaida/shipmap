@@ -66,6 +66,7 @@ export function toAdminUser(user: UserEntity): AdminUser {
     instanceAdmin: user.isInstanceAdmin,
     createdAt: user.createdAt.toISOString(),
     disabledAt: user.disabledAt?.toISOString() ?? null,
+    emailVerified: user.emailVerifiedAt !== null,
   };
 }
 
@@ -278,6 +279,36 @@ export class AdminUsersService {
     });
   }
 
+  /**
+   * Records that the administrator knows this address belongs to the account
+   * holder (ADR 0022), so other organizations can add it, for instances
+   * without email. Idempotent; disabled accounts are refused.
+   */
+  async verifyEmail(actor: Actor, userId: string): Promise<AdminUser> {
+    return this.dataSource.transaction(async (manager) => {
+      await this.access.requireInstanceAdmin(actor.principal, manager);
+      const user = await this.lockUser(manager, userId);
+      if (user.status !== 'active') {
+        throw denialError('user_not_active');
+      }
+      if (user.emailVerifiedAt) {
+        return toAdminUser(user);
+      }
+      await manager.update(UserEntity, { id: user.id }, { emailVerifiedAt: this.clock.now() });
+      await this.audit.record(manager, {
+        organizationId: null,
+        applicationId: null,
+        actor: { type: 'user', id: actor.principal.userId },
+        action: 'user.email_verified',
+        resourceType: 'user',
+        resourceId: user.id,
+        requestId: actor.requestId,
+        details: { via: 'administrator' },
+      });
+      return toAdminUser(await manager.findOneByOrFail(UserEntity, { id: user.id }));
+    });
+  }
+
   /** Grants or revokes the instance administrator flag; idempotent. */
   async setInstanceAdmin(actor: Actor, userId: string, grant: boolean): Promise<AdminUser> {
     return this.dataSource.transaction(async (manager) => {
@@ -330,7 +361,13 @@ export class AdminUsersService {
       await manager.update(
         UserEntity,
         { id: user.id },
-        { passwordResetTokenHash: sha256Hex(resetToken), passwordResetExpiresAt: expiresAt },
+        {
+          passwordResetTokenHash: sha256Hex(resetToken),
+          passwordResetExpiresAt: expiresAt,
+          // Handed to an administrator: using it proves nothing about the
+          // mailbox (ADR 0022).
+          passwordResetViaEmail: false,
+        },
       );
       await this.audit.record(manager, {
         organizationId: null,

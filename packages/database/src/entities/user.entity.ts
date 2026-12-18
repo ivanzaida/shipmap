@@ -41,6 +41,18 @@ export class UserEntity {
   @Column({ name: 'is_instance_admin', type: 'boolean', default: false })
   isInstanceAdmin!: boolean;
 
+  /** When control of the address was shown (ADR 0022); null while unproven. */
+  @Column({ name: 'email_verified_at', type: 'timestamptz', nullable: true })
+  emailVerifiedAt!: Date | null;
+
+  /** The live activation token was shown to whoever added the member (ADR 0022). */
+  @Column({ name: 'activation_token_disclosed', type: 'boolean', default: false })
+  activationTokenDisclosed!: boolean;
+
+  /** The live password-reset token was emailed, not issued by an administrator. */
+  @Column({ name: 'password_reset_via_email', type: 'boolean', default: false })
+  passwordResetViaEmail!: boolean;
+
   /** Set exactly while the status is `disabled`. */
   @Column({ name: 'disabled_at', type: 'timestamptz', nullable: true })
   disabledAt!: Date | null;

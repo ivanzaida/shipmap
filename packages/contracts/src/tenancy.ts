@@ -83,8 +83,9 @@ export type AddMemberRequest = z.infer<typeof AddMemberRequestSchema>;
 export const AddMemberResponseSchema = z.object({
   member: MemberSchema,
   /**
-   * Present only when a new pending account was created. Shown once; deliver
-   * it to the user out of band so they can set a password.
+   * Present only when a new pending account was created and email is off:
+   * with email on the token goes only to the member's mailbox (ADR 0022).
+   * Shown once; deliver it out of band so they can set a password.
    */
   activationToken: z.string().optional(),
   activationExpiresAt: z.iso.datetime().optional(),
@@ -99,11 +100,13 @@ export type AddMemberResponse = z.infer<typeof AddMemberResponseSchema>;
 
 /**
  * A new activation token for a pending member. It replaces the previous one,
- * which stops working. Shown once; deliver it out of band.
+ * which stops working. When email is on it goes only to the member's mailbox
+ * (ADR 0022) and `activationToken` is absent; otherwise it is shown once here
+ * to deliver out of band.
  */
 export const ActivationTokenResponseSchema = z.object({
   member: MemberSchema,
-  activationToken: z.string(),
+  activationToken: z.string().optional(),
   activationExpiresAt: z.iso.datetime(),
   /** Whether a new invitation email was queued; false when email is off. */
   emailQueued: z.boolean(),

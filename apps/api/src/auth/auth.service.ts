@@ -201,6 +201,9 @@ export class AuthService {
           status: 'active',
           activationTokenHash: null,
           activationExpiresAt: null,
+          // Only a token nobody but the mailbox saw proves the address (ADR 0022).
+          emailVerifiedAt: user.activationTokenDisclosed ? user.emailVerifiedAt : now,
+          activationTokenDisclosed: false,
         },
       );
       return true;
@@ -258,7 +261,11 @@ export class AuthService {
       await manager.update(
         UserEntity,
         { id: user.id },
-        { passwordResetTokenHash: sha256Hex(resetToken), passwordResetExpiresAt: expiresAt },
+        {
+          passwordResetTokenHash: sha256Hex(resetToken),
+          passwordResetExpiresAt: expiresAt,
+          passwordResetViaEmail: true,
+        },
       );
       await this.mail.queue(
         manager,
@@ -294,7 +301,17 @@ export class AuthService {
       await manager.update(
         UserEntity,
         { id: user.id },
-        { passwordHash, passwordResetTokenHash: null, passwordResetExpiresAt: null },
+        {
+          passwordHash,
+          passwordResetTokenHash: null,
+          passwordResetExpiresAt: null,
+          passwordResetViaEmail: false,
+          // An emailed reset token proves the mailbox (ADR 0022); one an
+          // administrator issued does not.
+          emailVerifiedAt: user.passwordResetViaEmail
+            ? (user.emailVerifiedAt ?? now)
+            : user.emailVerifiedAt,
+        },
       );
       await manager
         .createQueryBuilder()

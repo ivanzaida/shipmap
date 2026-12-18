@@ -99,6 +99,20 @@ through the desktop's polkit agent:
 - `rpm`: `pkexec /usr/bin/dnf install --assumeyes <absolute path>`. dnf does
   not remove packages unless `--allowerasing` is given.
 
+**Verified as root (amended 2026-12-18, after a security review).** The
+download directory is writable by anything running as the user, and the
+package manager reads the file only after the user has authenticated, so a
+process of the same user could swap the file between `reverify()` and the
+root install. `pkexec` therefore runs a fixed `/bin/sh` root helper
+(`PACKAGE_INSTALL_SCRIPT`) with the package path, its signed SHA-256, the
+suffix and the package-manager command above as positional parameters. It
+copies the package into a fresh directory under `/var/tmp` that only root can
+write (`mktemp -d`, umask 077), checks the copy with `sha256sum`, installs
+that copy, and removes the directory. A copy that does not match exits 73,
+reported as `DigestMismatch`, and nothing reaches the package manager. The
+authentication dialog therefore names `/bin/sh` rather than the package
+manager.
+
 The path is made absolute (`canonicalize`), so it is read as a file and never
 as an option. If `pkexec`, `apt-get` or `dnf` is missing the adapter fails
 with `MissingTool`; other package managers (zypper, pacman) are not

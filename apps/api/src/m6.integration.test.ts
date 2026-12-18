@@ -359,6 +359,14 @@ describeIntegration('M6 automatic rollouts (HTTP + PostgreSQL + S3 + scheduler)'
 
     for (let i = 0; i < 4; i += 1) {
       const c = await register(ch.slug);
+      // Gates count only installations the server offered the release.
+      const offer = (
+        await harness
+          .as(c.credential)
+          .post('/v1/client/updates/check', { currentVersion: '1.0.0' })
+          .expect(200)
+      ).body as { status: string };
+      expect(offer.status).toBe('update_available');
       const attemptId = randomUUID();
       await harness
         .as(c.credential)

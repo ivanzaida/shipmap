@@ -140,4 +140,18 @@ describe('parseApiEnv', () => {
   it('rejects an out-of-range port', () => {
     expect(() => parseApiEnv({ ...validEnv(), PORT: '70000' })).toThrow(EnvironmentValidationError);
   });
+  it('trusts no proxy unless told, and never every proxy', () => {
+    expect(parseApiEnv(validEnv()).TRUST_PROXY).toBe(false);
+    expect(parseApiEnv({ ...validEnv(), TRUST_PROXY: '' }).TRUST_PROXY).toBe(false);
+    expect(parseApiEnv({ ...validEnv(), TRUST_PROXY: '1' }).TRUST_PROXY).toBe(1);
+    expect(
+      parseApiEnv({ ...validEnv(), TRUST_PROXY: 'loopback, 10.0.0.0/8, fd00::/8, 192.0.2.7' })
+        .TRUST_PROXY,
+    ).toEqual(['loopback', '10.0.0.0/8', 'fd00::/8', '192.0.2.7']);
+    for (const bad of ['true', '0', '11', '10.0.0.0/33', 'proxy.example', '10.0.0.1/8/1']) {
+      expect(() => parseApiEnv({ ...validEnv(), TRUST_PROXY: bad })).toThrow(
+        EnvironmentValidationError,
+      );
+    }
+  });
 });
