@@ -11,10 +11,11 @@
 
 use crate::adapter::{InstallError, PlatformAdapter};
 use crate::download::VerifiedArtifact;
+pub use crate::process::Invocation;
+use crate::process::{run, run_checked, spawn_detached, StagingDirectory};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 const CODESIGN: &str = "/usr/bin/codesign";
 const DITTO: &str = "/usr/bin/ditto";
@@ -50,10 +51,6 @@ rm -rf -- "$backup" "$staging"
 if [ "$relaunch" = 1 ]; then "/usr/bin/open" "$target"; fi
 exit 0
 "#;
-
-/// A program and its arguments, run without a shell unless the program is
-/// the fixed [`SWAP_SCRIPT`].
-pub type Invocation = (OsString, Vec<OsString>);
 
 /// Replaces an installed `.app` bundle with the bundle in a verified `zip`
 /// (as made by `ditto -c -k --keepParent`) or `app-tar-gz` archive.
@@ -221,15 +218,7 @@ impl PlatformAdapter for MacAppBundleAdapter {
         run_checked(Self::verify_command(&staged, &requirement))
             .map_err(|_| InstallError::CodeSignature)?;
 
-        let (program, arguments) = self.swap_command(&staged, &staging, &backup);
-        let mut helper = Command::new(program);
-        helper
-            .args(arguments)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        detach(&mut helper);
-        helper.spawn()?;
+        spawn_detached(self.swap_command(&staged, &staging, &backup))?;
         guard.keep = true;
         Ok(())
     }
@@ -327,53 +316,6 @@ fn is_bundle_name(name: Option<&OsStr>) -> bool {
     name.and_then(OsStr::to_str)
         .and_then(|name| name.strip_suffix(".app"))
         .is_some_and(|stem| !stem.is_empty())
-}
-
-/// Removes the staging directory unless the helper took it over.
-struct StagingDirectory {
-    path: PathBuf,
-    keep: bool,
-}
-
-impl Drop for StagingDirectory {
-    fn drop(&mut self) {
-        if !self.keep {
-            let _ = fs::remove_dir_all(&self.path);
-        }
-    }
-}
-
-/// Runs a tool to completion and returns its standard output and error.
-fn run(tool: &'static str, (program, arguments): Invocation) -> Result<String, InstallError> {
-    let output = Command::new(program)
-        .args(arguments)
-        .stdin(Stdio::null())
-        .output()?;
-    if !output.status.success() {
-        return Err(InstallError::Tool {
-            tool,
-            code: output.status.code(),
-        });
-    }
-    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-    text.push('\n');
-    text.push_str(&String::from_utf8_lossy(&output.stderr));
-    Ok(text)
-}
-
-fn run_checked(invocation: Invocation) -> Result<(), InstallError> {
-    run("check", invocation).map(|_| ())
-}
-
-/// Puts the helper in its own process group so it outlives the application.
-fn detach(command: &mut Command) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    #[cfg(not(unix))]
-    let _ = command;
 }
 
 #[cfg(test)]
@@ -541,6 +483,7 @@ mod tests {
     #[cfg(unix)]
     mod swap {
         use super::*;
+        use std::process::Command;
 
         fn exited_pid() -> u32 {
             let mut child = Command::new("true").spawn().expect("spawn true");

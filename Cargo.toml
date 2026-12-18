@@ -26,6 +26,11 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "fs", "io-util"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 wiremock = "0.6"
+# OS credential storage (shipmap-sdk feature `os-credential-store`, ADR 0017).
+keyring-core = "1.1"
+windows-native-keyring-store = { version = "1.1", default-features = false }
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
+zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rust"] }
 
 
 [workspace.lints.rust]

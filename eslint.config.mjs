@@ -17,6 +17,7 @@ export default [
       '**/target/**',
       '.dsh-bundles/**',
       '.tmp/**',
+      '.claude/**',
       'design/**',
     ],
   },

@@ -1,6 +1,6 @@
 # Implementation status
 
-Last updated: 2026-12-17
+Last updated: 2026-12-18
 
 ## Current milestone
 
@@ -33,7 +33,7 @@ in a browser. Remaining gaps are listed under "Not verified / known gaps".
   Each edit records an `edited` decision (before → after in its details) and
   an audit entry `rollout.policy_changed`; no webhook event or alert.
   `policyVersion` is now on every rollout and decision.
-- **Database:** migration `EditableRolloutPolicyAndAuditApplication1798100000000`
+- **Database:** migration `EditableRolloutPolicyAndAuditApplication1798200000000`
   rewrites `shipmap_rollouts_guard()` to allow only such edits (a real change,
   version + 1, same status, stage, percentage and stage start, passed stages
   unchanged, and the live share unchanged once started) and adds `edited` to
@@ -45,7 +45,9 @@ in a browser. Remaining gaps are listed under "Not verified / known gaps".
   nullable `application_id` column, written explicitly by every audit call
   (`AuditEntryInput.applicationId` is required) and backfilled by the same
   migration from the entry's resource, or its recorded application or
-  channel, only when that application belongs to the entry's organization;
+  channel, unless that application exists in another organization; entries
+  of a deleted application (ADR 0019) keep its plain id, so the filter still
+  finds them, including `application.deleted`;
   new partial index `(organization_id, application_id, created_at DESC, id
 DESC)`. Another organization's application ID matches nothing. Entries now
   return `applicationId`.
@@ -72,6 +74,305 @@ DESC)`. Another organization's application ID matches nothing. Entries now
   backfill on a large production audit table (one `UPDATE` with per-row
   lookups); entries about rows deleted before the migration (e.g. a deleted
   installation) keep a null application unless their details named one.
+
+## Completed after M6: deleting organizations, applications and channels (ADR 0019)
+
+- **Rules (ADR 0019):** hard delete, immediately, in one transaction; the
+  request echoes the slug (`?confirm=<slug>`, else `422
+confirmation_mismatch`, checked after authorization). Channels and
+  applications need `applications.manage` (owner, admin), organizations
+  `organization.manage` (owner); API keys get `403 user_credentials_required`.
+- **Channel** (`DELETE /v1/channels/{id}`): refuses the default channel
+  (`409 default_channel`) and a scheduled, running or paused rollout
+  (`409 active_rollout`, pure `evaluateChannelDeletion` in the domain).
+  Installations move to the default channel; finished rollouts with their
+  decisions, promotions and the channel's incoming webhooks are deleted;
+  releases stay. Audited as `channel.deleted`.
+- **Application** (`DELETE /v1/applications/{id}`): locks application →
+  channels → releases → rollouts, then deletes rollouts (running ones too),
+  promotions, telemetry, installations, artifacts, releases, signing keys, API
+  keys, outbound and incoming webhooks, notification preferences, the
+  application's outbox events, channels and the application
+  (`purgeApplicationRows`). After the commit its objects are deleted through
+  `ArtifactStorage` (`purgeApplicationObjects`: the two key layouts
+  `storage:gc` knows, no grace period); failures leave orphans for
+  `storage:gc` and are reported as `storage.complete: false`. Audited as
+  `application.deleted` (snapshot and counts) and
+  `storage.application_purged`; the audit history stays.
+- **Organization** (`DELETE /v1/organizations/{id}`): every application as
+  above, then memberships, then the organization. Users stay. Audit rows keep
+  the organization id and end with `organization.deleted`; they are readable
+  only by the operator (SQL).
+- **No outbox events or alerts** for deletions (ADR 0019 §6).
+- **Migration `AllowDeletingTenants`:** the release no-delete trigger and the
+  artifact guard allow deletes only while the transaction-local
+  `shipmap.purge_application` names the row's application; the foreign key
+  from `audit_logs` to `organizations` is dropped;
+  `system_bootstrap.organization_id` becomes nullable (`ON DELETE SET NULL`).
+- Contracts (`packages/contracts/src/deletion.ts`), OpenAPI, README,
+  operations runbooks (deleting; undoing by restore), threat model.
+- **Verification:** see "Deletion verification performed".
+- **Dashboard (not built):** needs a danger zone on the channel, application
+  and organization settings pages (owner/admin; organization: owner only)
+  with a dialog that explains what is removed (and, for channels, where
+  installations go), asks for the slug and shows the result, including
+  `storage.complete: false`. Refusals `default_channel` and
+  `active_rollout` need their own messages. `permissions.ts` already has
+  `applications.manage` and `organization.manage`.
+
+## Deletion verification performed
+
+Run on 2026-12-18 against a scratch PostgreSQL database and RustFS (local
+Compose stack), Redis db 7 and Mailpit:
+
+- `m11-deletion.integration.test.ts` (10 tests): every foreign key into the
+  deleted tables is CASCADE/SET NULL or handled (read from `pg_constraint`);
+  channel, application and organization deletion with cross-tenant probes
+  (404), viewer/publisher/admin refusals (403), API keys (403
+  `user_credentials_required`), no session (401), missing (400) and wrong
+  (422) confirmation, `default_channel` and `active_rollout` (running and
+  paused) refusals; installations moved, rows of every purged table gone,
+  bucket objects gone (published, pending staging, leftover) while an
+  unknown-layout key and the other tenant's rows and objects stay;
+  installation credential and API key answer 401 afterwards; audit entries
+  kept and visible to the organization; after an organization deletion users
+  sign in with no organizations, audit rows remain with the organization id,
+  `system_bootstrap` points to null and the slug can be reused; the purge
+  switch for one application does not unlock another's artifacts.
+- Mutation check: removing the purge switch or a handled table makes the
+  suite fail (3 tests).
+- Unit tests: `evaluateChannelDeletion` / `confirmsDeletion` (domain) and
+  `purgeApplicationObjects` with a failing delete and an unreachable bucket.
+- `npm run lint`, `format:check`, `typecheck`, `npm test` (all suites;
+  only the Rust end-to-end suite skipped, `TEST_RUST_E2E` not set),
+  `npm run build`, `cargo fmt --check`, `cargo clippy -D warnings`,
+  `cargo test --workspace`: pass.
+- Not verified: deletion of a large application (many objects) and its
+  request time; concurrent deletes racing with uploads or registrations
+  (covered by the lock design, not by a test); the dashboard (not built).
+
+## Completed after M6: enrollment tokens, registration quota and offers (ADR 0016)
+
+- **Enrollment tokens:** owners and admins (`credentials.manage`, user
+  sessions) create `sme_…` tokens per private channel with an optional expiry
+  (`expiresInDays`) and use limit (`maxUses`), shown once and stored as
+  SHA-256; list them per application (filter by channel) and revoke them
+  idempotently. Creation and revocation are audited. Registration accepts
+  `enrollmentToken` and places the installation in the token's channel; the
+  use is counted by a conditional `UPDATE` in the registration transaction.
+  Every unusable token is 403 `invalid_enrollment_token`. Installations record
+  `enrollmentTokenId` (list filter `enrollmentTokenId`).
+- **Registration quota:** `REGISTRATION_QUOTA_PER_APPLICATION_PER_DAY`
+  (default 50000), charged after validation; 429
+  `registration_quota_exceeded`. Both registration 429s now send
+  `Retry-After` (`RateLimiter.secondsUntilReset`).
+- **Offers:** a check that returns an offer upserts `update_offers` (one row
+  per installation and release, `last_offered_at` throttled by
+  `LAST_SEEN_WRITE_INTERVAL_SECONDS`, first rollout kept); `authorize` does
+  not record. `GET /v1/applications/:appId/metrics/funnel` returns offered →
+  started → succeeded / failed installations from the attempt projection.
+  Check completion is deliberately not recorded beyond `last_seen_at`
+  (ADR 0016 §3). The worker's retention also deletes old offer rows.
+- **Schema:** migration `AddEnrollmentAndOffers1798090000000`
+  (`enrollment_tokens`, `installations.enrollment_token_id`, `update_offers`).
+- **SDK:** `ShipmapConfig::enrollment_token` (`EnrollmentToken`, redacted
+  `Debug`, sent only at registration). A 429 at registration stores a retry
+  time in the state file (`Retry-After` plus up to 25 % jitter, or 5 min–6 h
+  backoff; capped at 30 h) and returns `SdkError::RegistrationDeferred`
+  without network I/O until then; startup is unaffected. The e2e example reads
+  `SHIPMAP_ENROLLMENT_TOKEN`.
+- **Not done here:** dashboard screens (enrollment tokens, funnel); the CLI
+  needs no change because API keys cannot manage enrollment tokens.
+
+## Enrollment and registration quota verification performed
+
+- All AGENTS.md commands pass on 2026-12-18 against real PostgreSQL (a scratch
+  database), RustFS, Redis and Mailpit, with `TEST_RUST_E2E=1`: lint,
+  format, typecheck, build, `cargo fmt`, `cargo clippy -D warnings`,
+  `cargo test --workspace`. `npm test` results: domain 221, contracts 9,
+  database 43, API 192 (21 suites), worker 20.
+- `m11-enrollment.integration.test.ts` (12 tests):
+  - Tokens are created by owners and admins only. Public channels, publishers,
+    API keys and bad input are refused. The token is shown once and its hash
+    is stored.
+  - Registration with a token lands in the private channel and counts each
+    use.
+  - These are all refused alike, and none of the refusals spends a use:
+    - malformed, wrong prefix, wrong secret and unknown tokens;
+    - another application in the same tenant and in another tenant;
+    - used-up, expired and revoked tokens.
+  - Eight concurrent registrations against `maxUses: 3` give exactly 3
+    installations.
+  - The token is not a bearer credential, cannot pick another channel and
+    does not bypass `registrationEnabled`.
+  - Revocation is idempotent and audited without the secret.
+  - Cross-tenant probes on every new route return 404.
+  - The quota counts only valid registrations; a 429 carries `Retry-After`;
+    token registrations count too and keep their use.
+  - Offer rows: one per installation and release, throttled, with the
+    rollout. They are not written by `authorize` or by up-to-date checks.
+  - Funnel: nested counts, filters and window; a stray installation that was
+    never offered is excluded.
+  - Retention deletes offer rows.
+- `m3`: the per-IP 429 now carries `Retry-After`. Rate-limiter unit tests and
+  the real-Redis test cover `secondsUntilReset`; env tests cover the quota
+  variable.
+- SDK (`client_flow.rs`, 3 new tests):
+  - Deferral after a 429 survives a restart, makes no further requests and
+    clears after a successful registration.
+  - A deferral past the cap is ignored.
+  - The token is sent only at registration and never appears in `Debug`, in
+    other requests or in the state file.
+  - `backoff.rs` unit tests cover the delay bounds.
+- Rust e2e (`m4.e2e.test.ts`, new case), real API and SDK binary:
+  - The token enrolls into a private channel; the client installs 2.0.0 and
+    confirms it.
+  - The funnel shows both installations offered 2.0.0 as installed.
+  - The single-use token then refuses a second installation.
+- **Not verified:** the migration's `down` on a populated database; funnel
+  query cost at fleet scale (indexed, exercised at test scale only); dashboard
+  screens (none yet).
+
+## Completed after M6: artifact verification in the worker (ADR 0015)
+
+- **Flow:** `POST /v1/artifacts/:id/finalize` checks the upload's size with
+  one `HEAD` (missing → `409 upload_missing`, wrong size → `422
+size_mismatch` and `rejected`), sets `verifying` and answers `202`; an
+  already finalized artifact answers `200`. The worker's
+  `ArtifactVerificationJob` (`verifyDueArtifacts` in `@shipmap/database`)
+  copies the upload to a fresh random key, hashes that copy and commits
+  `finalized` or `rejected` (`size_mismatch`, `digest_mismatch`,
+  `upload_missing`), audited as `artifact.finalized` / `artifact.rejected`
+  with the system actor; the request is audited as
+  `artifact.verification_requested`. Re-declaring a verifying target is
+  `409 artifact_verifying`; a rejected artifact can be uploaded and finalized
+  again. Publish answers `409 artifacts_verifying` while any artifact is
+  verifying and `artifacts_pending` for pending or rejected ones.
+- **Claims:** `FOR UPDATE SKIP LOCKED`, then a fresh `verification_token` and
+  a lease (`ARTIFACT_VERIFICATION_LEASE_SECONDS`, 120 s, renewed every third
+  while hashing). Results commit under the release → artifact locks only
+  while the token still holds; otherwise the copy is deleted. Storage errors
+  retry after `ARTIFACT_VERIFICATION_RETRY_SECONDS` (30 s), never reject.
+- **Schema:** migration `AddArtifactVerification1798003500000`: statuses
+  `verifying` and `rejected`, `verification_requested_at` (set exactly while
+  verifying), `verification_token` / `verification_lease_until` (paired, only
+  while verifying), `rejected` needs a `failure_reason`, partial index on
+  verifying rows. The artifact guard now allows `finalized` only out of
+  `verifying` with the declared size and digest, freezes the declaration
+  while verifying and requires new rows to be `pending`; the release guard
+  refuses to publish a release with any unfinalized artifact. Old pending
+  rows with a failure reason become `rejected`.
+- **Storage GC:** keeps the staging object of every unfinalized artifact and
+  every object of a verifying artifact (`kept.verifying`), so a long hash is
+  never collected under the worker.
+- **Worker:** needs the `S3_*` settings (required now); new
+  `ARTIFACT_VERIFICATION_INTERVAL_SECONDS` (2). Its own small S3 client
+  (`S3ArtifactObjects`: head, copy, digest, delete); it never issues URLs.
+- **Contracts / API docs:** `ArtifactStatusSchema`, `Artifact.verificationRequestedAt`,
+  OpenAPI finalize `202`, new error codes.
+- **CLI:** `artifact upload` waits for its artifact and `release publish`
+  waits until nothing is verifying, polling `GET /v1/releases/:id` every
+  `--poll-interval` (2 s) for at most `--verify-timeout` (900 s);
+  `artifact upload --no-wait`. Rejected → exit 3 with the reason as `code`;
+  timeout → exit 4. No new route, so no new tenant boundary.
+- **Dashboard:** the Releases table marks artifacts `(verifying)` /
+  `(rejected)` as plain text and the audit log describes the new actions.
+  Later the design should show verification progress (requested time) and
+  the rejection reason, and offer re-upload guidance for rejected artifacts.
+- **Verification:** `m2.integration.test.ts` (real PostgreSQL and RustFS):
+  verifying → finalized, digest mismatch → rejected with the copy deleted,
+  publish refused while verifying (`artifacts_verifying`) and after rejection
+  (`artifacts_pending`), re-finalizing a rejected artifact, re-declaring a
+  verifying target refused, staging rewritten between copy and hash cannot
+  change the finalized bytes, a result discarded when the artifact is deleted
+  or re-claimed mid-hash, a live lease not taken until it lapses, a vanished
+  upload rejected as `upload_missing`, a storage error retried after its
+  delay; existing finalize probes stay in the cross-tenant list.
+  `release-constraints.integration.test.ts`: the new guard and check
+  constraints. `storage-gc` unit and integration tests: verifying objects
+  kept. Worker env tests. CLI unit tests for state handling. The Rust
+  end-to-end suite (`TEST_RUST_E2E=1`) runs the CLI against the API with a
+  verifier loop in the harness, including an upload that times out (exit 4)
+  while no verifier runs and a publish that then waits for verification.
+  Not run: the worker process itself against RustFS (the job is a thin
+  wrapper around the tested `verifyDueArtifacts`), and multi-gigabyte
+  uploads.
+
+## Completed after M6: OS credential store in the SDK (ADR 0017)
+
+- `shipmap-sdk` has the opt-in feature `os-credential-store`, off by default.
+  With it, the installation credential is kept in Windows Credential Manager
+  (`Local` persistence), the macOS login Keychain or the Linux Secret Service,
+  through `keyring-core` and the platform store crates. The SDK never sets a
+  process-wide default store. The entry is keyed by
+  `shipmap:<applicationId>` and the installation ID. The state file keeps the
+  installation ID and holds no credential.
+- `initialize` never touches the store. The store is first used when the
+  credential is needed (update check or report flush). On first use a
+  credential still in the file moves to the store, which is written first and
+  then the file is rewritten. A new registration goes straight to the store.
+  A credential the server rejects is deleted from the store.
+- Any store failure falls back to the file. A failed read means the
+  installation registers again. The store is not retried in that process; the
+  next launch retries it and migrates. `ShipmapClient::credential_storage()`
+  reports `StateFile`, `Pending`, `OsStore` or `StateFileFallback { reason }`.
+  The reason never contains the credential. `ShipmapConfig` gains
+  `use_os_credential_store` (feature only, default `true`).
+- Verified on Windows: unit tests with an in-memory fake store (migration,
+  fallback, no credential in the file, recovery on the next launch, rejected
+  credentials) pass. Both real-store tests
+  (`SHIPMAP_TEST_OS_CREDENTIAL_STORE=1`, a round trip and a full migration)
+  passed against Windows Credential Manager and left no entries. Clippy and
+  tests pass with and without the feature.
+- Not verified: the macOS Keychain and Linux Secret Service paths were not
+  compiled or run here. Cross-checking for macOS failed on `ring` needing a C
+  cross-compiler, and no Linux target is installed.
+
+## Completed after M6: Linux updater adapters (ADR 0014)
+
+- **`LinuxAppImageAdapter`** (`appimage`): the installed AppImage comes from
+  `APPIMAGE` (`for_current_app()`) or an explicit absolute path and must be a
+  regular file. The artifact is streamed through the SHA-256 check into a
+  hidden staging directory next to it, must start with the ELF and AppImage
+  type 1/2 magic, gets the installed file's permissions, and a detached
+  helper (fixed `/bin/sh` script, values as positional parameters) waits up
+  to 10 minutes for the application to exit, swaps the file with a backup,
+  rolls back if the new file cannot move in, and optionally relaunches it.
+- **`LinuxTarballAdapter`** (`tar-gz`): replaces an installation directory
+  with the single top-level directory of the archive. The verified bytes are
+  streamed into GNU tar's standard input (`-x -z -f - --no-same-owner`); a
+  relaunched program must lie inside the directory and exist at the same
+  path in the new tree. Same swap helper.
+- **`LinuxPackageAdapter`** (`deb`, `rpm`): runs apt-get `install` with
+  `--yes`, `--no-remove` and dpkg options that keep changed configuration
+  files, or dnf `install` with `--assumeyes`, as root through `pkexec` on the
+  absolute path, and blocks until the package manager finishes. Missing
+  tools fail with `MissingTool`.
+- All three re-verify the artifact first, refuse other package types and
+  refuse to run off Linux. `VerifiedArtifact` gained a crate-private
+  `stream_verified` (hash while writing; `reverify` uses it). New
+  `InstallError` variants: `NotAnAppImage`, `MissingTool`. Process helpers
+  shared with the macOS adapters moved to `process.rs`. The SDK re-exports
+  the adapters and the integration example uses the AppImage adapter on
+  Linux. No platform signature is checked for any Linux format; the ADR says
+  why for each.
+- **Verification:** on Windows, 10 unit tests in `linux.rs` (commands, swap
+  parameters, `APPIMAGE` parsing, AppImage magic, relaunch path, staging and
+  installed-entry checks, tool lookup, backup name; 2 symlink tests run only
+  on Unix and 3 swap tests only on Linux), 2 in `download.rs` (`stream_verified`)
+  and 3 integration tests in `update_trust.rs` (a tampered file is never
+  installed by any Linux adapter and nothing is staged, wrong package types
+  are refused in both directions, refusal off Linux). On Linux (WSL Debian 12,
+  GNU tar 1.34) the whole updater suite passed (32 unit, 19 integration),
+  including the Linux-only swap tests (AppImage swap, directory swap with
+  relaunch, roll-back) and 4 end-to-end installs through the real helper
+  (AppImage replaced with its mode kept, non-AppImage refused, tar-gz tree
+  replaced, tree without the relaunched program refused), and
+  `cargo clippy --workspace --all-targets -- -D warnings` was clean. The
+  helper's timeout (live process, nothing changed) and a path containing
+  `$(…)` and backticks (swapped, nothing executed) were run by hand under
+  `/bin/sh` on Linux. Not run: `pkexec` with apt-get or dnf (no polkit agent
+  in WSL, no dnf), and no AppImage or package from a real application.
 
 ## Completed after M6: macOS updater adapters (ADR 0013)
 
@@ -995,18 +1296,21 @@ a Nest application with mocked dependency checks (HTTP status, body and
 
 ## Not verified / known gaps
 
-Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
+Reviewed against the code on 2026-12-18, after merging the parallel gap
+branches (ADRs 0014–0017, 0019, 0021); items fixed since M6 were removed.
 
 **Never run for real**
 
-- The GitHub Actions workflow has not run on GitHub (the repository has no
-  remote yet). Its RustFS and Redis service containers were only emulated
-  locally; the Rust end-to-end suite (`TEST_RUST_E2E=1`) is not enabled there.
+- GitHub Actions ran once (2026-12-17, push of `5e0a5d3`: Node, Rust and
+  Compose jobs green, the Unix-only updater tests included). The Rust
+  end-to-end suite (`TEST_RUST_E2E=1`) is not enabled there yet, and the
+  merged gap branches have not been pushed.
 - The Windows MSI adapter has not been run against a real Windows Installer
   in automated tests (its command line and pre-install re-verification are
   tested). The macOS adapters have not been run on a Mac: the bundle swap
-  script ran only under a POSIX shell on Windows and its Unix tests have not
-  run on a Unix machine.
+  script ran only under a POSIX shell, and its Unix tests ran only on Linux
+  (WSL). The Linux `deb` / `rpm` adapter has not run `pkexec` with apt-get or
+  dnf, and no Linux adapter has updated a real application.
 - Email was delivered only to Mailpit, never through a real provider over TLS;
   the health-gate pause alert was not exercised end to end (its template and
   fan-out are tested).
@@ -1018,25 +1322,35 @@ Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
 
 **Not implemented**
 
-- Platforms: Windows MSI and macOS (`zip` / `app-tar-gz` bundles, `pkg`)
-  adapters exist; no Linux adapter and no `dmg` support. The installation credential lives in an app-scoped file, not the OS
-  credential store (ADR 0010).
+- Platforms: Windows MSI, macOS (`zip` / `app-tar-gz` bundles, `pkg`) and
+  Linux (`appimage`, `tar-gz`, `deb` via apt-get, `rpm` via dnf) adapters
+  exist; no `dmg` support, no zypper or pacman, and no platform signature
+  check for Linux packages (ADR 0014). The installation credential lives in
+  an app-scoped file unless the host enables the SDK feature
+  `os-credential-store` (ADR 0017); its macOS Keychain and Linux Secret
+  Service paths have not been run.
 - Accounts: no instance-level administrator, so no disabling of users and no
   password reset while email is off; no session listing (only "sign out other
   sessions").
-- Deletion: organizations, applications and channels cannot be deleted.
+- Deletion (ADR 0019): no soft delete or undo (restore from backup); no
+  preview endpoint that counts what a deletion would remove; storage is
+  purged inside the request, not by a worker job. No dashboard screens yet
+  (designed and approved in `design/design.pen`).
 - Rollouts: the scheduler polls (default 60 s) instead of using delayed jobs,
-  which is enough at MVP scale. Policy edits after start exist in the API
+  which is enough at MVP scale. Plan edits after start exist in the API
   (ADR 0020) but not yet in the dashboard.
-- Installations: private channels have no scoped enrollment tokens (only
-  admin assignment); registration has a per-IP rate limit but no
-  per-application cap.
-- Telemetry: the server does not record `update.check.completed` /
-  `update.offered` itself; metrics are computed on demand from indexed
+- Installations: enrollment tokens have no dashboard screens yet (API only,
+  ADR 0016; screens designed and approved). The registration quota is an
+  instance setting with no dashboard view.
+- Telemetry: by decision (ADR 0016) the server records offers but not check
+  completions (only the throttled `last_seen_at`); the funnel covers only
+  offers made after the change. Metrics are computed on demand from indexed
   PostgreSQL tables and were only exercised at test scale.
-- Artifacts: finalize hashes the artifact inside the API request (fine for the
-  4 GiB default bound; a worker job would suit very large files). There is no
-  TUF-style metadata freshness (ADR 0004).
+- Artifacts: verification moved to the worker (ADR 0015); hashing speed for
+  multi-gigabyte artifacts was not measured, and the worker must run for
+  artifacts to finalize. There is no TUF-style metadata freshness (ADR 0004);
+  ADR 0021 (Proposed) evaluates options and recommends a signed, expiring
+  channel head.
 - Audit log: filtering by application or time range exists in the API
   (ADR 0020) but the dashboard does not offer it yet.
 
@@ -1062,6 +1376,11 @@ Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
 - Update-only telemetry; no product analytics, custom events or crash
   reporting: ADR 0006.
 - Shipmap never participates in the build pipeline: ADR 0007.
+- Optional OS credential store for the installation credential (SDK feature
+  `os-credential-store`, off by default): ADR 0017.
+- Enrollment tokens for private channels, a per-application registration
+  quota and server-recorded offers with an offer → install funnel; no
+  check-completion events: ADR 0016.
 - Dependency choices: TypeScript 5.9 with ts-jest/Jest 29 (ts-jest does not yet
   support TypeScript 6/7), NestJS 11, ESLint 10, React 19, Vite 7, MUI 7,
   TanStack Query 5, Zod 4, TypeORM 0.3, clap 4. Version ranges are pinned in
@@ -1085,6 +1404,12 @@ Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
   2.x rather than the just-released 3.0 to stay on the widely reviewed API.
 - Artifact objects are written once to random, never-reused keys; finalize
   hashes the copy rather than the writable staging object.
+- Artifact verification runs in the worker with PostgreSQL claims; finalize
+  answers `202 verifying` and clients poll the release: ADR 0015.
+- Deleting organizations, applications and channels (ADR 0019, accepted
+  2026-12-18): immediate hard delete confirmed by the slug, no grace period;
+  objects purged after the commit with `storage:gc` as the safety net; audit
+  history kept.
 
 ## Blockers
 
@@ -1093,10 +1418,15 @@ None. In this development environment, builds that spawn native tools need
 
 ## Next tasks
 
-1. Post-MVP candidates: a Linux updater adapter; running the macOS adapters
-   on a Mac against real signed bundles; OS credential storage in the SDK; enabling the Rust
-   end-to-end suite in GitHub Actions; evaluating TUF for metadata freshness.
-2. Follow-ups: user disabling, and password reset while email is off (both
-   need an instance-level administrator role, which does not exist yet); moving large-artifact hashing
-   to the worker; a per-application installation registration cap; running
-   the workflow on GitHub.
+1. In progress: instance administrator (ADR 0018), editing a running
+   rollout's policy with audit filters by application and time, and the
+   Rust end-to-end suite plus worker lifecycle tests in CI, each on its own
+   branch.
+2. Dashboard: port the approved designs for the instance administrator and
+   sessions, enrollment tokens, deletion and editing a rollout; design the
+   offer funnel on Overview and the artifact verification states on
+   Releases.
+3. Post-MVP candidates: running the macOS adapters on a Mac against real
+   signed bundles, the Linux adapters against real AppImages and packages,
+   and the SDK's OS credential store on macOS and Linux; deciding on ADR 0021
+   (metadata freshness: signed channel head vs full TUF).

@@ -117,7 +117,8 @@ describeIntegration('M3 client protocol and manual rollouts (HTTP + PostgreSQL +
         .expect(201)
     ).body as { artifact: { id: string }; upload: { url: string } };
     expect((await fetch(prepared.upload.url, { method: 'PUT', body: bytes })).status).toBe(200);
-    await ci().post(`/v1/artifacts/${prepared.artifact.id}/finalize`).expect(200);
+    await ci().post(`/v1/artifacts/${prepared.artifact.id}/finalize`).expect(202);
+    await harness.verifyArtifacts();
     const manifest = Buffer.from(
       canonicalJson({
         schema: 'shipmap.manifest.v1',
@@ -361,6 +362,10 @@ describeIntegration('M3 client protocol and manual rollouts (HTTP + PostgreSQL +
         })
         .expect(429);
       expect(response.body).toMatchObject({ code: 'rate_limited' });
+      // Clients learn when the per-IP window ends (ADR 0016).
+      const retryAfter = Number(response.headers['retry-after']);
+      expect(retryAfter).toBeGreaterThan(0);
+      expect(retryAfter).toBeLessThanOrEqual(3600);
     });
 
     it('keeps client and administrative credentials apart', async () => {

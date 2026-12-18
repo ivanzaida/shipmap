@@ -46,13 +46,22 @@ export type CreateSigningKeyRequest = z.infer<typeof CreateSigningKeyRequestSche
 
 // Releases and artifacts -----------------------------------------------------
 
+/**
+ * `pending` until finalize is requested; `verifying` while the worker copies
+ * and hashes the upload; then `finalized`, or `rejected` with a
+ * `failureReason` (ADR 0015). A rejected artifact can be uploaded and
+ * finalized again.
+ */
+export const ArtifactStatusSchema = z.enum(['pending', 'verifying', 'finalized', 'rejected']);
+export type ArtifactStatus = z.infer<typeof ArtifactStatusSchema>;
+
 export const ArtifactSchema = z.object({
   id: z.uuid(),
   releaseId: z.uuid(),
   platform: PlatformSchema,
   arch: ArchSchema,
   packageType: PackageTypeSchema,
-  status: z.enum(['pending', 'finalized']),
+  status: ArtifactStatusSchema,
   declaredSize: z.number().int(),
   declaredSha256: z.string(),
   size: z.number().int().nullable(),
@@ -60,6 +69,8 @@ export const ArtifactSchema = z.object({
   failureReason: z.string().nullable(),
   createdAt: z.iso.datetime(),
   finalizedAt: z.iso.datetime().nullable(),
+  /** When finalize was requested; set only while verifying. */
+  verificationRequestedAt: z.iso.datetime().nullable(),
 });
 export type Artifact = z.infer<typeof ArtifactSchema>;
 

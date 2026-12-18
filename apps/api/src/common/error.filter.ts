@@ -43,6 +43,12 @@ export class ErrorEnvelopeFilter implements ExceptionFilter {
       if (exception.details !== undefined) {
         body.details = exception.details;
       }
+      if (exception.retryAfterSeconds !== undefined) {
+        response.setHeader(
+          'Retry-After',
+          String(Math.max(1, Math.ceil(exception.retryAfterSeconds))),
+        );
+      }
     } else if (exception instanceof HttpException) {
       status = exception.getStatus();
       body = {

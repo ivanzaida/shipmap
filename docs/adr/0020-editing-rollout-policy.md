@@ -74,7 +74,7 @@ check. A paused rollout is re-timed on resume as before.
 ### Database guard
 
 `shipmap_rollouts_guard()` (migration
-`EditableRolloutPolicyAndAuditApplication1798100000000`) still refuses every
+`EditableRolloutPolicyAndAuditApplication1798200000000`) still refuses every
 policy change except one that, in a single update, actually changes the
 policy, bumps `policy_version` by exactly one on a scheduled, running or
 paused rollout with a policy, keeps status, stage, percentage and

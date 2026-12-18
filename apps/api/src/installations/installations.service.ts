@@ -8,7 +8,12 @@ import type {
   RegisterInstallationRequest,
   RegisterInstallationResponse,
 } from '@shipmap/contracts';
-import { ApplicationEntity, ChannelEntity, InstallationEntity } from '@shipmap/database';
+import {
+  ApplicationEntity,
+  ChannelEntity,
+  InstallationEntity,
+  type EnrollmentTokenEntity,
+} from '@shipmap/database';
 import { parseVersion } from '@shipmap/domain';
 import type { DataSource } from 'typeorm';
 import { AccessService } from '../access/access.service';
@@ -22,12 +27,17 @@ import { decodeCursor, toPage } from '../common/pagination';
 import { formatToken, parseToken } from '../common/prefixed-token';
 import { constantTimeEqualHex, generateSecret, sha256Hex } from '../common/secrets';
 import type { ApiEnv } from '../config/env';
+import { EnrollmentTokensService } from '../enrollment/enrollment-tokens.service';
 import { API_CONFIG, CLOCK, DATA_SOURCE, type Clock } from '../providers';
+
+const DAY_SECONDS = 86_400;
 
 /**
  * Installation registration and administration. Registration is public and
- * abuse-prone, so it is rate limited per client IP and application, requires
- * the application to allow it, and may select only public channels.
+ * abuse-prone, so it is rate limited per client IP and application, capped
+ * per application per day, requires the application to allow it, and may
+ * select only public channels, or a private one through an enrollment token
+ * (ADR 0016).
  */
 @Injectable()
 export class InstallationsService {
@@ -38,19 +48,26 @@ export class InstallationsService {
     @Inject(RATE_LIMITER) private readonly rateLimiter: RateLimiter,
     private readonly access: AccessService,
     private readonly audit: AuditService,
+    private readonly enrollmentTokens: EnrollmentTokensService,
   ) {}
+
+  private async rateLimited(key: string, code?: string, message?: string): Promise<ApiError> {
+    const retryAfter = await this.rateLimiter.secondsUntilReset(key);
+    return ApiError.rateLimited(code, message, retryAfter ?? undefined);
+  }
 
   async register(
     input: RegisterInstallationRequest,
     clientIp: string,
   ): Promise<RegisterInstallationResponse> {
+    const ipKey = `register:${input.applicationId}:${clientIp}`;
     const allowed = await this.rateLimiter.consume(
-      `register:${input.applicationId}:${clientIp}`,
+      ipKey,
       this.config.REGISTRATION_RATE_LIMIT_PER_HOUR,
       3600,
     );
     if (!allowed) {
-      throw ApiError.rateLimited();
+      throw await this.rateLimited(ipKey);
     }
     if (!parseVersion(input.currentVersion)) {
       throw ApiError.validation([{ path: 'currentVersion', message: 'must be strict SemVer' }]);
@@ -69,7 +86,24 @@ export class InstallationsService {
     }
 
     let channel: ChannelEntity | null;
-    if (input.channel !== undefined) {
+    let enrollment: EnrollmentTokenEntity | null = null;
+    if (input.enrollmentToken !== undefined) {
+      enrollment = await this.enrollmentTokens.resolveForRegistration(
+        input.enrollmentToken,
+        application.id,
+      );
+      channel = await this.dataSource.manager.findOneByOrFail(ChannelEntity, {
+        id: enrollment.channelId,
+        applicationId: application.id,
+      });
+      if (input.channel !== undefined && input.channel !== channel.slug) {
+        // The token decides the channel; it never unlocks another one.
+        throw ApiError.unprocessable(
+          'channel_not_selectable',
+          'The channel does not exist or cannot be chosen by clients',
+        );
+      }
+    } else if (input.channel !== undefined) {
       channel = await this.dataSource.manager.findOneBy(ChannelEntity, {
         applicationId: application.id,
         slug: input.channel,
@@ -94,21 +128,45 @@ export class InstallationsService {
       }
     }
 
+    // Charged only for registrations that passed every check above, so
+    // malformed floods spend the per-IP limit instead of the quota.
+    const quotaKey = `register:application:${application.id}`;
+    const withinQuota = await this.rateLimiter.consume(
+      quotaKey,
+      this.config.REGISTRATION_QUOTA_PER_APPLICATION_PER_DAY,
+      DAY_SECONDS,
+    );
+    if (!withinQuota) {
+      throw await this.rateLimited(
+        quotaKey,
+        'registration_quota_exceeded',
+        'The application has reached its daily registration quota; retry later',
+      );
+    }
+
     const id = randomUUID();
     const secret = generateSecret();
     const now = this.clock.now();
-    await this.dataSource.manager.insert(InstallationEntity, {
-      id,
-      applicationId: application.id,
-      organizationId: application.organizationId,
-      channelId: channel.id,
-      credentialHash: sha256Hex(secret),
-      platform: input.platform,
-      arch: input.arch,
-      packageType: input.packageType,
-      currentVersion: input.currentVersion,
-      sdkVersion: input.sdkVersion ?? null,
-      lastSeenAt: now,
+    const enrollmentTokenId = enrollment?.id ?? null;
+    const target = channel;
+    await this.dataSource.transaction(async (manager) => {
+      if (enrollmentTokenId) {
+        await this.enrollmentTokens.spendUse(manager, enrollmentTokenId, now);
+      }
+      await manager.insert(InstallationEntity, {
+        id,
+        applicationId: application.id,
+        organizationId: application.organizationId,
+        channelId: target.id,
+        credentialHash: sha256Hex(secret),
+        platform: input.platform,
+        arch: input.arch,
+        packageType: input.packageType,
+        currentVersion: input.currentVersion,
+        sdkVersion: input.sdkVersion ?? null,
+        enrollmentTokenId,
+        lastSeenAt: now,
+      });
     });
     return {
       installationId: id,
@@ -167,6 +225,9 @@ export class InstallationsService {
     if (query.id) {
       // Still scoped to this application: another application's ID matches nothing.
       builder.andWhere('i.id = :id', { id: query.id });
+    }
+    if (query.enrollmentTokenId) {
+      builder.andWhere('i.enrollment_token_id = :tokenId', { tokenId: query.enrollmentTokenId });
     }
     return toPage(await builder.getMany(), query.limit, toInstallation);
   }

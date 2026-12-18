@@ -6,6 +6,7 @@ import {
   type ApiKeyScopeName,
   type Artifact,
   type ChannelRelease,
+  type EnrollmentToken,
   type Installation,
   type Rollout,
   type RolloutDecision,
@@ -23,6 +24,7 @@ import type {
   ApplicationEntity,
   ArtifactEntity,
   ChannelReleaseEntity,
+  EnrollmentTokenEntity,
   InstallationEntity,
   RolloutDecisionEntity,
   RolloutEntity,
@@ -34,7 +36,13 @@ import type {
   OrganizationEntity,
   UserEntity,
 } from '@shipmap/database';
-import { API_KEY_SCOPES, isOfferable, parsePolicy, type ApiKeyScope } from '@shipmap/domain';
+import {
+  API_KEY_SCOPES,
+  enrollmentTokenStatus,
+  isOfferable,
+  parsePolicy,
+  type ApiKeyScope,
+} from '@shipmap/domain';
 
 export function toOrganization(entity: OrganizationEntity, role: RoleName): Organization {
   return {
@@ -147,6 +155,7 @@ export function toArtifact(entity: ArtifactEntity): Artifact {
     failureReason: entity.failureReason,
     createdAt: entity.createdAt.toISOString(),
     finalizedAt: entity.finalizedAt?.toISOString() ?? null,
+    verificationRequestedAt: entity.verificationRequestedAt?.toISOString() ?? null,
   };
 }
 
@@ -248,7 +257,26 @@ export function toInstallation(entity: InstallationEntity): Installation {
     packageType: PackageTypeSchema.parse(entity.packageType),
     currentVersion: entity.currentVersion,
     sdkVersion: entity.sdkVersion,
+    enrollmentTokenId: entity.enrollmentTokenId,
     createdAt: entity.createdAt.toISOString(),
     lastSeenAt: entity.lastSeenAt.toISOString(),
+  };
+}
+
+/** Never includes the secret or its hash. */
+export function toEnrollmentToken(entity: EnrollmentTokenEntity, now: Date): EnrollmentToken {
+  return {
+    id: entity.id,
+    applicationId: entity.applicationId,
+    channelId: entity.channelId,
+    name: entity.name,
+    status: enrollmentTokenStatus(entity, now),
+    expiresAt: entity.expiresAt?.toISOString() ?? null,
+    maxUses: entity.maxUses,
+    useCount: entity.useCount,
+    createdByUserId: entity.createdByUserId,
+    createdAt: entity.createdAt.toISOString(),
+    lastUsedAt: entity.lastUsedAt?.toISOString() ?? null,
+    revokedAt: entity.revokedAt?.toISOString() ?? null,
   };
 }

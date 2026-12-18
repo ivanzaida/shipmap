@@ -9,3 +9,5 @@ export * from './rollouts';
 export * from './telemetry';
 export * from './webhooks';
 export * from './notifications';
+export * from './enrollment';
+export * from './deletion';

@@ -129,7 +129,8 @@ describeIntegration('rollout policy edits and audit filters (HTTP + PostgreSQL +
         .expect(201)
     ).body as { artifact: { id: string }; upload: { url: string } };
     expect((await fetch(prepared.upload.url, { method: 'PUT', body: bytes })).status).toBe(200);
-    await ci().post(`/v1/artifacts/${prepared.artifact.id}/finalize`).expect(200);
+    await ci().post(`/v1/artifacts/${prepared.artifact.id}/finalize`).expect(202);
+    await harness.verifyArtifacts();
     const manifest = Buffer.from(
       canonicalJson({
         schema: 'shipmap.manifest.v1',
@@ -904,7 +905,7 @@ describeIntegration('rollout policy edits and audit filters (HTTP + PostgreSQL +
         `SELECT id, application_id FROM audit_logs WHERE action <> 'test.timed' ORDER BY id`,
       )) as { id: string; application_id: string | null }[];
       const migration = harness.dataSource.migrations.find(
-        (candidate) => candidate.name === 'EditableRolloutPolicyAndAuditApplication1798100000000',
+        (candidate) => candidate.name === 'EditableRolloutPolicyAndAuditApplication1798200000000',
       );
       if (!migration) {
         throw new Error('migration not loaded');
@@ -923,6 +924,52 @@ describeIntegration('rollout policy edits and audit filters (HTTP + PostgreSQL +
       expect(after).toEqual(before);
       expect(before.filter((row) => row.application_id === appId).length).toBeGreaterThan(10);
       expect(before.some((row) => row.application_id === null)).toBe(true);
+    });
+
+    it('still finds the entries of a deleted application (ADR 0019)', async () => {
+      await harness.as(owner).delete(`/v1/applications/${otherAppId}?confirm=tool`).expect(200);
+      const actions = async () =>
+        (await items(`&applicationId=${otherAppId}`)).map((entry) => entry.action).sort();
+      const expected = [
+        'application.created',
+        'application.deleted',
+        'channel.created',
+        'storage.application_purged',
+      ];
+      expect(await actions()).toEqual(expected);
+      // Another organization still sees nothing of it.
+      const foreign = (
+        (
+          await harness
+            .as(bob)
+            .get(`/v1/organizations/${foreignOrgId}/audit?applicationId=${otherAppId}`)
+            .expect(200)
+        ).body as PageBody<AuditBody>
+      ).items;
+      expect(foreign).toEqual([]);
+
+      // The backfill keeps the plain id where the entry itself names the application.
+      const migration = harness.dataSource.migrations.find(
+        (candidate) => candidate.name === 'EditableRolloutPolicyAndAuditApplication1798200000000',
+      );
+      if (!migration) {
+        throw new Error('migration not loaded');
+      }
+      const runner = harness.dataSource.createQueryRunner();
+      try {
+        await migration.down(runner);
+        await migration.up(runner);
+      } finally {
+        await runner.release();
+      }
+      const kept = await actions();
+      for (const action of [
+        'application.created',
+        'application.deleted',
+        'storage.application_purged',
+      ]) {
+        expect(kept).toContain(action);
+      }
     });
   });
 });

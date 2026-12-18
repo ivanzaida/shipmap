@@ -20,7 +20,8 @@ import { ARTIFACT_STORAGE, type ArtifactStorage } from '../storage/artifact-stor
 
 /**
  * Post-build artifact handoff (ADR 0003/0007): presigned upload to a staging
- * key, then server-side verification into an immutable object.
+ * key, then server-side verification into an immutable object, which the
+ * worker performs (ADR 0015, `verifyDueArtifacts`).
  */
 @Injectable()
 export class ArtifactsService {
@@ -37,8 +38,8 @@ export class ArtifactsService {
 
   /**
    * Declares an artifact (target, size, SHA-256) and returns a short-lived
-   * upload URL. Retry-safe: repeating the call for a pending artifact of the
-   * same target re-declares it and issues a fresh URL.
+   * upload URL. Retry-safe: repeating the call for a pending or rejected
+   * artifact of the same target re-declares it and issues a fresh URL.
    */
   async prepareUpload(
     caller: Caller,
@@ -75,8 +76,15 @@ export class ArtifactsService {
           'A finalized artifact already exists for this target; delete it first',
         );
       }
+      if (existing?.status === 'verifying') {
+        throw ApiError.conflict(
+          'artifact_verifying',
+          'The artifact for this target is being verified; wait for the result or delete it first',
+        );
+      }
       let saved: ArtifactEntity;
       if (existing) {
+        existing.status = 'pending';
         existing.declaredSize = input.size;
         existing.declaredSha256 = input.sha256;
         existing.failureReason = null;
@@ -100,6 +108,9 @@ export class ArtifactsService {
             sha256: null,
             failureReason: null,
             finalizedAt: null,
+            verificationRequestedAt: null,
+            verificationToken: null,
+            verificationLeaseUntil: null,
           }),
         );
       }
@@ -134,14 +145,12 @@ export class ArtifactsService {
   }
 
   /**
-   * Verifies the uploaded bytes and makes them an immutable artifact.
-   *
-   * The staging object stays writable through its presigned URL, so the bytes
-   * are first copied to a fresh, never-reused object key and the digest is
-   * computed over that copy. A finalized object is therefore never written
-   * again, even if staging is overwritten or finalize runs concurrently.
-   * Storage I/O happens outside the database transaction; the state change is
-   * committed only if the artifact is still pending and its release a draft.
+   * Requests verification of the uploaded bytes (ADR 0015). The upload's size
+   * is checked here, so a wrong or missing upload fails at once; the artifact
+   * then becomes `verifying` and the worker copies the upload to a fresh,
+   * never-reused object key, hashes that copy and finalizes or rejects it.
+   * Idempotent: a verifying or finalized artifact is returned as it is, and a
+   * rejected one can be finalized again after a new upload.
    */
   async finalize(caller: Caller, artifactId: string): Promise<Artifact> {
     const { artifact, application } = await this.access.requireArtifact(
@@ -149,7 +158,7 @@ export class ArtifactsService {
       artifactId,
       'releases.write',
     );
-    if (artifact.status === 'finalized') {
+    if (artifact.status === 'finalized' || artifact.status === 'verifying') {
       return toArtifact(artifact);
     }
     await this.assertDraft(artifact.releaseId);
@@ -157,29 +166,6 @@ export class ArtifactsService {
     const stagedSize = await this.storage.size(artifact.stagingKey);
     if (stagedSize === null) {
       throw ApiError.conflict('upload_missing', 'No uploaded object was found for this artifact');
-    }
-    if (stagedSize !== artifact.declaredSize) {
-      await this.fail(artifact.id, 'size_mismatch');
-      throw ApiError.unprocessable(
-        'size_mismatch',
-        'Uploaded object size does not match the declared size',
-        { declaredSize: artifact.declaredSize, actualSize: stagedSize },
-      );
-    }
-
-    const objectKey = `artifacts/${application.id}/${artifact.releaseId}/${artifact.id}/${randomUUID()}`;
-    await this.storage.copy(artifact.stagingKey, objectKey);
-    const measured = await this.storage.digest(objectKey);
-    if (measured.size !== artifact.declaredSize || measured.sha256 !== artifact.declaredSha256) {
-      await this.deleteQuietly(objectKey);
-      const reason = measured.size !== artifact.declaredSize ? 'size_mismatch' : 'digest_mismatch';
-      await this.fail(artifact.id, reason);
-      throw ApiError.unprocessable(
-        reason,
-        reason === 'digest_mismatch'
-          ? 'Uploaded object SHA-256 does not match the declared digest'
-          : 'Uploaded object size does not match the declared size',
-      );
     }
 
     const now = this.clock.now();
@@ -199,59 +185,73 @@ export class ArtifactsService {
       if (!current) {
         return { kind: 'gone' } as const;
       }
-      if (current.status === 'finalized') {
+      if (current.status === 'finalized' || current.status === 'verifying') {
         return { kind: 'already', artifact: current } as const;
       }
       if (!isMutableRelease(release.status)) {
         return { kind: 'not_draft' } as const;
       }
-      if (current.declaredSize !== measured.size || current.declaredSha256 !== measured.sha256) {
-        // Re-declared while we were verifying; the caller must finalize again.
-        return { kind: 'redeclared' } as const;
+      const target = `${current.platform}/${current.arch}/${current.packageType}`;
+      if (stagedSize !== current.declaredSize) {
+        current.status = 'rejected';
+        current.failureReason = 'size_mismatch';
+        await manager.save(current);
+        await this.audit.record(manager, {
+          organizationId: application.organizationId,
+          applicationId: application.id,
+          actor: auditActor(caller.principal),
+          action: 'artifact.rejected',
+          resourceType: 'artifact',
+          resourceId: current.id,
+          requestId: caller.requestId,
+          details: {
+            releaseId: current.releaseId,
+            target,
+            reason: 'size_mismatch',
+            declaredSize: current.declaredSize,
+            declaredSha256: current.declaredSha256,
+            actualSize: stagedSize,
+          },
+        });
+        return { kind: 'size_mismatch', declaredSize: current.declaredSize } as const;
       }
-      current.status = 'finalized';
-      current.objectKey = objectKey;
-      current.sizeBytes = measured.size;
-      current.sha256 = measured.sha256;
-      current.finalizedAt = now;
+      current.status = 'verifying';
+      current.verificationRequestedAt = now;
+      current.verificationToken = null;
+      current.verificationLeaseUntil = null;
       current.failureReason = null;
       const saved = await manager.save(current);
       await this.audit.record(manager, {
         organizationId: application.organizationId,
         applicationId: application.id,
         actor: auditActor(caller.principal),
-        action: 'artifact.finalized',
+        action: 'artifact.verification_requested',
         resourceType: 'artifact',
         resourceId: saved.id,
         requestId: caller.requestId,
         details: {
           releaseId: saved.releaseId,
-          target: `${saved.platform}/${saved.arch}/${saved.packageType}`,
-          size: measured.size,
-          sha256: measured.sha256,
+          target,
+          declaredSize: saved.declaredSize,
+          declaredSha256: saved.declaredSha256,
         },
       });
-      return { kind: 'finalized', artifact: saved } as const;
+      return { kind: 'verifying', artifact: saved } as const;
     });
 
     switch (outcome.kind) {
-      case 'finalized':
-        await this.deleteQuietly(artifact.stagingKey);
-        return toArtifact(outcome.artifact);
+      case 'verifying':
       case 'already':
-        await this.deleteQuietly(objectKey);
         return toArtifact(outcome.artifact);
       case 'gone':
-        await this.deleteQuietly(objectKey);
         throw ApiError.notFound('Artifact');
       case 'not_draft':
-        await this.deleteQuietly(objectKey);
         throw ApiError.conflict('release_not_draft', 'The release is no longer a draft');
-      case 'redeclared':
-        await this.deleteQuietly(objectKey);
-        throw ApiError.conflict(
-          'artifact_redeclared',
-          'The artifact was re-declared during finalization; upload and finalize again',
+      case 'size_mismatch':
+        throw ApiError.unprocessable(
+          'size_mismatch',
+          'Uploaded object size does not match the declared size',
+          { declaredSize: outcome.declaredSize, actualSize: stagedSize },
         );
     }
   }
@@ -305,14 +305,6 @@ export class ArtifactsService {
     if (!isMutableRelease(release.status)) {
       throw ApiError.conflict('release_not_draft', 'The release is no longer a draft');
     }
-  }
-
-  private async fail(artifactId: string, reason: string): Promise<void> {
-    await this.dataSource.manager.update(
-      ArtifactEntity,
-      { id: artifactId, status: 'pending' },
-      { failureReason: reason },
-    );
   }
 
   /** Object cleanup is best effort; orphans are left for explicit GC (ADR 0003). */

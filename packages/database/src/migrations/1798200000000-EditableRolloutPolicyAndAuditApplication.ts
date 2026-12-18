@@ -66,12 +66,13 @@ function rolloutGuard(policyChange: string): string {
  *   change, and every other policy change, is refused.
  * - `rollout_decisions` gains the decision `edited`.
  * - `audit_logs` gains `application_id`, backfilled from the entry's resource
- *   (or its recorded application or channel) when that application belongs
- *   to the entry's organization, and an index for listing one application's
+ *   (or its recorded application or channel) unless that application still
+ *   exists in another organization; entries of deleted applications (ADR
+ *   0019) keep their plain id. Plus an index for listing one application's
  *   entries newest first.
  */
-export class EditableRolloutPolicyAndAuditApplication1798100000000 implements MigrationInterface {
-  name = 'EditableRolloutPolicyAndAuditApplication1798100000000';
+export class EditableRolloutPolicyAndAuditApplication1798200000000 implements MigrationInterface {
+  name = 'EditableRolloutPolicyAndAuditApplication1798200000000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(
@@ -130,6 +131,8 @@ export class EditableRolloutPolicyAndAuditApplication1798100000000 implements Mi
               (SELECT x.application_id FROM webhook_endpoints x WHERE x.id = l.resource_id)
             WHEN 'incoming_webhook' THEN
               (SELECT x.application_id FROM incoming_webhooks x WHERE x.id = l.resource_id)
+            WHEN 'enrollment_token' THEN
+              (SELECT x.application_id FROM enrollment_tokens x WHERE x.id = l.resource_id)
           END,
           CASE WHEN l.details->>'applicationId' ~ ${UUID_PATTERN}
             THEN (l.details->>'applicationId')::uuid END,
@@ -142,8 +145,9 @@ export class EditableRolloutPolicyAndAuditApplication1798100000000 implements Mi
       )
       UPDATE audit_logs l SET application_id = c.application_id
         FROM candidates c
-        JOIN applications a ON a.id = c.application_id
-       WHERE l.id = c.id AND a.organization_id = c.organization_id
+        LEFT JOIN applications a ON a.id = c.application_id
+       WHERE l.id = c.id AND c.application_id IS NOT NULL
+         AND (a.id IS NULL OR a.organization_id = c.organization_id)
     `);
     await queryRunner.query(`
       CREATE INDEX "IDX_audit_logs_organization_application_created" ON "audit_logs"

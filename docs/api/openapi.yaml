@@ -285,6 +285,33 @@ paths:
         '400': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteOrganization
+      summary: Delete an organization with all its applications and memberships (owner only)
+      description: >-
+        Deletes every application as deleteApplication does, then every membership and
+        the organization. Users stay. The audit log stays in the database for the operator
+        but is no longer readable through the API.
+      parameters:
+        - name: confirm
+          in: query
+          required: true
+          description: The organization's slug, exactly. Deletion is immediate and final (ADR 0019).
+          schema: { type: string, minLength: 1, maxLength: 63 }
+      responses:
+        '200':
+          description: Deleted.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrganizationDeletion' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '422':
+          description: confirmation_mismatch — confirm is not the slug.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
   /v1/organizations/{orgId}/members:
     parameters: [{ $ref: '#/components/parameters/OrgId' }]
     get:
@@ -425,6 +452,34 @@ paths:
         '400': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteApplication
+      summary: Delete an application and everything it owns (owner/admin)
+      description: >-
+        Removes channels, releases, artifacts, rollouts (including running ones),
+        installations and their credentials, telemetry, signing keys, API keys, webhooks,
+        incoming webhooks and notification preferences in one transaction, then the
+        artifact objects. The audit log keeps its entries. No webhook events are sent.
+      parameters:
+        - name: confirm
+          in: query
+          required: true
+          description: The application's slug, exactly. Deletion is immediate and final (ADR 0019).
+          schema: { type: string, minLength: 1, maxLength: 63 }
+      responses:
+        '200':
+          description: Deleted. storage.complete is false when objects were left for storage:gc.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApplicationDeletion' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '422':
+          description: confirmation_mismatch — confirm is not the slug.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
   /v1/applications/{appId}/channels:
     parameters: [{ $ref: '#/components/parameters/AppId' }]
     get:
@@ -486,6 +541,39 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Channel' }
         '404': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteChannel
+      summary: Delete a channel (owner/admin)
+      description: >-
+        Its installations move to the application's default channel; its finished
+        rollouts, promotions and incoming webhooks are deleted. Releases stay.
+      parameters:
+        - name: confirm
+          in: query
+          required: true
+          description: The channel's slug, exactly. Deletion is immediate and final (ADR 0019).
+          schema: { type: string, minLength: 1, maxLength: 63 }
+      responses:
+        '200':
+          description: Deleted.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChannelDeletion' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409':
+          description: >-
+            default_channel — the application's default channel; active_rollout — a
+            scheduled, running or paused rollout on the channel.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          description: confirmation_mismatch — confirm is not the slug.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
   /v1/applications/{appId}/api-keys:
     parameters: [{ $ref: '#/components/parameters/AppId' }]
     get:
@@ -530,6 +618,60 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiKey' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/applications/{appId}/enrollment-tokens:
+    parameters: [{ $ref: '#/components/parameters/AppId' }]
+    get:
+      operationId: listEnrollmentTokens
+      summary: Enrollment tokens of an application, without secrets (credentials.manage, user session)
+      description: ADR 0016. Oldest first; status is derived from revocation, expiry and uses at response time.
+      parameters:
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Cursor' }
+        - { name: channelId, in: query, required: false, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Page of enrollment tokens.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EnrollmentTokenPage' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/channels/{channelId}/enrollment-tokens:
+    parameters: [{ $ref: '#/components/parameters/ChannelId' }]
+    post:
+      operationId: createEnrollmentToken
+      summary: Create an enrollment token for a private channel (credentials.manage, user session)
+      description: ADR 0016. The token (sme_...) is returned only in this response; Shipmap stores only its SHA-256 hash. Public channels are refused with 422 channel_not_private. Audited as enrollment_token.created.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateEnrollmentTokenRequest' }
+      responses:
+        '201':
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreateEnrollmentTokenResponse' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+  /v1/enrollment-tokens/{enrollmentTokenId}/revoke:
+    parameters: [{ $ref: '#/components/parameters/EnrollmentTokenId' }]
+    post:
+      operationId: revokeEnrollmentToken
+      summary: Revoke an enrollment token (idempotent, credentials.manage, user session)
+      description: Stops new registrations with the token at once; installations it already enrolled stay in their channel. Audited as enrollment_token.revoked.
+      responses:
+        '200':
+          description: The revoked token.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EnrollmentToken' }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
   /v1/organizations/{orgId}/audit:
@@ -704,7 +846,7 @@ paths:
     post:
       operationId: prepareArtifactUpload
       summary: Declare an artifact and get a presigned upload URL (releases.write)
-      description: Declares target, byte size and SHA-256. Repeating the call for a pending target re-declares it and returns a fresh URL. 409 artifact_exists when the target is already finalized; 422 artifact_too_large above MAX_ARTIFACT_SIZE_BYTES. Accepts a user session or a CI API key of the same application with the named scope.
+      description: Declares target, byte size and SHA-256. Repeating the call for a pending or rejected target re-declares it and returns a fresh URL. 409 artifact_exists when the target is already finalized, artifact_verifying while it is being verified (ADR 0015); 422 artifact_too_large above MAX_ARTIFACT_SIZE_BYTES. Accepts a user session or a CI API key of the same application with the named scope.
       requestBody:
         required: true
         content:
@@ -725,11 +867,16 @@ paths:
     parameters: [{ $ref: '#/components/parameters/ArtifactId' }]
     post:
       operationId: finalizeArtifact
-      summary: Verify uploaded bytes and make the artifact immutable (releases.write)
-      description: The server copies the staged object to a fresh immutable key and computes size and SHA-256 over that copy; ETags are never trusted. 409 upload_missing, artifact_redeclared, release_not_draft; 422 size_mismatch, digest_mismatch (the artifact stays pending with failureReason). Idempotent.
+      summary: Request verification of the uploaded bytes (releases.write)
+      description: Checks the uploaded object's size at once, then marks the artifact verifying and returns 202 (ADR 0015). The worker copies the staged object to a fresh immutable key, computes size and SHA-256 over that copy (ETags are never trusted) and makes the artifact finalized, or rejected with failureReason size_mismatch, digest_mismatch or upload_missing. Poll GET /v1/releases/{releaseId} for the result. 409 upload_missing, release_not_draft; 422 size_mismatch (the artifact becomes rejected). Idempotent; a rejected artifact can be finalized again after a new upload.
       responses:
         '200':
-          description: Finalized (or already finalized) artifact.
+          description: Already finalized artifact.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Artifact' }
+        '202':
+          description: Verification requested (or already in progress); status is verifying.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Artifact' }
@@ -752,7 +899,7 @@ paths:
     post:
       operationId: publishRelease
       summary: Publish a draft with a publisher-signed manifest (releases.publish)
-      description: Verifies the Ed25519 signature over the exact manifest bytes with an active registered key, then that the bytes are canonical manifest v1 describing exactly this release and its finalized artifacts (ADR 0009). 422 codes unknown_signing_key, signing_key_revoked, signature_invalid, invalid_manifest, non_canonical_manifest, manifest_mismatch (details.problems). 409 release_not_draft, no_artifacts, artifacts_pending.
+      description: Verifies the Ed25519 signature over the exact manifest bytes with an active registered key, then that the bytes are canonical manifest v1 describing exactly this release and its finalized artifacts (ADR 0009). 422 codes unknown_signing_key, signing_key_revoked, signature_invalid, invalid_manifest, non_canonical_manifest, manifest_mismatch (details.problems). 409 release_not_draft, no_artifacts, artifacts_verifying (wait for verification, ADR 0015), artifacts_pending (pending or rejected artifacts).
       requestBody:
         required: true
         content:
@@ -826,7 +973,7 @@ paths:
     post:
       operationId: registerInstallation
       summary: Register a desktop installation (public, rate limited)
-      description: Uses the public application id. Only the default channel or a public channel may be chosen; missing and private channels both return 422 channel_not_selectable. 403 registration_disabled. Rate limited per client IP and application.
+      description: Uses the public application id. Only the default channel or a public channel may be chosen; missing and private channels both return 422 channel_not_selectable. With an enrollmentToken (ADR 0016) the installation joins the token's private channel; channel, if also sent, must name that channel. Unknown, malformed, revoked, expired, used-up and other applications' tokens all return 403 invalid_enrollment_token. 403 registration_disabled (a token does not bypass it). Rate limited per client IP and application (429 rate_limited) and capped per application per day (429 registration_quota_exceeded); both 429s carry Retry-After in seconds.
       security: []
       requestBody:
         required: true
@@ -844,12 +991,20 @@ paths:
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
         '422': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+        '429':
+          description: Rate limited or the application's daily registration quota is used up.
+          headers:
+            Retry-After:
+              description: Seconds until the limit's window resets.
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
   /v1/client/updates/check:
     post:
       operationId: checkForUpdate
       summary: Resolve the update offer for this installation
-      description: Authenticated by the installation credential (smi_...). Application, channel and target come from the registration; the body only reports the running version. Only strictly newer versions with an artifact for the exact target are offered.
+      description: Authenticated by the installation credential (smi_...). Application, channel and target come from the registration; the body only reports the running version. Only strictly newer versions with an artifact for the exact target are offered. An offer is recorded server-side once per installation and release (ADR 0016) for the offer funnel.
       security: [{ installationAuth: [] }]
       requestBody:
         required: true
@@ -1381,6 +1536,11 @@ paths:
           required: false
           description: One installation by its ID (the SDK's installation_id()). An ID of another application matches nothing.
           schema: { type: string, format: uuid }
+        - name: enrollmentTokenId
+          in: query
+          required: false
+          description: Installations enrolled with this token (ADR 0016).
+          schema: { type: string, format: uuid }
       responses:
         '200':
           description: Page of installations.
@@ -1471,6 +1631,25 @@ paths:
         '400': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+  /v1/applications/{appId}/metrics/funnel:
+    parameters:
+      - { $ref: '#/components/parameters/AppId' }
+      - { $ref: '#/components/parameters/WindowDays' }
+      - { name: releaseId, in: query, required: false, schema: { type: string, format: uuid } }
+      - { name: rolloutId, in: query, required: false, schema: { type: string, format: uuid } }
+    get:
+      operationId: getUpdateFunnel
+      summary: Offer → install funnel (metrics.read, user session)
+      description: ADR 0016. Distinct installations the server offered a release during the window, and how many of exactly those started an attempt, succeeded or only failed (from the attempt projection). Rates are against offered and null when it is zero.
+      responses:
+        '200':
+          description: Funnel.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UpdateFunnel' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
     bearerAuth:
@@ -1498,6 +1677,8 @@ components:
       { name: incomingWebhookId, in: path, required: true, schema: { type: string, format: uuid } }
     InstallationId:
       { name: installationId, in: path, required: true, schema: { type: string, format: uuid } }
+    EnrollmentTokenId:
+      { name: enrollmentTokenId, in: path, required: true, schema: { type: string, format: uuid } }
     WindowDays:
       {
         name: windowDays,
@@ -1699,7 +1880,16 @@ components:
         currentVersion: { type: string, maxLength: 128 }
         sdkVersion: { type: string, maxLength: 64 }
         channel:
-          { type: string, description: Slug of a public channel; omit for the default channel. }
+          {
+            type: string,
+            description: Slug of a public channel; omit for the default channel (or the enrollment token's channel).,
+          }
+        enrollmentToken:
+          {
+            type: string,
+            maxLength: 128,
+            description: Enrollment token (sme_...) that places the installation in its private channel (ADR 0016).,
+          }
     RegisterInstallationResponse:
       type: object
       required: [installationId, credential, channel]
@@ -2219,6 +2409,7 @@ components:
           packageType,
           currentVersion,
           sdkVersion,
+          enrollmentTokenId,
           createdAt,
           lastSeenAt,
         ]
@@ -2234,6 +2425,12 @@ components:
           }
         currentVersion: { type: string }
         sdkVersion: { type: [string, 'null'] }
+        enrollmentTokenId:
+          {
+            type: [string, 'null'],
+            format: uuid,
+            description: The enrollment token it registered with (ADR 0016).,
+          }
         createdAt: { $ref: '#/components/schemas/Timestamp' }
         lastSeenAt: { $ref: '#/components/schemas/Timestamp' }
     AssignInstallationChannelRequest:
@@ -2294,6 +2491,7 @@ components:
           failureReason,
           createdAt,
           finalizedAt,
+          verificationRequestedAt,
         ]
       properties:
         id: { type: string, format: uuid }
@@ -2305,7 +2503,12 @@ components:
             type: string,
             enum: [msi, msix, nsis, dmg, pkg, app-tar-gz, appimage, deb, rpm, tar-gz, zip],
           }
-        status: { type: string, enum: [pending, finalized] }
+        status:
+          {
+            type: string,
+            enum: [pending, verifying, finalized, rejected],
+            description: pending until finalize; verifying while the worker hashes the upload; then finalized or rejected (ADR 0015).,
+          }
         declaredSize: { type: integer }
         declaredSha256: { type: string, pattern: '^[0-9a-f]{64}$' }
         size: { type: [integer, 'null'] }
@@ -2313,10 +2516,17 @@ components:
         failureReason:
           {
             type: [string, 'null'],
-            description: size_mismatch or digest_mismatch after a failed finalize.,
+            description: Why a rejected artifact failed verification - size_mismatch,
+            digest_mismatch or upload_missing.,
           }
         createdAt: { $ref: '#/components/schemas/Timestamp' }
         finalizedAt: { type: [string, 'null'], format: date-time }
+        verificationRequestedAt:
+          {
+            type: [string, 'null'],
+            format: date-time,
+            description: When finalize was requested; set only while verifying.,
+          }
     SignedManifest:
       type: object
       required: [manifest, signature, keyId, manifestDigest]
@@ -2790,6 +3000,105 @@ components:
       properties:
         items: { type: array, items: { $ref: '#/components/schemas/Channel' } }
         nextCursor: { type: [string, 'null'] }
+    EnrollmentToken:
+      type: object
+      required:
+        [
+          id,
+          applicationId,
+          channelId,
+          name,
+          status,
+          expiresAt,
+          maxUses,
+          useCount,
+          createdByUserId,
+          createdAt,
+          lastUsedAt,
+          revokedAt,
+        ]
+      properties:
+        id: { type: string, format: uuid }
+        applicationId: { type: string, format: uuid }
+        channelId: { type: string, format: uuid, description: The private channel it enrolls into. }
+        name: { type: string }
+        status: { type: string, enum: [active, revoked, expired, used_up] }
+        expiresAt: { type: [string, 'null'], format: date-time, description: Null means no expiry. }
+        maxUses: { type: [integer, 'null'], description: Null means no use limit. }
+        useCount: { type: integer }
+        createdByUserId: { type: string, format: uuid }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+        lastUsedAt: { type: [string, 'null'], format: date-time }
+        revokedAt: { type: [string, 'null'], format: date-time }
+    EnrollmentTokenPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/EnrollmentToken' } }
+        nextCursor: { type: [string, 'null'] }
+    CreateEnrollmentTokenRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: { $ref: '#/components/schemas/Name' }
+        expiresInDays: { type: integer, minimum: 1, maximum: 365, description: Omit for no expiry. }
+        maxUses: { type: integer, minimum: 1, maximum: 1000000, description: Omit for no limit. }
+    CreateEnrollmentTokenResponse:
+      type: object
+      required: [enrollmentToken, token]
+      properties:
+        enrollmentToken: { $ref: '#/components/schemas/EnrollmentToken' }
+        token:
+          {
+            type: string,
+            pattern: '^sme_[0-9a-f]{32}_[A-Za-z0-9_-]{43}$',
+            description: Shown once. Shipmap stores only a hash.,
+          }
+    UpdateFunnel:
+      type: object
+      required:
+        [
+          applicationId,
+          generatedAt,
+          window,
+          filter,
+          offered,
+          started,
+          succeeded,
+          failed,
+          startRateBps,
+          installRateBps,
+          byRelease,
+        ]
+      properties:
+        applicationId: { type: string, format: uuid }
+        generatedAt: { type: string, format: date-time }
+        window: { $ref: '#/components/schemas/MetricsWindow' }
+        filter:
+          type: object
+          required: [releaseId, rolloutId]
+          properties:
+            releaseId: { type: [string, 'null'], format: uuid }
+            rolloutId: { type: [string, 'null'], format: uuid }
+        offered: { type: integer, description: Installations offered a release in the window. }
+        started: { type: integer, description: Of those, installations with an attempt for it. }
+        succeeded: { type: integer, description: Of those, installations that installed it. }
+        failed: { type: integer, description: Of those, installations with only failed attempts. }
+        startRateBps: { type: [integer, 'null'] }
+        installRateBps: { type: [integer, 'null'] }
+        byRelease:
+          type: array
+          items:
+            type: object
+            required: [releaseId, version, offered, started, succeeded, failed]
+            properties:
+              releaseId: { type: string, format: uuid }
+              version: { type: string }
+              offered: { type: integer }
+              started: { type: integer }
+              succeeded: { type: integer }
+              failed: { type: integer }
     ApiKeyPage:
       type: object
       required: [items, nextCursor]
@@ -2832,6 +3141,82 @@ components:
               $ref: '#/components/schemas/DependencyStatus'
             storage:
               $ref: '#/components/schemas/DependencyStatus'
+    StoragePurgeResult:
+      type: object
+      additionalProperties: false
+      required: [objectsDeleted, bytesDeleted, objectsFailed, complete]
+      properties:
+        objectsDeleted: { type: integer, minimum: 0 }
+        bytesDeleted: { type: integer, minimum: 0 }
+        objectsFailed: { type: integer, minimum: 0 }
+        complete:
+          type: boolean
+          description: False when listing or a delete failed; storage:gc removes the leftovers.
+    ChannelDeletion:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          id,
+          slug,
+          installationsMoved,
+          movedToChannelId,
+          rolloutsDeleted,
+          promotionsDeleted,
+          incomingWebhooksDeleted,
+        ]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        installationsMoved: { type: integer, minimum: 0 }
+        movedToChannelId: { type: string, format: uuid }
+        rolloutsDeleted: { type: integer, minimum: 0 }
+        promotionsDeleted: { type: integer, minimum: 0 }
+        incomingWebhooksDeleted: { type: integer, minimum: 0 }
+    ApplicationDeletion:
+      type: object
+      additionalProperties: false
+      required: [id, slug, removed, storage]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        removed:
+          type: object
+          additionalProperties: false
+          required:
+            [
+              channels,
+              releases,
+              artifacts,
+              rollouts,
+              installations,
+              signingKeys,
+              apiKeys,
+              webhooks,
+              incomingWebhooks,
+            ]
+          properties:
+            channels: { type: integer, minimum: 0 }
+            releases: { type: integer, minimum: 0 }
+            artifacts: { type: integer, minimum: 0 }
+            rollouts: { type: integer, minimum: 0 }
+            installations: { type: integer, minimum: 0 }
+            signingKeys: { type: integer, minimum: 0 }
+            apiKeys: { type: integer, minimum: 0 }
+            webhooks: { type: integer, minimum: 0 }
+            incomingWebhooks: { type: integer, minimum: 0 }
+        storage: { $ref: '#/components/schemas/StoragePurgeResult' }
+    OrganizationDeletion:
+      type: object
+      additionalProperties: false
+      required: [id, slug, applications, membershipsRemoved]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        applications:
+          type: array
+          items: { $ref: '#/components/schemas/ApplicationDeletion' }
+        membershipsRemoved: { type: integer, minimum: 0 }
     ErrorResponse:
       type: object
       additionalProperties: false

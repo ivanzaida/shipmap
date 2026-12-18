@@ -2,7 +2,12 @@ import 'reflect-metadata';
 import type { INestApplication } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
-import { createAppDataSource, UserEntity } from '@shipmap/database';
+import {
+  createAppDataSource,
+  UserEntity,
+  verifyDueArtifacts,
+  type VerificationRun,
+} from '@shipmap/database';
 import type { Server } from 'node:http';
 import request from 'supertest';
 import type { DataSource } from 'typeorm';
@@ -12,6 +17,7 @@ import { PasswordHasher } from '../auth/password-hasher';
 import { InMemoryRateLimiter, RATE_LIMITER } from '../auth/rate-limiter';
 import type { ApiEnv } from '../config/env';
 import { API_CONFIG, CLOCK, DATA_SOURCE, REDIS, type Clock } from '../providers';
+import { ARTIFACT_STORAGE, type ArtifactStorage } from '../storage/artifact-storage';
 
 /** Integration suites run only against an explicitly provided scratch database. */
 export const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL ?? '';
@@ -58,6 +64,7 @@ export function testConfig(overrides: Partial<ApiEnv> = {}): ApiEnv {
     MAX_ARTIFACT_SIZE_BYTES: 1024 * 1024,
     DOWNLOAD_URL_TTL_SECONDS: 300,
     REGISTRATION_RATE_LIMIT_PER_HOUR: 1000,
+    REGISTRATION_QUOTA_PER_APPLICATION_PER_DAY: 100_000,
     LAST_SEEN_WRITE_INTERVAL_SECONDS: 300,
     UPDATE_REPORT_RATE_LIMIT_PER_HOUR: 1000,
     UPDATE_REPORT_QUOTA_PER_APPLICATION_PER_DAY: 100_000,
@@ -121,6 +128,10 @@ export interface Harness {
   hasher: PasswordHasher;
   createUser(email: string, displayName?: string): Promise<string>;
   login(email: string, password?: string): Promise<Session>;
+  /** Runs the worker's artifact verification once (ADR 0015) against the test bucket. */
+  verifyArtifacts(): Promise<VerificationRun>;
+  /** Runs verification every few milliseconds until stopped, like a worker would. */
+  startArtifactVerifier(): () => Promise<void>;
   as(token: string | Session): {
     get(path: string): request.Test;
     post(path: string, body?: object): request.Test;
@@ -151,6 +162,14 @@ export async function startHarness(config: ApiEnv = testConfig()): Promise<Harne
   const server = app.getHttpServer() as Server;
   const dataSource = app.get<DataSource>(DATA_SOURCE);
   const hasher = new PasswordHasher();
+  const storage = app.get<ArtifactStorage>(ARTIFACT_STORAGE);
+  const verifyArtifacts = () =>
+    verifyDueArtifacts(dataSource, storage, {
+      leaseSeconds: 60,
+      retrySeconds: 1,
+      limit: 100,
+      now: () => clock.now(),
+    });
 
   return {
     app,
@@ -178,6 +197,20 @@ export async function startHarness(config: ApiEnv = testConfig()): Promise<Harne
         .expect(200);
       const body = response.body as Session;
       return { accessToken: body.accessToken, refreshToken: body.refreshToken };
+    },
+    verifyArtifacts,
+    startArtifactVerifier() {
+      let stopped = false;
+      const loop = (async () => {
+        while (!stopped) {
+          await verifyArtifacts();
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+      })();
+      return async () => {
+        stopped = true;
+        await loop;
+      };
     },
     as(token) {
       const bearer = typeof token === 'string' ? token : token.accessToken;

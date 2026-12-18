@@ -66,7 +66,49 @@ export class UpdatesService {
     if (result.kind !== 'offer' || !content) {
       return { status: result.kind === 'offer' ? 'up_to_date' : result.kind };
     }
-    return this.offer(installation, content, result.rolloutId, result.currentReleaseRevoked);
+    const offer = await this.offer(
+      installation,
+      content,
+      result.rolloutId,
+      result.currentReleaseRevoked,
+    );
+    await this.recordOffer(installation, offer.releaseId, offer.rolloutId);
+    return offer;
+  }
+
+  /**
+   * The server's own record of an offer (ADR 0016): one row per installation
+   * and release. A repeat offer moves `last_offered_at` at most once per
+   * LAST_SEEN_WRITE_INTERVAL_SECONDS; the first rollout seen is kept, as in
+   * the attempt projection. Authorization rechecks do not record offers.
+   */
+  private async recordOffer(
+    installation: InstallationEntity,
+    releaseId: string,
+    rolloutId: string | null,
+  ): Promise<void> {
+    const now = this.clock.now();
+    const staleBefore = new Date(
+      now.getTime() - this.config.LAST_SEEN_WRITE_INTERVAL_SECONDS * 1000,
+    );
+    await this.dataSource.query(
+      `INSERT INTO update_offers (installation_id, release_id, application_id, organization_id,
+         rollout_id, first_offered_at, last_offered_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $6)
+       ON CONFLICT ON CONSTRAINT "PK_update_offers" DO UPDATE
+         SET last_offered_at = GREATEST(update_offers.last_offered_at, EXCLUDED.last_offered_at),
+             rollout_id = COALESCE(update_offers.rollout_id, EXCLUDED.rollout_id)
+         WHERE update_offers.last_offered_at <= $7`,
+      [
+        installation.id,
+        releaseId,
+        installation.applicationId,
+        installation.organizationId,
+        rolloutId,
+        now,
+        staleBefore,
+      ],
+    );
   }
 
   /**
