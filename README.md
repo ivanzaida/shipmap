@@ -572,6 +572,11 @@ cargo build -p shipmap-cli -p shipmap-sdk --bin shipmap --example e2e_update
 TEST_RUST_E2E=1 npm test -w @shipmap/api -- m4.e2e m21.e2e   # with TEST_DATABASE_URL and TEST_S3_*
 ```
 
+CI (`.github/workflows/ci.yml`) runs only when a tag is pushed
+(`git tag v0.2.0 && git push origin v0.2.0`) or when started by hand from the
+Actions tab (Run workflow); pushes to branches and pull requests do not run
+it, so run the checks above locally before pushing.
+
 ## Documentation
 
 - [HANDOVER.md](HANDOVER.md) — product and engineering specification

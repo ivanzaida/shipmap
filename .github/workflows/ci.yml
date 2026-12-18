@@ -1,9 +1,11 @@
 name: CI
 
+# Runs only when a tag is pushed (a release), or when started by hand from
+# the Actions tab. Pushes to branches and pull requests do not run it.
 on:
   push:
-    branches: [main]
-  pull_request:
+    tags: ['**']
+  workflow_dispatch:
 
 permissions:
   contents: read

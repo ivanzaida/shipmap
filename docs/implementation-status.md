@@ -1760,8 +1760,9 @@ None. In this development environment, builds that spawn native tools need
 
 ## Next tasks
 
-1. Push main so GitHub Actions runs the new Rust end-to-end job and the
-   worker lifecycle tests for the first time.
+1. Push a tag (CI now runs only on tags or by hand, not on pushes to main)
+   so GitHub Actions runs the new Rust end-to-end job and the worker
+   lifecycle tests for the first time.
 2. Dashboard: design the offer funnel on Overview, the artifact
    verification states on Releases, the instance audit log
    (`GET /v1/admin/audit`) and the audit filters by application and time.
