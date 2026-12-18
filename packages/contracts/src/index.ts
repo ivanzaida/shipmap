@@ -4,6 +4,7 @@ export * from './pagination';
 export * from './auth';
 export * from './tenancy';
 export * from './releases';
+export * from './heads';
 export * from './client';
 export * from './rollouts';
 export * from './telemetry';

@@ -3,6 +3,7 @@ import { ApplicationEntity } from './application.entity';
 import { ArtifactEntity } from './artifact.entity';
 import { AuditLogEntity } from './audit-log.entity';
 import { AuthSessionEntity } from './auth-session.entity';
+import { ChannelHeadEntity } from './channel-head.entity';
 import { ChannelReleaseEntity } from './channel-release.entity';
 import { ChannelEntity } from './channel.entity';
 import { EmailMessageEntity } from './email-message.entity';
@@ -38,6 +39,7 @@ export {
   InstallationEntity,
   RolloutEntity,
   ArtifactEntity,
+  ChannelHeadEntity,
   ChannelReleaseEntity,
   ReleaseEntity,
   SigningKeyEntity,
@@ -58,7 +60,8 @@ export type { MembershipRole } from './membership.entity';
 export type { UserStatus } from './user.entity';
 export type { ArtifactStatus } from './artifact.entity';
 export type { CreatorType, ReleaseStatusValue } from './release.entity';
-export type { SigningKeyStatus } from './signing-key.entity';
+export type { SigningKeyPurpose, SigningKeyStatus } from './signing-key.entity';
+export type { StoredHeadSignature } from './channel-head.entity';
 export type { RolloutStatusValue } from './rollout.entity';
 export type { RolloutDecisionKind } from './rollout-decision.entity';
 export type { ChannelVisibility } from './channel.entity';
@@ -67,6 +70,7 @@ export type { EmailMessageStatus } from './email-message.entity';
 export type { IncomingEventType, IncomingWebhookResult } from './incoming-webhook.entity';
 
 export const ENTITIES = [
+  ChannelHeadEntity,
   EnrollmentTokenEntity,
   UpdateOfferEntity,
   NotificationPreferenceEntity,

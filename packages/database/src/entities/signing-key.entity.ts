@@ -1,6 +1,8 @@
 import { Column, CreateDateColumn, Entity, PrimaryGeneratedColumn } from 'typeorm';
 
 export type SigningKeyStatus = 'active' | 'revoked';
+/** `release` keys sign manifests, `freshness` keys sign channel heads (ADR 0021). */
+export type SigningKeyPurpose = 'release' | 'freshness';
 
 /** Publisher-owned Ed25519 public key (ADR 0004/0009). No private keys exist here. */
 @Entity({ name: 'signing_keys' })
@@ -23,6 +25,10 @@ export class SigningKeyEntity {
 
   @Column({ type: 'varchar', length: 16 })
   status!: SigningKeyStatus;
+
+  /** Fixed at registration; a key never changes purpose. */
+  @Column({ type: 'varchar', length: 16, default: 'release' })
+  purpose!: SigningKeyPurpose;
 
   @Column({ name: 'created_by_user_id', type: 'uuid' })
   createdByUserId!: string;

@@ -13,6 +13,8 @@ export const WebhookEventTypeSchema = z.enum([
   'rollout.completed',
   'rollout.cancelled',
   'rollout.revoked',
+  'channel_head.refresh_needed',
+  'channel_head.expiring',
 ]);
 export type WebhookEventTypeName = z.infer<typeof WebhookEventTypeSchema>;
 

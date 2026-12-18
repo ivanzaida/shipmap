@@ -13,6 +13,7 @@ export const ALERT_KINDS = [
   'release.published',
   'api_key.expiring',
   'webhook.failing',
+  'channel_head.expiring',
 ] as const;
 export type AlertKind = (typeof ALERT_KINDS)[number];
 
@@ -30,6 +31,7 @@ export const ALERT_PERMISSION: Readonly<Record<AlertKind, Permission>> = {
   'release.published': 'releases.read',
   'api_key.expiring': 'credentials.manage',
   'webhook.failing': 'credentials.manage',
+  'channel_head.expiring': 'releases.read',
 };
 
 /** Alerts that start on for owners and admins; everything else starts off. */
@@ -37,6 +39,7 @@ const ON_FOR_MANAGERS: ReadonlySet<AlertKind> = new Set([
   'rollout.paused',
   'api_key.expiring',
   'webhook.failing',
+  'channel_head.expiring',
 ]);
 
 export function isAlertAvailable(role: Role, kind: AlertKind): boolean {
@@ -74,6 +77,8 @@ export function alertForEvent(eventType: string, decisionReason: string | null):
       return 'release.revoked';
     case 'release.published':
       return 'release.published';
+    case 'channel_head.expiring':
+      return 'channel_head.expiring';
     default:
       return null;
   }

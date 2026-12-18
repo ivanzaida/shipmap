@@ -128,6 +128,8 @@ export const ApplicationSchema = z.object({
   registrationEnabled: z.boolean(),
   /** Per-application control for update-attempt reporting (ADR 0006). */
   updateReportingEnabled: z.boolean(),
+  /** Server-side use of signed channel heads (ADR 0021); clients decide their own policy. */
+  freshnessMode: z.enum(['off', 'monitor', 'enforce']),
   defaultChannelId: z.uuid().nullable(),
   createdAt: z.iso.datetime(),
 });
@@ -145,6 +147,7 @@ export const UpdateApplicationRequestSchema = z
     name: DisplayNameSchema.optional(),
     registrationEnabled: z.boolean().optional(),
     updateReportingEnabled: z.boolean().optional(),
+    freshnessMode: z.enum(['off', 'monitor', 'enforce']).optional(),
     defaultChannelId: z.uuid().optional(),
   })
   .refine((value) => Object.values(value).some((field) => field !== undefined), {

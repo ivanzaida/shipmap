@@ -29,6 +29,7 @@ describe('alert rules', () => {
         'rollout.paused',
         'api_key.expiring',
         'webhook.failing',
+        'channel_head.expiring',
       ]);
     }
     for (const role of ['publisher', 'analyst', 'viewer'] as const) {

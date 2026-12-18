@@ -10,6 +10,7 @@ export const AlertKindSchema = z.enum([
   'release.published',
   'api_key.expiring',
   'webhook.failing',
+  'channel_head.expiring',
 ]);
 export type AlertKindName = z.infer<typeof AlertKindSchema>;
 

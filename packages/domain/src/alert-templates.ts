@@ -428,3 +428,51 @@ export function testEmail(input: AlertScope & { email: string; requestedAt: Date
     why: "Sent because you asked for it. Test emails don't change any setting.",
   });
 }
+
+export interface HeadExpiryInput extends AlertScope {
+  channel: { slug: string; name: string };
+  sequence: number;
+  expiresAt: Date;
+  expired: boolean;
+  /** The application's server freshness mode (ADR 0021). */
+  freshnessMode: 'off' | 'monitor' | 'enforce';
+  now: Date;
+}
+
+/**
+ * The channel's signed head is about to expire, or did (ADR 0021). Builds
+ * that enforce freshness stop updating in that channel until a new head is
+ * signed, so this goes to owners and admins by default.
+ */
+export function headExpiryEmail(input: HeadExpiryInput): RenderedEmail {
+  const { app } = names(input);
+  const channel = singleLine(input.channel.name, 200);
+  const when = formatUtc(input.expiresAt);
+  return renderEmail({
+    kind: 'alert',
+    publicUrl: input.publicUrl,
+    subject: input.expired
+      ? `[${app}] The signed head of ${channel} expired`
+      : `[${app}] The signed head of ${channel} expires ${expiresIn(input.expiresAt, input.now)}`,
+    heading: input.expired ? 'A channel head expired' : 'A channel head expires soon',
+    paragraphs: [
+      input.expired
+        ? `The signed head (sequence ${input.sequence}) of the ${channel} channel of ${app} expired on ${when}. Installations whose build enforces freshness no longer accept updates in this channel until a new head is signed.`
+        : `The signed head (sequence ${input.sequence}) of the ${channel} channel of ${app} expires on ${when}. After that, installations whose build enforces freshness stop accepting updates in this channel until a new head is signed.`,
+    ],
+    facts: [
+      ['Channel', `${channel} (${singleLine(input.channel.slug, 63)})`],
+      ['Sequence', String(input.sequence)],
+      ['Expires', when],
+      ['Server mode', input.freshnessMode],
+    ],
+    action: {
+      label: 'Open the channel',
+      url: applicationUrl(input, `channels/${encodeURIComponent(input.channel.slug)}`),
+    },
+    note: input.expired
+      ? 'Run `shipmap head refresh` with the freshness key (normally your CI refresh job) and check why the job stopped.'
+      : 'Your refresh job should have signed a new head by now: run `shipmap head refresh` with the freshness key and check the job. Shipmap emails once more when it expires.',
+    ...footer(input, 'Channel head expiring'),
+  });
+}
