@@ -246,6 +246,7 @@ async function auditDeletions(
       await options.audit.record(manager, {
         // Objects of an application that no longer exists have no tenant.
         organizationId: organizationOf.get(applicationId) ?? null,
+        applicationId: applicationId,
         actor: { type: 'system', id: null },
         action: 'storage.orphans_deleted',
         resourceType: 'application',

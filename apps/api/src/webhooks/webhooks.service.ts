@@ -132,6 +132,7 @@ export class WebhooksService {
       );
       await this.audit.record(manager, {
         organizationId: application.organizationId,
+        applicationId: application.id,
         actor: { type: 'user', id: actor.principal.userId },
         action: 'webhook.created',
         resourceType: 'webhook',
@@ -165,6 +166,7 @@ export class WebhooksService {
       const saved = await manager.save(endpoint);
       await this.audit.record(manager, {
         organizationId: saved.organizationId,
+        applicationId: saved.applicationId,
         actor: { type: 'user', id: actor.principal.userId },
         action: 'webhook.updated',
         resourceType: 'webhook',
@@ -185,6 +187,7 @@ export class WebhooksService {
       await manager.delete(WebhookEndpointEntity, { id: endpoint.id });
       await this.audit.record(manager, {
         organizationId: endpoint.organizationId,
+        applicationId: endpoint.applicationId,
         actor: { type: 'user', id: actor.principal.userId },
         action: 'webhook.deleted',
         resourceType: 'webhook',
@@ -203,6 +206,7 @@ export class WebhooksService {
       const saved = await manager.save(endpoint);
       await this.audit.record(manager, {
         organizationId: saved.organizationId,
+        applicationId: saved.applicationId,
         actor: { type: 'user', id: actor.principal.userId },
         action: 'webhook.secret_rotated',
         resourceType: 'webhook',

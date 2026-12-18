@@ -32,11 +32,14 @@ export type RolloutDecisionName =
   | 'resumed'
   | 'manual_advance'
   | 'cancelled'
-  | 'revoked';
+  | 'revoked'
+  | 'edited';
 
 /**
  * The event a rollout decision produces. `held` repeats every few minutes
- * and produces none; a start into the `scheduled` state is its own event.
+ * and produces none; neither does a plan edit (`edited`, ADR 0020), which
+ * changes nothing about who is offered the release. A start into the
+ * `scheduled` state is its own event.
  */
 export function eventTypeForDecision(
   decision: RolloutDecisionName,
@@ -59,6 +62,7 @@ export function eventTypeForDecision(
     case 'revoked':
       return 'rollout.revoked';
     case 'held':
+    case 'edited':
       return null;
   }
 }

@@ -110,6 +110,7 @@ export class EnrollmentTokensService {
       );
       await this.audit.record(manager, {
         organizationId: application.organizationId,
+        applicationId: application.id,
         actor: { type: 'user', id: actor.principal.userId },
         action: 'enrollment_token.created',
         resourceType: 'enrollment_token',
@@ -153,6 +154,7 @@ export class EnrollmentTokensService {
       }
       await this.audit.record(manager, {
         organizationId: application.organizationId,
+        applicationId: application.id,
         actor: { type: 'user', id: actor.principal.userId },
         action: 'enrollment_token.revoked',
         resourceType: 'enrollment_token',

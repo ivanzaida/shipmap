@@ -105,6 +105,7 @@ export class ChannelReleasesService {
       );
       await this.audit.record(manager, {
         organizationId: application.organizationId,
+        applicationId: application.id,
         actor: auditActor(caller.principal),
         action: 'release.promoted',
         resourceType: 'channel_release',

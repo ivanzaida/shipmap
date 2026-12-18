@@ -23,6 +23,7 @@ describe('eventTypeForDecision', () => {
     expect(eventTypeForDecision('cancelled', 'cancelled')).toBe('rollout.cancelled');
     expect(eventTypeForDecision('revoked', 'revoked')).toBe('rollout.revoked');
     expect(eventTypeForDecision('held', 'running')).toBeNull();
+    expect(eventTypeForDecision('edited', 'running')).toBeNull();
     for (const decision of [
       'started',
       'stage_advanced',

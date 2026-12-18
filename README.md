@@ -258,6 +258,20 @@ and pauses when the failure rate exceeds the threshold. Every decision is in
 rollouts can be paused, resumed and cancelled. Omit `healthGates` for a
 time-only rollout.
 
+The plan of a scheduled, running or paused staged rollout can be changed
+without cancelling it (ADR 0020), by anyone who may start rollouts:
+`PATCH /v1/rollouts/:id/policy` with the stages from the current one on, the
+`healthGates` (omitted removes them), an optional `reason`, and the
+`expectedPolicyVersion` and `expectedStage` that were loaded (each rollout
+returns `policyVersion` and `currentStage`). Passed stages are kept; once the
+rollout runs, the current share is fixed but its duration (counted from when
+the stage began) may change. A stale version or stage answers 409
+`rollout_changed`, so two people never overwrite each other's edit; invalid
+plans answer 400 with a `code` per field. The edit does not move the rollout;
+the scheduler applies the new plan at its next check. Each edit is an
+`edited` decision and a `rollout.policy_changed` audit entry, with no webhook
+or alert.
+
 ## Dashboard and metrics (M5)
 
 `npm run dev` serves the dashboard at <http://localhost:5173>; sign in with a
@@ -295,6 +309,9 @@ authority):
   the baseline release from the channel.
 - **Audit and installations:** exact-match filters (`action`, `actorType`,
   `actorId`, `resourceType`, `resourceId`; `platform`, `channelId`, `version`).
+  The audit API also filters by `applicationId` and a time range (`from`
+  inclusive, `to` exclusive, ISO 8601); every entry carries its
+  `applicationId` (null for organization-level changes).
 
 The SDK reports only the built-in update lifecycle (download, verification,
 install, next-launch outcome) to `POST /v1/client/update-attempts`; set

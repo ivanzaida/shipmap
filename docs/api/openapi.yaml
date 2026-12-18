@@ -895,10 +895,31 @@ paths:
     get:
       operationId: listAuditEntries
       summary: Audit history, newest first (audit.read)
-      description: Optional filters are combined with AND and match exactly.
+      description: >-
+        Optional filters are combined with AND; all but the time range match
+        exactly. applicationId matches entries about one application of this
+        organization (another organization's application matches nothing).
+        from is inclusive, to exclusive; from must be before to (400 otherwise).
+        The cursor stays valid with the same filters.
       parameters:
         - { $ref: '#/components/parameters/Limit' }
         - { $ref: '#/components/parameters/Cursor' }
+        - {
+            name: applicationId,
+            in: query,
+            required: false,
+            schema: { type: string, format: uuid },
+          }
+        - name: from
+          in: query
+          required: false
+          description: Inclusive start, ISO 8601 with Z or an offset.
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          required: false
+          description: Exclusive end, ISO 8601 with Z or an offset.
+          schema: { type: string, format: date-time }
         - name: action
           in: query
           required: false
@@ -1651,6 +1672,42 @@ paths:
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
+  /v1/rollouts/{rolloutId}/policy:
+    parameters: [{ $ref: '#/components/parameters/RolloutId' }]
+    patch:
+      operationId: editRolloutPolicy
+      summary: Change the plan of a scheduled, running or paused staged rollout (releases.publish)
+      description: >-
+        ADR 0020. The body holds the stages from the current one on (earlier
+        stages are kept), the health gates (omitted removes them) and the
+        policyVersion and currentStage the editor loaded. Once the rollout has
+        started, the current stage's share is fixed and only its minimum
+        duration (measured from when the stage was entered) may change. The
+        edit never moves the rollout; a successful one adds one to
+        policyVersion and records an edited decision and a
+        rollout.policy_changed audit entry, with no webhook or alert.
+        400 validation_failed lists every problem with path, code
+        (too_many_stages, invalid_share, invalid_duration, current_share_fixed,
+        below_current_share, not_rising, last_not_full, invalid_gate) and
+        message. 409 rollout_changed (stale version or stage; details carry
+        status, policyVersion and currentStage), policy_unchanged,
+        rollout_not_active (completed, cancelled, revoked),
+        rollout_not_automatic (fixed percentage; use advance).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EditRolloutPolicyRequest' }
+      responses:
+        '200':
+          description: Edited.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Rollout' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
   /v1/rollouts/{rolloutId}/cancel:
     parameters: [{ $ref: '#/components/parameters/RolloutId' }]
     post:
@@ -2343,6 +2400,7 @@ components:
           endedAt,
           endReason,
           policy,
+          policyVersion,
           currentStage,
           stageEnteredAt,
           nextEvaluationAt,
@@ -2365,6 +2423,8 @@ components:
         endedAt: { type: [string, 'null'], format: date-time }
         endReason: { type: [string, 'null'] }
         policy: { oneOf: [{ $ref: '#/components/schemas/RolloutPolicy' }, { type: 'null' }] }
+        policyVersion:
+          { type: integer, minimum: 1, description: Starts at 1; each policy edit adds one. }
         currentStage: { type: [integer, 'null'] }
         stageEnteredAt: { type: [string, 'null'], format: date-time }
         nextEvaluationAt: { type: [string, 'null'], format: date-time }
@@ -2441,6 +2501,7 @@ components:
           toStage,
           fromBps,
           toBps,
+          policyVersion,
           details,
         ]
       properties:
@@ -2463,6 +2524,7 @@ components:
                 manual_advance,
                 cancelled,
                 revoked,
+                edited,
               ],
           }
         reason: { type: [string, 'null'] }
@@ -2470,13 +2532,59 @@ components:
         toStage: { type: [integer, 'null'] }
         fromBps: { type: integer }
         toBps: { type: integer }
-        details: { type: object, additionalProperties: true }
+        policyVersion:
+          type: integer
+          minimum: 1
+          description: The policy version in force; for an edit, the new one.
+        details:
+          type: object
+          additionalProperties: true
+          description: For edited, before and after (each with policyVersion and policy).
     RolloutDecisionPage:
       type: object
       required: [items, nextCursor]
       properties:
         items: { type: array, items: { $ref: '#/components/schemas/RolloutDecision' } }
         nextCursor: { type: [string, 'null'] }
+    EditRolloutPolicyRequest:
+      type: object
+      additionalProperties: false
+      required: [stages, expectedPolicyVersion, expectedStage]
+      properties:
+        stages:
+          type: array
+          minItems: 1
+          maxItems: 20
+          description: The current stage and every later one; ranges are checked by the server.
+          items:
+            type: object
+            additionalProperties: false
+            required: [targetBps, minimumDurationSeconds]
+            properties:
+              targetBps: { type: integer }
+              minimumDurationSeconds: { type: integer }
+        healthGates:
+          type: object
+          additionalProperties: false
+          description: Omitted makes the rollout time-only.
+          required:
+            [
+              windowSeconds,
+              minimumCompletedAttempts,
+              maxFailureRateBps,
+              onInsufficientData,
+              onThresholdExceeded,
+            ]
+          properties:
+            windowSeconds: { type: integer }
+            minimumCompletedAttempts: { type: integer }
+            maxFailureRateBps: { type: integer }
+            maxOverduePendingAttempts: { type: integer }
+            onInsufficientData: { type: string, const: hold }
+            onThresholdExceeded: { type: string, const: pause }
+        expectedPolicyVersion: { type: integer, minimum: 1 }
+        expectedStage: { type: integer, minimum: 0 }
+        reason: { type: string, minLength: 1, maxLength: 500 }
     AdvanceRolloutRequest:
       type: object
       required: [percentageBps]
@@ -3159,11 +3267,28 @@ components:
     AuditEntry:
       type: object
       required:
-        [id, actorType, actorId, action, resourceType, resourceId, requestId, details, createdAt]
+        [
+          id,
+          actorType,
+          actorId,
+          applicationId,
+          action,
+          resourceType,
+          resourceId,
+          requestId,
+          details,
+          createdAt,
+        ]
       properties:
         id: { type: string, format: uuid }
         actorType: { type: string, enum: [user, api_key, system, incoming_webhook] }
         actorId: { type: [string, 'null'], format: uuid }
+        applicationId:
+          {
+            type: [string, 'null'],
+            format: uuid,
+            description: The application the entry concerns; null for organization-level entries.,
+          }
         action: { type: string }
         resourceType: { type: string }
         resourceId: { type: [string, 'null'], format: uuid }

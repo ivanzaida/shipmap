@@ -128,6 +128,7 @@ export class ReleasesService {
         );
         await this.audit.record(manager, {
           organizationId: application.organizationId,
+          applicationId: application.id,
           actor,
           action: 'release.created',
           resourceType: 'release',
@@ -178,6 +179,7 @@ export class ReleasesService {
       await manager.save(release);
       await this.audit.record(manager, {
         organizationId: application.organizationId,
+        applicationId: application.id,
         actor: auditActor(caller.principal),
         action: 'release.notes_updated',
         resourceType: 'release',
@@ -286,6 +288,7 @@ export class ReleasesService {
       await recordReleaseEvent(manager, 'release.published', release, now, eventActor(caller));
       await this.audit.record(manager, {
         organizationId: application.organizationId,
+        applicationId: application.id,
         actor: auditActor(caller.principal),
         action: 'release.published',
         resourceType: 'release',
@@ -370,6 +373,7 @@ export class ReleasesService {
       });
       await this.audit.record(manager, {
         organizationId: application.organizationId,
+        applicationId: application.id,
         actor: auditActor(caller.principal),
         action: 'release.revoked',
         resourceType: 'release',

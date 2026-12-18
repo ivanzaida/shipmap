@@ -116,6 +116,7 @@ export class ArtifactsService {
       }
       await this.audit.record(manager, {
         organizationId: application.organizationId,
+        applicationId: application.id,
         actor: auditActor(caller.principal),
         action: 'artifact.upload_prepared',
         resourceType: 'artifact',
@@ -197,6 +198,7 @@ export class ArtifactsService {
         await manager.save(current);
         await this.audit.record(manager, {
           organizationId: application.organizationId,
+          applicationId: application.id,
           actor: auditActor(caller.principal),
           action: 'artifact.rejected',
           resourceType: 'artifact',
@@ -221,6 +223,7 @@ export class ArtifactsService {
       const saved = await manager.save(current);
       await this.audit.record(manager, {
         organizationId: application.organizationId,
+        applicationId: application.id,
         actor: auditActor(caller.principal),
         action: 'artifact.verification_requested',
         resourceType: 'artifact',
@@ -277,6 +280,7 @@ export class ArtifactsService {
       await manager.delete(ArtifactEntity, { id: artifact.id });
       await this.audit.record(manager, {
         organizationId: application.organizationId,
+        applicationId: application.id,
         actor: auditActor(caller.principal),
         action: 'artifact.deleted',
         resourceType: 'artifact',

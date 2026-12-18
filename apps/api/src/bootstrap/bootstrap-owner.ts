@@ -108,6 +108,7 @@ export async function bootstrapOwner(
       });
       const audit = manager.create(AuditLogEntity, {
         organizationId: organization.id,
+        applicationId: null,
         actorType: 'system',
         actorId: null,
         action: 'system.bootstrapped',

@@ -1,6 +1,17 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  Patch,
+  Query,
+} from '@nestjs/common';
 import {
   AdvanceRolloutRequestSchema,
+  EditRolloutPolicyRequestSchema,
   EndRolloutRequestSchema,
   PageQuerySchema,
   StartRolloutRequestSchema,
@@ -98,6 +109,20 @@ export class RolloutsController {
     @Body() body: unknown,
   ): Promise<Rollout> {
     return this.rollouts.advance(caller, rolloutId, parseInput(AdvanceRolloutRequestSchema, body));
+  }
+
+  /** Change the plan of a staged rollout that has not ended (ADR 0020). */
+  @Patch('rollouts/:rolloutId/policy')
+  editPolicy(
+    @CurrentCaller() caller: Caller,
+    @Param('rolloutId', uuidParam('rolloutId')) rolloutId: string,
+    @Body() body: unknown,
+  ): Promise<Rollout> {
+    return this.rollouts.editPolicy(
+      caller,
+      rolloutId,
+      parseInput(EditRolloutPolicyRequestSchema, body),
+    );
   }
 
   @Post('rollouts/:rolloutId/cancel')

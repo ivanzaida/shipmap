@@ -335,6 +335,7 @@ async function record(
   });
   const audit = manager.create(AuditLogEntity, {
     organizationId: application.organizationId,
+    applicationId: rollout.applicationId,
     actorType: 'system',
     actorId: null,
     action: `rollout.${decision}`,

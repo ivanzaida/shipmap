@@ -290,6 +290,7 @@ async function audit(
   });
   const entry = manager.create(AuditLogEntity, {
     organizationId: application.organizationId,
+    applicationId: artifact.applicationId,
     actorType: 'system',
     actorId: null,
     action,

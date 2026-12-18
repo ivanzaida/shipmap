@@ -381,7 +381,7 @@ describeIntegration('automatic rollout scheduler (PostgreSQL, test clock)', () =
     expect(await decisions(rolloutId)).toEqual(['started']);
   });
 
-  it('keeps stages monotonic and policies immutable in the database', async () => {
+  it('keeps stages monotonic and the policy unchanged without a version bump (ADR 0020)', async () => {
     const { rolloutId } = await rollout(timeOnly, { stage: 1 });
     await expect(
       dataSource.query(`UPDATE rollouts SET current_stage = 0 WHERE id = $1`, [rolloutId]),
@@ -390,7 +390,12 @@ describeIntegration('automatic rollout scheduler (PostgreSQL, test clock)', () =
       dataSource.query(`UPDATE rollouts SET policy = '{"stages":[]}'::jsonb WHERE id = $1`, [
         rolloutId,
       ]),
-    ).rejects.toThrow(/policy are immutable/);
+    ).rejects.toThrow(/only the future/);
+    await expect(
+      dataSource.query(`UPDATE rollouts SET policy_version = policy_version + 1 WHERE id = $1`, [
+        rolloutId,
+      ]),
+    ).rejects.toThrow(/only the future/);
     await expect(
       dataSource.query(
         `INSERT INTO rollouts (application_id, channel_id, release_id, status, percentage_bps, cohort_salt,

@@ -116,6 +116,7 @@ export function toAuditEntry(entity: AuditLogEntity): AuditEntry {
     id: entity.id,
     actorType: entity.actorType,
     actorId: entity.actorId,
+    applicationId: entity.applicationId,
     action: entity.action,
     resourceType: entity.resourceType,
     resourceId: entity.resourceId,
@@ -219,6 +220,7 @@ export function toRollout(entity: RolloutEntity, version: string): Rollout {
     endedAt: entity.endedAt?.toISOString() ?? null,
     endReason: entity.endReason,
     policy,
+    policyVersion: entity.policyVersion,
     currentStage: entity.currentStage,
     stageEnteredAt: entity.stageEnteredAt?.toISOString() ?? null,
     nextEvaluationAt: entity.nextEvaluationAt?.toISOString() ?? null,
@@ -241,6 +243,7 @@ export function toRolloutDecision(entity: RolloutDecisionEntity): RolloutDecisio
     toStage: entity.toStage,
     fromBps: entity.fromBps,
     toBps: entity.toBps,
+    policyVersion: entity.policyVersion,
     details: entity.details,
   };
 }

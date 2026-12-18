@@ -9,6 +9,12 @@ export interface AuditActor {
 
 export interface AuditEntryInput {
   organizationId: string | null;
+  /**
+   * The application the entry concerns, or null for organization-level
+   * changes (members, the organization itself). Required so every new call
+   * decides; the audit log is filtered by it.
+   */
+  applicationId: string | null;
   actor: AuditActor;
   action: string;
   resourceType: string;
@@ -35,6 +41,7 @@ export class AuditService {
     }
     const record = manager.create(AuditLogEntity, {
       organizationId: entry.organizationId,
+      applicationId: entry.applicationId,
       actorType: entry.actor.type,
       actorId: entry.actor.id,
       action: entry.action,

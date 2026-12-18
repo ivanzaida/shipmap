@@ -216,6 +216,8 @@ export const AuditEntrySchema = z.object({
   id: z.uuid(),
   actorType: z.enum(['user', 'api_key', 'system', 'incoming_webhook']),
   actorId: z.uuid().nullable(),
+  /** The application the entry concerns; null for organization-level entries. */
+  applicationId: z.uuid().nullable(),
   action: z.string(),
   resourceType: z.string(),
   resourceId: z.uuid().nullable(),
@@ -227,6 +229,15 @@ export type AuditEntry = z.infer<typeof AuditEntrySchema>;
 
 /** Audit log filters (all optional, combined with AND). */
 export const AuditQuerySchema = PageQuerySchema.extend({
+  /**
+   * Entries about one application. An application of another organization
+   * matches nothing: entries are always scoped to the path's organization.
+   */
+  applicationId: z.uuid().optional(),
+  /** Inclusive start of the time range (ISO 8601 with Z or an offset). */
+  from: z.iso.datetime({ offset: true }).optional(),
+  /** Exclusive end of the time range (ISO 8601 with Z or an offset). */
+  to: z.iso.datetime({ offset: true }).optional(),
   action: z
     .string()
     .regex(/^[a-z_.]{1,100}$/, 'must be an action name such as release.revoked')
@@ -238,5 +249,11 @@ export const AuditQuerySchema = PageQuerySchema.extend({
     .regex(/^[a-z_]{1,64}$/)
     .optional(),
   resourceId: z.uuid().optional(),
-});
+}).refine(
+  (query) =>
+    query.from === undefined ||
+    query.to === undefined ||
+    new Date(query.from).getTime() < new Date(query.to).getTime(),
+  { path: ['to'], message: 'must be later than from' },
+);
 export type AuditQuery = z.infer<typeof AuditQuerySchema>;

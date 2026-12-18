@@ -84,6 +84,7 @@ export class DeletionService {
       const removed = await deleteChannelRows(manager, channel.id, defaultChannelId);
       await this.audit.record(manager, {
         organizationId: application.organizationId,
+        applicationId: application.id,
         actor: { type: 'user', id: actor.principal.userId },
         action: 'channel.deleted',
         resourceType: 'channel',
@@ -161,6 +162,7 @@ export class DeletionService {
         // Audit entries keep the organization id; they have no foreign key.
         await this.audit.record(manager, {
           organizationId: organization.id,
+          applicationId: null,
           actor: { type: 'user', id: actor.principal.userId },
           action: 'organization.deleted',
           resourceType: 'organization',
@@ -210,6 +212,7 @@ export class DeletionService {
     const removed = await purgeApplicationRows(manager, application.id);
     await this.audit.record(manager, {
       organizationId: application.organizationId,
+      applicationId: application.id,
       actor: { type: 'user', id: actor.principal.userId },
       action: 'application.deleted',
       resourceType: 'application',
@@ -236,6 +239,7 @@ export class DeletionService {
     await this.dataSource.transaction((manager) =>
       this.audit.record(manager, {
         organizationId,
+        applicationId: applicationId,
         actor: { type: 'user', id: actor.principal.userId },
         action: 'storage.application_purged',
         resourceType: 'application',

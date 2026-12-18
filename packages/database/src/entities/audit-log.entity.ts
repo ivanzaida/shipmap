@@ -11,6 +11,10 @@ export class AuditLogEntity {
   @Column({ name: 'organization_id', type: 'uuid', nullable: true })
   organizationId!: string | null;
 
+  /** The application the entry concerns; null for organization-level entries. */
+  @Column({ name: 'application_id', type: 'uuid', nullable: true })
+  applicationId!: string | null;
+
   @Column({ name: 'actor_type', type: 'varchar', length: 16 })
   actorType!: AuditActorType;
 
