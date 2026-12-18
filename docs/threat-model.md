@@ -82,7 +82,13 @@ publish, promote, revoke), manual rollouts and the public client protocol
   objects until garbage collection exists.
 - Finalize reads the whole object through the API to hash it; very large or
   many concurrent finalizations consume API bandwidth and time. Uploads are
-  bounded by `MAX_ARTIFACT_SIZE_BYTES`.
+  bounded by `MAX_ARTIFACT_SIZE_BYTES`. (Since ADR 0015 the worker hashes,
+  one artifact at a time per worker; a flood of finalize requests now builds
+  a verification backlog instead of tying up API requests, and the worker
+  holds read and write access to the bucket. A verifying artifact cannot be
+  re-declared, its result commits only under the worker's current claim,
+  and the database refuses to finalize anything but the declared size and
+  digest or to publish a release with unverified artifacts.)
 - Revoking a signing key does not revoke releases already signed with it;
   after a key compromise, revoke affected releases explicitly and ship a new
   version signed with a new pinned key.

@@ -683,7 +683,7 @@ paths:
     post:
       operationId: prepareArtifactUpload
       summary: Declare an artifact and get a presigned upload URL (releases.write)
-      description: Declares target, byte size and SHA-256. Repeating the call for a pending target re-declares it and returns a fresh URL. 409 artifact_exists when the target is already finalized; 422 artifact_too_large above MAX_ARTIFACT_SIZE_BYTES. Accepts a user session or a CI API key of the same application with the named scope.
+      description: Declares target, byte size and SHA-256. Repeating the call for a pending or rejected target re-declares it and returns a fresh URL. 409 artifact_exists when the target is already finalized, artifact_verifying while it is being verified (ADR 0015); 422 artifact_too_large above MAX_ARTIFACT_SIZE_BYTES. Accepts a user session or a CI API key of the same application with the named scope.
       requestBody:
         required: true
         content:
@@ -704,11 +704,16 @@ paths:
     parameters: [{ $ref: '#/components/parameters/ArtifactId' }]
     post:
       operationId: finalizeArtifact
-      summary: Verify uploaded bytes and make the artifact immutable (releases.write)
-      description: The server copies the staged object to a fresh immutable key and computes size and SHA-256 over that copy; ETags are never trusted. 409 upload_missing, artifact_redeclared, release_not_draft; 422 size_mismatch, digest_mismatch (the artifact stays pending with failureReason). Idempotent.
+      summary: Request verification of the uploaded bytes (releases.write)
+      description: Checks the uploaded object's size at once, then marks the artifact verifying and returns 202 (ADR 0015). The worker copies the staged object to a fresh immutable key, computes size and SHA-256 over that copy (ETags are never trusted) and makes the artifact finalized, or rejected with failureReason size_mismatch, digest_mismatch or upload_missing. Poll GET /v1/releases/{releaseId} for the result. 409 upload_missing, release_not_draft; 422 size_mismatch (the artifact becomes rejected). Idempotent; a rejected artifact can be finalized again after a new upload.
       responses:
         '200':
-          description: Finalized (or already finalized) artifact.
+          description: Already finalized artifact.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Artifact' }
+        '202':
+          description: Verification requested (or already in progress); status is verifying.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Artifact' }
@@ -731,7 +736,7 @@ paths:
     post:
       operationId: publishRelease
       summary: Publish a draft with a publisher-signed manifest (releases.publish)
-      description: Verifies the Ed25519 signature over the exact manifest bytes with an active registered key, then that the bytes are canonical manifest v1 describing exactly this release and its finalized artifacts (ADR 0009). 422 codes unknown_signing_key, signing_key_revoked, signature_invalid, invalid_manifest, non_canonical_manifest, manifest_mismatch (details.problems). 409 release_not_draft, no_artifacts, artifacts_pending.
+      description: Verifies the Ed25519 signature over the exact manifest bytes with an active registered key, then that the bytes are canonical manifest v1 describing exactly this release and its finalized artifacts (ADR 0009). 422 codes unknown_signing_key, signing_key_revoked, signature_invalid, invalid_manifest, non_canonical_manifest, manifest_mismatch (details.problems). 409 release_not_draft, no_artifacts, artifacts_verifying (wait for verification, ADR 0015), artifacts_pending (pending or rejected artifacts).
       requestBody:
         required: true
         content:
@@ -2186,6 +2191,7 @@ components:
           failureReason,
           createdAt,
           finalizedAt,
+          verificationRequestedAt,
         ]
       properties:
         id: { type: string, format: uuid }
@@ -2197,7 +2203,12 @@ components:
             type: string,
             enum: [msi, msix, nsis, dmg, pkg, app-tar-gz, appimage, deb, rpm, tar-gz, zip],
           }
-        status: { type: string, enum: [pending, finalized] }
+        status:
+          {
+            type: string,
+            enum: [pending, verifying, finalized, rejected],
+            description: pending until finalize; verifying while the worker hashes the upload; then finalized or rejected (ADR 0015).,
+          }
         declaredSize: { type: integer }
         declaredSha256: { type: string, pattern: '^[0-9a-f]{64}$' }
         size: { type: [integer, 'null'] }
@@ -2205,10 +2216,17 @@ components:
         failureReason:
           {
             type: [string, 'null'],
-            description: size_mismatch or digest_mismatch after a failed finalize.,
+            description: Why a rejected artifact failed verification - size_mismatch,
+            digest_mismatch or upload_missing.,
           }
         createdAt: { $ref: '#/components/schemas/Timestamp' }
         finalizedAt: { type: [string, 'null'], format: date-time }
+        verificationRequestedAt:
+          {
+            type: [string, 'null'],
+            format: date-time,
+            description: When finalize was requested; set only while verifying.,
+          }
     SignedManifest:
       type: object
       required: [manifest, signature, keyId, manifestDigest]

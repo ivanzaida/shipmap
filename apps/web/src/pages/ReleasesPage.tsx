@@ -19,6 +19,7 @@ import {
   ReleaseSchema,
   pageSchema,
   type Application,
+  type Artifact,
   type Release,
 } from '@shipmap/contracts';
 import { useQueries, useQuery } from '@tanstack/react-query';
@@ -29,6 +30,14 @@ import { MutationError, useApiMutation } from '../components/mutation';
 import { useToast } from '../components/toast';
 import { Field, Mono, PageBody, PageHeader, Panel, StatusBadge, type Tone } from '../components/ui';
 import { tokens } from '../theme';
+
+/** Plain-text marks until the design covers verification (ADR 0015). */
+const ARTIFACT_NOTE: Record<Artifact['status'], string> = {
+  pending: ' (pending upload)',
+  verifying: ' (verifying)',
+  finalized: '',
+  rejected: ' (rejected)',
+};
 
 const ReleasePage = pageSchema(ReleaseSchema);
 const ChannelPage = pageSchema(ChannelSchema);
@@ -225,7 +234,7 @@ export function ReleasesPage({ app, canPublish }: { app: Application; canPublish
                               {release.artifacts
                                 .map(
                                   (a) =>
-                                    `${a.platform}/${a.arch}/${a.packageType}${a.status === 'pending' ? ' (pending upload)' : ''}`,
+                                    `${a.platform}/${a.arch}/${a.packageType}${ARTIFACT_NOTE[a.status]}`,
                                 )
                                 .join(' · ') || '—'}
                             </Mono>

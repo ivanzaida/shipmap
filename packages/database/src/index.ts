@@ -34,3 +34,10 @@ export {
   type AlertRecipient,
   type AlertRun,
 } from './alerts';
+export {
+  verifyDueArtifacts,
+  type ArtifactObjectStore,
+  type ArtifactRejection,
+  type VerificationOptions,
+  type VerificationRun,
+} from './artifact-verification';

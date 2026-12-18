@@ -11,6 +11,71 @@ Everything passes against real PostgreSQL and RustFS; the automatic rollout
 path was additionally exercised end to end with the real worker and checked
 in a browser. Remaining gaps are listed under "Not verified / known gaps".
 
+## Completed after M6: artifact verification in the worker (ADR 0015)
+
+- **Flow:** `POST /v1/artifacts/:id/finalize` checks the upload's size with
+  one `HEAD` (missing → `409 upload_missing`, wrong size → `422
+size_mismatch` and `rejected`), sets `verifying` and answers `202`; an
+  already finalized artifact answers `200`. The worker's
+  `ArtifactVerificationJob` (`verifyDueArtifacts` in `@shipmap/database`)
+  copies the upload to a fresh random key, hashes that copy and commits
+  `finalized` or `rejected` (`size_mismatch`, `digest_mismatch`,
+  `upload_missing`), audited as `artifact.finalized` / `artifact.rejected`
+  with the system actor; the request is audited as
+  `artifact.verification_requested`. Re-declaring a verifying target is
+  `409 artifact_verifying`; a rejected artifact can be uploaded and finalized
+  again. Publish answers `409 artifacts_verifying` while any artifact is
+  verifying and `artifacts_pending` for pending or rejected ones.
+- **Claims:** `FOR UPDATE SKIP LOCKED`, then a fresh `verification_token` and
+  a lease (`ARTIFACT_VERIFICATION_LEASE_SECONDS`, 120 s, renewed every third
+  while hashing). Results commit under the release → artifact locks only
+  while the token still holds; otherwise the copy is deleted. Storage errors
+  retry after `ARTIFACT_VERIFICATION_RETRY_SECONDS` (30 s), never reject.
+- **Schema:** migration `AddArtifactVerification1798003500000`: statuses
+  `verifying` and `rejected`, `verification_requested_at` (set exactly while
+  verifying), `verification_token` / `verification_lease_until` (paired, only
+  while verifying), `rejected` needs a `failure_reason`, partial index on
+  verifying rows. The artifact guard now allows `finalized` only out of
+  `verifying` with the declared size and digest, freezes the declaration
+  while verifying and requires new rows to be `pending`; the release guard
+  refuses to publish a release with any unfinalized artifact. Old pending
+  rows with a failure reason become `rejected`.
+- **Storage GC:** keeps the staging object of every unfinalized artifact and
+  every object of a verifying artifact (`kept.verifying`), so a long hash is
+  never collected under the worker.
+- **Worker:** needs the `S3_*` settings (required now); new
+  `ARTIFACT_VERIFICATION_INTERVAL_SECONDS` (2). Its own small S3 client
+  (`S3ArtifactObjects`: head, copy, digest, delete); it never issues URLs.
+- **Contracts / API docs:** `ArtifactStatusSchema`, `Artifact.verificationRequestedAt`,
+  OpenAPI finalize `202`, new error codes.
+- **CLI:** `artifact upload` waits for its artifact and `release publish`
+  waits until nothing is verifying, polling `GET /v1/releases/:id` every
+  `--poll-interval` (2 s) for at most `--verify-timeout` (900 s);
+  `artifact upload --no-wait`. Rejected → exit 3 with the reason as `code`;
+  timeout → exit 4. No new route, so no new tenant boundary.
+- **Dashboard:** the Releases table marks artifacts `(verifying)` /
+  `(rejected)` as plain text and the audit log describes the new actions.
+  Later the design should show verification progress (requested time) and
+  the rejection reason, and offer re-upload guidance for rejected artifacts.
+- **Verification:** `m2.integration.test.ts` (real PostgreSQL and RustFS):
+  verifying → finalized, digest mismatch → rejected with the copy deleted,
+  publish refused while verifying (`artifacts_verifying`) and after rejection
+  (`artifacts_pending`), re-finalizing a rejected artifact, re-declaring a
+  verifying target refused, staging rewritten between copy and hash cannot
+  change the finalized bytes, a result discarded when the artifact is deleted
+  or re-claimed mid-hash, a live lease not taken until it lapses, a vanished
+  upload rejected as `upload_missing`, a storage error retried after its
+  delay; existing finalize probes stay in the cross-tenant list.
+  `release-constraints.integration.test.ts`: the new guard and check
+  constraints. `storage-gc` unit and integration tests: verifying objects
+  kept. Worker env tests. CLI unit tests for state handling. The Rust
+  end-to-end suite (`TEST_RUST_E2E=1`) runs the CLI against the API with a
+  verifier loop in the harness, including an upload that times out (exit 4)
+  while no verifier runs and a publish that then waits for verification.
+  Not run: the worker process itself against RustFS (the job is a thin
+  wrapper around the tested `verifyDueArtifacts`), and multi-gigabyte
+  uploads.
+
 ## Completed after M6: OS credential store in the SDK (ADR 0017)
 
 - `shipmap-sdk` has the opt-in feature `os-credential-store`, off by default.
@@ -1053,10 +1118,11 @@ Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
 - Telemetry: the server does not record `update.check.completed` /
   `update.offered` itself; metrics are computed on demand from indexed
   PostgreSQL tables and were only exercised at test scale.
-- Artifacts: finalize hashes the artifact inside the API request (fine for the
-  4 GiB default bound; a worker job would suit very large files). There is no
-  TUF-style metadata freshness (ADR 0004); ADR 0021 (Proposed) evaluates
-  options and recommends a signed, expiring channel head.
+- Artifacts: verification moved to the worker (ADR 0015); hashing speed for
+  multi-gigabyte artifacts was not measured, and the worker must run for
+  artifacts to finalize. There is no TUF-style metadata freshness (ADR 0004);
+  ADR 0021 (Proposed) evaluates options and recommends a signed, expiring
+  channel head.
 - Audit log: filtering by application or time range (proposed in the design)
   needs API changes.
 
@@ -1105,6 +1171,8 @@ Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
   2.x rather than the just-released 3.0 to stay on the widely reviewed API.
 - Artifact objects are written once to random, never-reused keys; finalize
   hashes the copy rather than the writable staging object.
+- Artifact verification runs in the worker with PostgreSQL claims; finalize
+  answers `202 verifying` and clients poll the release: ADR 0015.
 
 ## Blockers
 
@@ -1119,6 +1187,5 @@ None. In this development environment, builds that spawn native tools need
    end-to-end suite in GitHub Actions; deciding on ADR 0021 (metadata
    freshness: signed channel head vs full TUF).
 2. Follow-ups: user disabling, and password reset while email is off (both
-   need an instance-level administrator role, which does not exist yet); moving large-artifact hashing
-   to the worker; a per-application installation registration cap; running
+   need an instance-level administrator role, which does not exist yet); a per-application installation registration cap; running
    the workflow on GitHub.

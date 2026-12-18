@@ -67,6 +67,8 @@ function lastJson(stdout: string): Record<string, unknown> {
 
 describeE2E('M4 end-to-end: CLI publishes, SDK updates v1 to v2', () => {
   let harness: Harness;
+  /** Stands in for the worker's artifact verification job (ADR 0015). */
+  let stopVerifier: () => Promise<void> = () => Promise.resolve();
   let endpoint: string;
   let appId: string;
   let channelId: string;
@@ -188,6 +190,7 @@ describeE2E('M4 end-to-end: CLI publishes, SDK updates v1 to v2', () => {
     }
 
     harness = await startHarness();
+    stopVerifier = harness.startArtifactVerifier();
     await harness.app.listen(0, '127.0.0.1');
     const address = harness.app.getHttpServer().address() as AddressInfo;
     endpoint = `http://127.0.0.1:${address.port}`;
@@ -239,6 +242,7 @@ describeE2E('M4 end-to-end: CLI publishes, SDK updates v1 to v2', () => {
   }, 900_000);
 
   afterAll(async () => {
+    await stopVerifier();
     await harness?.close();
   });
 
@@ -364,5 +368,55 @@ describeE2E('M4 end-to-end: CLI publishes, SDK updates v1 to v2', () => {
     );
     expect(unreachable.code).toBe(4);
     expect(unreachable.stdout + unreachable.stderr).not.toContain(apiKey);
+  }, 300_000);
+
+  it('waits for artifact verification within a bound, and publish waits for it too', async () => {
+    await stopVerifier();
+    const release = await cliOk(['release', 'create', '--app', appId, '--version', '5.0.0']);
+    const releaseId = String(release.id);
+    const file = join(work, 'app-5.0.0.msi');
+    writeFileSync(file, Buffer.from('5.0.0 payload'));
+    // No worker runs: the upload is accepted but never verified in time.
+    const started = Date.now();
+    const timedOut = await cli([
+      'artifact',
+      'upload',
+      '--release',
+      releaseId,
+      '--platform',
+      'windows',
+      '--arch',
+      'x86_64',
+      '--type',
+      'msi',
+      '--verify-timeout',
+      '2',
+      '--poll-interval',
+      '1',
+      file,
+    ]);
+    expect(timedOut.code).toBe(4);
+    expect(timedOut.stderr).toMatch(/did not finish within 2 s/);
+    expect(Date.now() - started).toBeLessThan(30_000);
+    const shown = await cliOk(['release', 'show', '--release', releaseId]);
+    expect(shown.artifacts).toEqual([expect.objectContaining({ status: 'verifying' })]);
+
+    // Once a worker verifies it, publish (which waits first) succeeds.
+    stopVerifier = harness.startArtifactVerifier();
+    const published = await cliOk([
+      'release',
+      'publish',
+      '--release',
+      releaseId,
+      '--app',
+      appId,
+      '--version',
+      '5.0.0',
+      '--signing-key',
+      keyFile,
+      '--artifact',
+      `windows/x86_64/msi=${file}`,
+    ]);
+    expect(published).toMatchObject({ status: 'published' });
   }, 300_000);
 });

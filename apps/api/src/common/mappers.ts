@@ -146,6 +146,7 @@ export function toArtifact(entity: ArtifactEntity): Artifact {
     failureReason: entity.failureReason,
     createdAt: entity.createdAt.toISOString(),
     finalizedAt: entity.finalizedAt?.toISOString() ?? null,
+    verificationRequestedAt: entity.verificationRequestedAt?.toISOString() ?? null,
   };
 }
 
