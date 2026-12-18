@@ -11,27 +11,33 @@ Everything passes against real PostgreSQL and RustFS; the automatic rollout
 path was additionally exercised end to end with the real worker and checked
 in a browser. Remaining gaps are listed under "Not verified / known gaps".
 
-## Completed after M6: editing rollout policies and audit filters (ADR 0020)
+## Completed after M6: editing rollout plans and audit filters (ADR 0020)
 
-- **Rollout policy edits:** `PUT /v1/rollouts/:id/policy` (owners and admins,
-  user sessions only) replaces the remaining policy of a running or paused
-  automatic rollout: passed stages stay identical, the current stage keeps its
-  target but its duration may be shortened or extended (still from when it was
-  entered), later stages and the health gates may change within
-  `validatePolicy`. Rules live in the pure `checkPolicyEdit`; the service
-  locks channel → release → rollout like `runDueRollouts`. Optimistic
-  concurrency through `policyVersion` (now on every rollout and decision):
-  `expectedPolicyVersion` must match, else 409 `policy_version_conflict`.
-  Other refusals: 409 `passed_stage_changed`, `current_stage_target_changed`,
-  `policy_unchanged`, `rollout_not_active`, `rollout_not_started`,
-  `rollout_not_automatic`; 400 for invalid policies. Each edit records a
-  `policy_edited` decision (both policies in its details), an audit entry
-  `rollout.policy_edited` and an outbox event `rollout.policy_edited`
-  (subscribable webhook event; no new alert kind).
+- **Rollout plan edits:** `PATCH /v1/rollouts/:id/policy` (`releases.publish`,
+  the same callers as starting a rollout, matching the dashboard design)
+  changes the plan of a scheduled, running or paused staged rollout. The body
+  holds the stages from the current one on, the gates, an optional reason and
+  the `expectedPolicyVersion` / `expectedStage` the editor loaded; passed
+  stages are kept from the stored policy. Once started, the current share is
+  fixed but its duration may change (still from when the stage was entered);
+  a scheduled rollout may change every stage and keeps its start time. The
+  edit never moves the rollout (a paused one stays paused); a running one is
+  re-timed so the next scheduler check applies the new plan. Rules live in the
+  pure `checkPolicyEdit`; the service locks channel → release → rollout like
+  `runDueRollouts`. Refusals: 409 `rollout_changed` (stale version or stage;
+  details carry status, version and stage), `policy_unchanged`,
+  `rollout_not_active`, `rollout_not_automatic`; 400 `validation_failed` with
+  every problem as `{path, code, message}` (`too_many_stages`,
+  `invalid_share`, `invalid_duration`, `current_share_fixed`,
+  `below_current_share`, `not_rising`, `last_not_full`, `invalid_gate`).
+  Each edit records an `edited` decision (before → after in its details) and
+  an audit entry `rollout.policy_changed`; no webhook event or alert.
+  `policyVersion` is now on every rollout and decision.
 - **Database:** migration `EditableRolloutPolicyAndAuditApplication1798100000000`
-  rewrites `shipmap_rollouts_guard()` to allow only such edits (version + 1,
-  same status, stage, percentage and stage start, passed stages and the live
-  target unchanged) and adds `policy_edited` to the decision constraint.
+  rewrites `shipmap_rollouts_guard()` to allow only such edits (a real change,
+  version + 1, same status, stage, percentage and stage start, passed stages
+  unchanged, and the live share unchanged once started) and adds `edited` to
+  the decision constraint.
 - **Audit filters:** `GET /v1/organizations/:orgId/audit` gains
   `applicationId`, `from` (inclusive) and `to` (exclusive), ISO 8601 with Z or
   an offset, `from` before `to`; no maximum range (the existing
@@ -43,24 +49,25 @@ in a browser. Remaining gaps are listed under "Not verified / known gaps".
   new partial index `(organization_id, application_id, created_at DESC, id
 DESC)`. Another organization's application ID matches nothing. Entries now
   return `applicationId`.
-- **Tests:** domain `policy-edit.test.ts` (14); `m20.integration.test.ts`
-  (12) against PostgreSQL + RustFS: extend/shorten and replace stages with the
-  scheduler following the new policy, history/audit/outbox with actors, gates
-  of a paused rollout, every refusal, roles and API keys, cross-tenant 404s,
-  two concurrent editors (one 409), an edit racing a scheduler tick (both
-  orders end consistent), the database guard by direct SQL, application and
-  time filters with paging, and the backfill reproducing what the API wrote.
-  The route is in the M3 cross-tenant probe list; the audit `applicationId`
-  probe is in M1's.
-- **Dashboard (not done, needs a design):** on the Channels rollout card, an
-  "Edit plan" action for owners and admins on running and paused staged
-  rollouts: the stage editor with passed stages read-only, the current stage's
-  target locked and its duration editable, the gate fields, an optional
-  reason, the `policyVersion` sent back and a reload prompt on 409; the
-  decision history already lists `policy edited`. On the Audit log page, an
-  application picker and a date range sent as `applicationId` / `from` / `to`,
-  and the entry's application taken from `applicationId` instead of guessing
-  from details.
+- **Tests:** domain `policy-edit.test.ts` (12); `m20.integration.test.ts`
+  (13) against PostgreSQL + RustFS: extend/shorten and replace stages with the
+  scheduler following the new plan, history and audit with actors and no
+  outbox event, gates of a paused rollout (stays paused), every stage of a
+  scheduled rollout, stale version or stage, per-field validation codes, every
+  other refusal, roles and API-key scopes, cross-tenant 404s, two concurrent
+  editors (one 409), an edit racing a scheduler tick (both orders end
+  consistent), the database guard by direct SQL, application and time filters
+  with paging, and the backfill reproducing what the API wrote. The route is
+  in the M3 cross-tenant probe list; the audit `applicationId` probe is in
+  M1's.
+- **Dashboard (designed by the coordinating session, not built):** the
+  Channels "Edit plan" dialog sends `PATCH /v1/rollouts/:id/policy` with the
+  loaded `policyVersion` and `currentStage`, marks fields from the 400
+  details' `path` / `code`, and reloads on 409 `rollout_changed`; the
+  decision history already labels `edited` ("plan edited"). On the Audit log
+  page, an application picker and a date range sent as `applicationId` /
+  `from` / `to`, and the entry's application taken from `applicationId`
+  instead of guessing from details.
 - Not verified: the dashboard (no UI change beyond the decision label); the
   backfill on a large production audit table (one `UPDATE` with per-row
   lookups); entries about rows deleted before the migration (e.g. a deleted
@@ -1072,8 +1079,8 @@ Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
   password-changed emails with tokens in the URL fragment, and alerts as a
   fan-out of existing events to subscribed members. With email off nothing
   changes.
-- Editing a started rollout's policy (future stages and gates only, versioned)
-  and audit entries by application: ADR 0020.
+- Editing a staged rollout's plan (current and later stages and gates,
+  versioned) and audit entries by application: ADR 0020.
 - Signed manifest v1 format: ADR 0009. Rust verification uses `ed25519-dalek`
   2.x rather than the just-released 3.0 to stay on the widely reviewed API.
 - Artifact objects are written once to random, never-reused keys; finalize

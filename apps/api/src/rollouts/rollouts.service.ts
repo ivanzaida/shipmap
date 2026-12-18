@@ -35,6 +35,7 @@ import {
   stageEvaluationAt,
   validatePolicy,
   type PolicyEditDenial,
+  type PolicyEditProblemCode,
   type RolloutDenial,
   type RolloutPolicy,
   WITHDRAWN_REASON,
@@ -67,21 +68,30 @@ function denial(code: RolloutDenial): ApiError {
 
 const POLICY_EDIT_MESSAGES: Record<PolicyEditDenial, string> = {
   rollout_not_active: 'The rollout has already ended',
-  rollout_not_started: 'The rollout has not started yet; cancel it and schedule a new one',
-  rollout_not_automatic: 'Only automatic (staged) rollouts have a policy to edit',
-  policy_version_conflict: 'The policy was changed by someone else; reload it and try again',
-  passed_stage_changed: 'Stages before the current stage have already run and cannot change',
-  current_stage_target_changed:
-    'The current stage keeps its target; only its duration and later stages can change',
-  policy_unchanged: 'The policy is the same as the current one',
+  rollout_not_automatic: 'Only staged rollouts have a plan to edit; use advance instead',
+  rollout_changed: 'The rollout changed since it was loaded; reload it and try again',
+  policy_unchanged: 'The plan is the same as the current one',
+};
+
+const POLICY_PROBLEM_MESSAGES: Record<PolicyEditProblemCode, string> = {
+  too_many_stages: 'a rollout has at most 20 stages, counting the ones already passed',
+  invalid_share: 'must be a whole number from 0 to 10000 basis points',
+  invalid_duration: 'must be a whole number of seconds from 0 to 90 days',
+  current_share_fixed: 'the current stage is live; its share cannot change',
+  below_current_share: 'must be above the current share',
+  not_rising: 'must be above the previous stage',
+  last_not_full: 'the last stage must reach 10000 (100%)',
+  invalid_gate: 'is outside the allowed range',
 };
 
 function policyEditDenial(code: PolicyEditDenial, rollout: RolloutEntity): ApiError {
   const details =
-    code === 'policy_version_conflict' ||
-    code === 'passed_stage_changed' ||
-    code === 'current_stage_target_changed'
-      ? { policyVersion: rollout.policyVersion, currentStage: rollout.currentStage }
+    code === 'rollout_changed'
+      ? {
+          status: rollout.status,
+          policyVersion: rollout.policyVersion,
+          currentStage: rollout.currentStage,
+        }
       : undefined;
   return new ApiError(HttpStatus.CONFLICT, code, POLICY_EDIT_MESSAGES[code], details);
 }
@@ -427,14 +437,16 @@ export class RolloutsService {
   }
 
   /**
-   * Replaces the remaining policy of a running or paused automatic rollout
-   * (ADR 0020). Owners and admins only (`applications.manage`, so never an
-   * API key). Locks channel → release → rollout like `runDueRollouts`, so an
-   * edit and a scheduler tick serialize: the scheduler skips the locked
-   * channel and evaluates the edited policy on its next tick, or the edit
-   * waits and then judges the stage the scheduler left. The decision is
-   * re-checked against the locked row by `checkPolicyEdit`; a stale
-   * `expectedPolicyVersion` is a 409, never a silent overwrite.
+   * Changes the plan of a scheduled, running or paused staged rollout
+   * (ADR 0020): the stages from the current one on and the health gates. The
+   * same callers as start (`releases.publish`). Locks channel → release →
+   * rollout like `runDueRollouts`, so an edit and a scheduler tick serialize:
+   * the scheduler skips the locked channel and applies the new plan on its
+   * next check, or the edit waits and is then judged against the stage the
+   * tick left. `checkPolicyEdit` decides against the locked row; a stale
+   * version or stage is 409 `rollout_changed`, never a silent overwrite. The
+   * edit never moves the rollout (status, stage and share stay) and emits no
+   * webhook or alert.
    */
   async editPolicy(
     caller: Caller,
@@ -450,7 +462,7 @@ export class RolloutsService {
       const { organization } = await this.access.requireApplication(
         caller.principal,
         located.applicationId,
-        'applications.manage',
+        'releases.publish',
         manager,
         'Rollout',
       );
@@ -469,41 +481,47 @@ export class RolloutsService {
         policyVersion: rollout.policyVersion,
         currentStage: rollout.currentStage,
         stageEnteredAt: rollout.stageEnteredAt,
-        proposed: input.policy,
-        expectedPolicyVersion: input.expectedPolicyVersion,
+        proposal: {
+          stages: input.stages,
+          ...(input.healthGates ? { healthGates: input.healthGates } : {}),
+          expectedPolicyVersion: input.expectedPolicyVersion,
+          expectedStage: input.expectedStage,
+        },
       });
-      if (result.kind === 'invalid') {
-        throw ApiError.validation([{ path: 'policy', message: result.problem }]);
-      }
       if (result.kind === 'denied') {
         throw policyEditDenial(result.denial, rollout);
       }
+      if (result.kind === 'invalid') {
+        throw ApiError.validation(
+          result.problems.map((problem) => ({
+            path: problem.path,
+            code: problem.code,
+            message: POLICY_PROBLEM_MESSAGES[problem.code],
+          })),
+        );
+      }
 
-      const previousVersion = rollout.policyVersion;
+      const before = { policyVersion: rollout.policyVersion, policy: stored };
       rollout.policy = result.policy;
       rollout.policyVersion = result.policyVersion;
       if (rollout.status === 'running') {
         rollout.nextEvaluationAt = result.nextEvaluationAt;
       }
-      rollout.lastDecision = 'policy_edited';
+      rollout.lastDecision = 'edited';
       rollout.lastDecisionAt = now;
       const saved = await manager.save(rollout);
-      const change = {
-        previousPolicyVersion: previousVersion,
-        previousPolicy: stored,
-        policy: result.policy,
-      };
-      await this.recordDecision(manager, saved, caller, 'policy_edited', now, {
+      const after = { policyVersion: saved.policyVersion, policy: result.policy };
+      await this.recordDecision(manager, saved, caller, 'edited', now, {
         fromStage: saved.currentStage,
         fromBps: saved.percentageBps,
         reason: input.reason ?? null,
-        details: change,
+        details: { before, after },
       });
       await this.audit.record(manager, {
         organizationId: organization.id,
         applicationId: saved.applicationId,
         actor: auditActor(caller.principal),
-        action: 'rollout.policy_edited',
+        action: 'rollout.policy_changed',
         resourceType: 'rollout',
         resourceId: saved.id,
         requestId: caller.requestId,
@@ -511,8 +529,8 @@ export class RolloutsService {
           channelId: saved.channelId,
           releaseId: saved.releaseId,
           currentStage: saved.currentStage,
-          before: { policyVersion: previousVersion, policy: stored },
-          after: { policyVersion: saved.policyVersion, policy: result.policy },
+          before,
+          after,
           ...(input.reason ? { reason: input.reason } : {}),
         },
       });

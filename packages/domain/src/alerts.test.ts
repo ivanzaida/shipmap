@@ -57,8 +57,6 @@ describe('alert rules', () => {
     expect(alertForEvent('rollout.scheduled', null)).toBe('rollout.started');
     expect(alertForEvent('rollout.cancelled', null)).toBe('rollout.stopped');
     expect(alertForEvent('rollout.cancelled', WITHDRAWN_REASON)).toBeNull();
-    // A policy edit is a deliberate act by an owner or admin, not an alert (ADR 0020).
-    expect(alertForEvent('rollout.policy_edited', null)).toBeNull();
     expect(alertForEvent('rollout.revoked', 'bad build')).toBeNull();
     expect(alertForEvent('rollout.advanced', null)).toBeNull();
     expect(alertForEvent('rollout.resumed', null)).toBeNull();

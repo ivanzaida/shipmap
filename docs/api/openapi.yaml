@@ -1303,22 +1303,25 @@ paths:
         '409': { $ref: '#/components/responses/Error' }
   /v1/rollouts/{rolloutId}/policy:
     parameters: [{ $ref: '#/components/parameters/RolloutId' }]
-    put:
+    patch:
       operationId: editRolloutPolicy
-      summary: Replace the remaining policy of a running or paused automatic rollout (owner/admin, user session)
+      summary: Change the plan of a scheduled, running or paused staged rollout (releases.publish)
       description: >-
-        ADR 0020. Stages before the current one must stay identical and the
-        current stage keeps its target; its duration (measured from when the
-        stage was entered) and every later stage and the health gates may
-        change, within the usual policy rules. expectedPolicyVersion must be
-        the rollout's current policyVersion; a successful edit adds one,
-        re-times a running rollout and records a policy_edited decision, an
-        audit entry and a rollout.policy_edited event.
-        400 validation_failed for an invalid policy. 409 policy_version_conflict,
-        passed_stage_changed, current_stage_target_changed (details carry the
-        current policyVersion and currentStage), policy_unchanged,
-        rollout_not_active (completed, cancelled, revoked), rollout_not_started
-        (scheduled), rollout_not_automatic (fixed percentage).
+        ADR 0020. The body holds the stages from the current one on (earlier
+        stages are kept), the health gates (omitted removes them) and the
+        policyVersion and currentStage the editor loaded. Once the rollout has
+        started, the current stage's share is fixed and only its minimum
+        duration (measured from when the stage was entered) may change. The
+        edit never moves the rollout; a successful one adds one to
+        policyVersion and records an edited decision and a
+        rollout.policy_changed audit entry, with no webhook or alert.
+        400 validation_failed lists every problem with path, code
+        (too_many_stages, invalid_share, invalid_duration, current_share_fixed,
+        below_current_share, not_rising, last_not_full, invalid_gate) and
+        message. 409 rollout_changed (stale version or stage; details carry
+        status, policyVersion and currentStage), policy_unchanged,
+        rollout_not_active (completed, cancelled, revoked),
+        rollout_not_automatic (fixed percentage; use advance).
       requestBody:
         required: true
         content:
@@ -1819,7 +1822,6 @@ components:
         - rollout.completed
         - rollout.cancelled
         - rollout.revoked
-        - rollout.policy_edited
     WebhookEndpoint:
       type: object
       required: [id, applicationId, url, description, eventTypes, enabled, createdAt, updatedAt]
@@ -2116,7 +2118,7 @@ components:
                 manual_advance,
                 cancelled,
                 revoked,
-                policy_edited,
+                edited,
               ],
           }
         reason: { type: [string, 'null'] }
@@ -2125,20 +2127,13 @@ components:
         fromBps: { type: integer }
         toBps: { type: integer }
         policyVersion:
-          {
-            type: integer,
-            minimum: 1,
-            description: Policy version in force (after the change,
-            for policy_edited).,
-          }
+          type: integer
+          minimum: 1
+          description: The policy version in force; for an edit, the new one.
         details:
-          {
-            type: object,
-            additionalProperties: true,
-            description: For policy_edited,
-            previousPolicyVersion,
-            previousPolicy and policy.,
-          }
+          type: object
+          additionalProperties: true
+          description: For edited, before and after (each with policyVersion and policy).
     RolloutDecisionPage:
       type: object
       required: [items, nextCursor]
@@ -2148,10 +2143,41 @@ components:
     EditRolloutPolicyRequest:
       type: object
       additionalProperties: false
-      required: [policy, expectedPolicyVersion]
+      required: [stages, expectedPolicyVersion, expectedStage]
       properties:
-        policy: { $ref: '#/components/schemas/RolloutPolicy' }
+        stages:
+          type: array
+          minItems: 1
+          maxItems: 20
+          description: The current stage and every later one; ranges are checked by the server.
+          items:
+            type: object
+            additionalProperties: false
+            required: [targetBps, minimumDurationSeconds]
+            properties:
+              targetBps: { type: integer }
+              minimumDurationSeconds: { type: integer }
+        healthGates:
+          type: object
+          additionalProperties: false
+          description: Omitted makes the rollout time-only.
+          required:
+            [
+              windowSeconds,
+              minimumCompletedAttempts,
+              maxFailureRateBps,
+              onInsufficientData,
+              onThresholdExceeded,
+            ]
+          properties:
+            windowSeconds: { type: integer }
+            minimumCompletedAttempts: { type: integer }
+            maxFailureRateBps: { type: integer }
+            maxOverduePendingAttempts: { type: integer }
+            onInsufficientData: { type: string, const: hold }
+            onThresholdExceeded: { type: string, const: pause }
         expectedPolicyVersion: { type: integer, minimum: 1 }
+        expectedStage: { type: integer, minimum: 0 }
         reason: { type: string, minLength: 1, maxLength: 500 }
     AdvanceRolloutRequest:
       type: object

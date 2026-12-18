@@ -213,15 +213,19 @@ and pauses when the failure rate exceeds the threshold. Every decision is in
 rollouts can be paused, resumed and cancelled. Omit `healthGates` for a
 time-only rollout.
 
-Owners and admins can change the rest of a running or paused staged rollout
-without cancelling it (ADR 0020): `PUT /v1/rollouts/:id/policy` with the new
-`policy`, the `expectedPolicyVersion` they edited (each rollout returns its
-`policyVersion`) and an optional `reason`. Stages already passed stay as they
-were and the current stage keeps its percentage, but its duration (counted
-from when it began), every later stage and the health gates may change. A
-stale version answers 409 `policy_version_conflict`, so two people never
-overwrite each other's edit; each edit is a `policy_edited` decision, an audit
-entry and a `rollout.policy_edited` event.
+The plan of a scheduled, running or paused staged rollout can be changed
+without cancelling it (ADR 0020), by anyone who may start rollouts:
+`PATCH /v1/rollouts/:id/policy` with the stages from the current one on, the
+`healthGates` (omitted removes them), an optional `reason`, and the
+`expectedPolicyVersion` and `expectedStage` that were loaded (each rollout
+returns `policyVersion` and `currentStage`). Passed stages are kept; once the
+rollout runs, the current share is fixed but its duration (counted from when
+the stage began) may change. A stale version or stage answers 409
+`rollout_changed`, so two people never overwrite each other's edit; invalid
+plans answer 400 with a `code` per field. The edit does not move the rollout;
+the scheduler applies the new plan at its next check. Each edit is an
+`edited` decision and a `rollout.policy_changed` audit entry, with no webhook
+or alert.
 
 ## Dashboard and metrics (M5)
 
@@ -284,7 +288,7 @@ Shipmap does not collect crashes. It helps the crash tool you already run:
 - **Learn about releases (Events):** register outbound webhooks per application with
   `POST /v1/applications/:appId/webhooks` (owner or admin). Events:
   `release.published|revoked|withdrawn` and
-  `rollout.started|scheduled|advanced|paused|resumed|completed|cancelled|revoked|policy_edited`.
+  `rollout.started|scheduled|advanced|paused|resumed|completed|cancelled|revoked`.
   Each delivery is signed with `Shipmap-Signature: t=<unix>,v1=<hex
 HMAC-SHA256(secret, "<t>.<body>")>`; verify it and reject timestamps older
   than five minutes. The secret is shown once; rotate it with

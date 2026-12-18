@@ -6,7 +6,7 @@ import {
   HttpStatus,
   Param,
   Post,
-  Put,
+  Patch,
   Query,
 } from '@nestjs/common';
 import {
@@ -111,8 +111,8 @@ export class RolloutsController {
     return this.rollouts.advance(caller, rolloutId, parseInput(AdvanceRolloutRequestSchema, body));
   }
 
-  /** Owners and admins: replace the remaining policy of a started automatic rollout (ADR 0020). */
-  @Put('rollouts/:rolloutId/policy')
+  /** Change the plan of a staged rollout that has not ended (ADR 0020). */
+  @Patch('rollouts/:rolloutId/policy')
   editPolicy(
     @CurrentCaller() caller: Caller,
     @Param('rolloutId', uuidParam('rolloutId')) rolloutId: string,

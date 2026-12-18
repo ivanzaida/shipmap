@@ -26,6 +26,8 @@ interface Policy {
   stages: Stage[];
   healthGates?: Record<string, unknown>;
 }
+/** Stages from the current one on, and the gates. */
+type Plan = Policy;
 interface RolloutBody {
   id: string;
   status: string;
@@ -79,7 +81,7 @@ const timePolicy: Policy = {
   ],
 };
 
-/** ADR 0020: editing a started rollout's policy; audit log by application and time. */
+/** ADR 0020: editing a staged rollout's plan; audit log by application and time. */
 describeIntegration('rollout policy edits and audit filters (HTTP + PostgreSQL + S3)', () => {
   let harness: Harness;
   let owner: Session;
@@ -185,16 +187,19 @@ describeIntegration('rollout policy edits and audit filters (HTTP + PostgreSQL +
       (await ci().get(`/v1/rollouts/${rolloutId}/decisions?limit=100`).expect(200))
         .body as PageBody<DecisionBody>
     ).items.reverse();
+  /** The editor's body: stages from the current one on, gates, what it loaded. */
   const edit = (
     session: Session | string,
     rolloutId: string,
-    policy: Policy,
+    plan: Plan,
     expectedPolicyVersion: number,
+    expectedStage: number,
     reason?: string,
   ) =>
-    harness.as(session).put(`/v1/rollouts/${rolloutId}/policy`, {
-      policy,
+    harness.as(session).patch(`/v1/rollouts/${rolloutId}/policy`, {
+      ...plan,
       expectedPolicyVersion,
+      expectedStage,
       ...(reason ? { reason } : {}),
     });
 
@@ -291,33 +296,34 @@ describeIntegration('rollout policy edits and audit filters (HTTP + PostgreSQL +
     await harness?.close();
   });
 
-  describe('editing a rollout policy', () => {
+  describe('editing a rollout plan', () => {
+    const [s0, s1, s2] = timePolicy.stages as [Stage, Stage, Stage];
+
     it('extends and shortens the current stage and replaces later ones; the scheduler follows', async () => {
       const started = await startRollout();
       expect(started).toMatchObject({ status: 'running', currentStage: 0, policyVersion: 1 });
       const enteredAt = Date.parse(started.stageEnteredAt ?? '');
 
-      const slower: Policy = {
-        stages: [
-          { targetBps: 1000, minimumDurationSeconds: 600 },
-          { targetBps: 3000, minimumDurationSeconds: 60 },
-          { targetBps: 10000, minimumDurationSeconds: 0 },
-        ],
-      };
-      const edited = (await edit(owner, started.id, slower, 1, 'slow down').expect(200))
-        .body as RolloutBody;
+      const slower: Stage[] = [
+        { targetBps: 1000, minimumDurationSeconds: 600 },
+        { targetBps: 3000, minimumDurationSeconds: 60 },
+        { targetBps: 10000, minimumDurationSeconds: 0 },
+      ];
+      const edited = (
+        await edit(owner, started.id, { stages: slower }, 1, 0, 'slow down').expect(200)
+      ).body as RolloutBody;
       expect(edited).toMatchObject({
         status: 'running',
         percentageBps: 1000,
         currentStage: 0,
         policyVersion: 2,
-        policy: { stages: slower.stages },
+        policy: { stages: slower },
         stageEnteredAt: started.stageEnteredAt,
-        lastDecision: 'policy_edited',
+        lastDecision: 'edited',
       });
       expect(Date.parse(edited.nextEvaluationAt ?? '')).toBe(enteredAt + 600_000);
 
-      // The old 60 s dwell no longer advances it; the new 600 s one does, to the new target.
+      // The old 60 s dwell no longer advances it; the new 600 s one does, to the new share.
       await runDueRollouts(harness.dataSource, later(61));
       expect(await rolloutOf(started.id)).toMatchObject({ currentStage: 0, percentageBps: 1000 });
       await runDueRollouts(harness.dataSource, later(601));
@@ -326,16 +332,34 @@ describeIntegration('rollout policy edits and audit filters (HTTP + PostgreSQL +
       // Keep the API's clock in step with the scheduler's.
       harness.clock.advance(601_000);
 
-      // Shorten the (new) current stage to nothing: it is due at once and completes.
-      const faster: Policy = {
-        stages: [
-          { targetBps: 1000, minimumDurationSeconds: 600 },
-          { targetBps: 3000, minimumDurationSeconds: 0 },
-          { targetBps: 10000, minimumDurationSeconds: 0 },
-        ],
-      };
-      const shortened = (await edit(admin, started.id, faster, 2).expect(200)).body as RolloutBody;
-      expect(shortened).toMatchObject({ policyVersion: 3, currentStage: 1 });
+      // From stage 1 on: shorten the current stage to nothing; it completes at the next check.
+      const shortened = (
+        await edit(
+          admin,
+          started.id,
+          {
+            stages: [
+              { targetBps: 3000, minimumDurationSeconds: 0 },
+              { targetBps: 10000, minimumDurationSeconds: 0 },
+            ],
+          },
+          2,
+          1,
+        ).expect(200)
+      ).body as RolloutBody;
+      expect(shortened).toMatchObject({
+        policyVersion: 3,
+        currentStage: 1,
+        percentageBps: 3000,
+        // The passed stage is kept as it was.
+        policy: {
+          stages: [
+            { targetBps: 1000, minimumDurationSeconds: 600 },
+            { targetBps: 3000, minimumDurationSeconds: 0 },
+            { targetBps: 10000, minimumDurationSeconds: 0 },
+          ],
+        },
+      });
       expect(Date.parse(shortened.nextEvaluationAt ?? '')).toBe(
         Date.parse(advanced.stageEnteredAt ?? ''),
       );
@@ -347,17 +371,16 @@ describeIntegration('rollout policy edits and audit filters (HTTP + PostgreSQL +
         policyVersion: 3,
       });
 
-      // History: each edit is a decision with its actor, versions and both policies.
+      // History: each edit is an `edited` decision with its actor, reason and before → after.
       const decisions = await decisionsOf(started.id);
       expect(decisions.map((d) => `${d.actorType}:${d.decision}:v${d.policyVersion}`)).toEqual([
         'api_key:started:v1',
-        'user:policy_edited:v2',
+        'user:edited:v2',
         'scheduler:stage_advanced:v2',
-        'user:policy_edited:v3',
+        'user:edited:v3',
         'scheduler:completed:v3',
       ]);
-      const firstEdit = decisions[1];
-      expect(firstEdit).toMatchObject({
+      expect(decisions[1]).toMatchObject({
         actorId: ownerId,
         reason: 'slow down',
         fromStage: 0,
@@ -365,9 +388,8 @@ describeIntegration('rollout policy edits and audit filters (HTTP + PostgreSQL +
         fromBps: 1000,
         toBps: 1000,
         details: {
-          previousPolicyVersion: 1,
-          previousPolicy: timePolicy,
-          policy: { stages: slower.stages },
+          before: { policyVersion: 1, policy: timePolicy },
+          after: { policyVersion: 2, policy: { stages: slower } },
         },
       });
       expect(decisions[3]).toMatchObject({ actorId: adminId, reason: null });
@@ -377,7 +399,7 @@ describeIntegration('rollout policy edits and audit filters (HTTP + PostgreSQL +
         await harness
           .as(owner)
           .get(
-            `/v1/organizations/${orgId}/audit?action=rollout.policy_edited&resourceId=${started.id}`,
+            `/v1/organizations/${orgId}/audit?action=rollout.policy_changed&resourceId=${started.id}`,
           )
           .expect(200)
       ).body as PageBody<AuditBody>;
@@ -389,33 +411,31 @@ describeIntegration('rollout policy edits and audit filters (HTTP + PostgreSQL +
           reason: 'slow down',
           currentStage: 0,
           before: { policyVersion: 1, policy: timePolicy },
-          after: { policyVersion: 2, policy: { stages: slower.stages } },
+          after: { policyVersion: 2, policy: { stages: slower } },
         },
       });
 
-      // An outbox event for webhooks, carrying the actor for alerts.
+      // No webhook event (and so no alert) for an edit.
       const events = (await harness.dataSource.query(
-        `SELECT actor_type, actor_id, payload FROM outbox
-          WHERE event_type = 'rollout.policy_edited' AND payload->'data'->'rollout'->>'id' = $1
-          ORDER BY created_at`,
+        `SELECT count(*)::int AS n FROM outbox
+          WHERE payload->'data'->'rollout'->>'id' = $1 AND payload->'data'->'decision'->>'kind' = 'edited'`,
         [started.id],
-      )) as { actor_type: string; actor_id: string; payload: { data: Record<string, unknown> } }[];
-      expect(events.map((e) => [e.actor_type, e.actor_id])).toEqual([
-        ['user', ownerId],
-        ['user', adminId],
-      ]);
-      expect(events[0]?.payload.data).toMatchObject({
-        decision: { kind: 'policy_edited', by: 'user', reason: 'slow down' },
-      });
+      )) as { n: number }[];
+      expect(events[0]?.n).toBe(0);
     });
 
-    it('changes the health gates of a paused rollout and re-times it on resume', async () => {
+    it('changes the gates of a paused rollout without resuming it; resume re-times it', async () => {
       const started = await startRollout({ ...timePolicy, healthGates: gates });
       await harness.as(owner).post(`/v1/rollouts/${started.id}/pause`).expect(200);
       const edited = (
-        await edit(owner, started.id, { stages: timePolicy.stages }, 1, 'gates too strict').expect(
-          200,
-        )
+        await edit(
+          publisher,
+          started.id,
+          { stages: timePolicy.stages },
+          1,
+          0,
+          'gates too strict',
+        ).expect(200)
       ).body as RolloutBody;
       expect(edited).toMatchObject({
         status: 'paused',
@@ -424,6 +444,8 @@ describeIntegration('rollout policy edits and audit filters (HTTP + PostgreSQL +
         policy: { stages: timePolicy.stages },
       });
       expect(edited.policy?.healthGates).toBeUndefined();
+      await runDueRollouts(harness.dataSource, later(3600));
+      expect(await rolloutOf(started.id)).toMatchObject({ status: 'paused', currentStage: 0 });
       const resumed = (
         await harness.as(owner).post(`/v1/rollouts/${started.id}/resume`).expect(200)
       ).body as RolloutBody;
@@ -435,64 +457,108 @@ describeIntegration('rollout policy edits and audit filters (HTTP + PostgreSQL +
       expect(await rolloutOf(started.id)).toMatchObject({ currentStage: 1, percentageBps: 5000 });
     });
 
-    it('refuses changes to passed stages or the live target, stale versions and invalid policies', async () => {
+    it('changes every stage of a scheduled rollout and keeps its start time', async () => {
+      const startsAt = later(3600);
+      const scheduled = (
+        await ci()
+          .post(`/v1/channels/${await channel()}/rollouts`, {
+            releaseId: await publish(),
+            policy: timePolicy,
+            startsAt: startsAt.toISOString(),
+          })
+          .expect(201)
+      ).body as RolloutBody;
+      const plan: Stage[] = [
+        { targetBps: 500, minimumDurationSeconds: 30 },
+        { targetBps: 10000, minimumDurationSeconds: 0 },
+      ];
+      const edited = (await edit(owner, scheduled.id, { stages: plan }, 1, 0).expect(200))
+        .body as RolloutBody;
+      expect(edited).toMatchObject({
+        status: 'scheduled',
+        percentageBps: 0,
+        policyVersion: 2,
+        policy: { stages: plan },
+        nextEvaluationAt: scheduled.nextEvaluationAt,
+      });
+      await runDueRollouts(harness.dataSource, later(3601));
+      expect(await rolloutOf(scheduled.id)).toMatchObject({
+        status: 'running',
+        percentageBps: 500,
+        policyVersion: 2,
+      });
+    });
+
+    it('refuses stale edits, a changed live share and invalid plans, with a code per field', async () => {
       const started = await startRollout();
       await runDueRollouts(harness.dataSource, later(61));
-      // The editor saw stage 0 and version 1; the scheduler has since entered stage 1.
       expect(await rolloutOf(started.id)).toMatchObject({ currentStage: 1, policyVersion: 1 });
-      const [s0, s1, s2] = timePolicy.stages as [Stage, Stage, Stage];
 
-      const refusals: [Policy, number, number, string][] = [
+      // The editor loaded stage 0; the scheduler has since entered stage 1.
+      const stale = await edit(owner, started.id, { stages: [s0, s1, s2] }, 1, 0);
+      expect(stale.status).toBe(409);
+      expect(stale.body).toMatchObject({
+        code: 'rollout_changed',
+        details: { status: 'running', policyVersion: 1, currentStage: 1 },
+      });
+      const staleVersion = await edit(owner, started.id, { stages: [s1, s2] }, 2, 1);
+      expect(staleVersion.status).toBe(409);
+      expect(staleVersion.body).toMatchObject({ code: 'rollout_changed' });
+
+      const invalid: [Plan, { path: string; code: string }[]][] = [
         [
-          { stages: [{ ...s0, minimumDurationSeconds: 30 }, s1, s2] },
-          1,
-          409,
-          'passed_stage_changed',
+          { stages: [{ ...s1, targetBps: 4000 }, s2] },
+          [{ path: 'stages.0.targetBps', code: 'current_share_fixed' }],
         ],
-        [{ stages: [s1, s2] }, 1, 409, 'passed_stage_changed'],
-        [{ stages: [s0, { ...s1, targetBps: 4000 }, s2] }, 1, 409, 'current_stage_target_changed'],
-        [timePolicy, 1, 409, 'policy_unchanged'],
         [
-          { stages: [s0, s1, { ...s2, minimumDurationSeconds: 5 }] },
-          2,
-          409,
-          'policy_version_conflict',
+          { stages: [s1, { targetBps: 4000, minimumDurationSeconds: 0 }, s2] },
+          [{ path: 'stages.1.targetBps', code: 'below_current_share' }],
         ],
         [
-          { stages: [s0, s1, { targetBps: 4000, minimumDurationSeconds: 0 }, s2] },
-          1,
-          400,
-          'validation_failed',
+          {
+            stages: [
+              s1,
+              { targetBps: 8000, minimumDurationSeconds: 0 },
+              { ...s2, targetBps: 7000 },
+            ],
+          },
+          [
+            { path: 'stages.2.targetBps', code: 'not_rising' },
+            { path: 'stages.2.targetBps', code: 'last_not_full' },
+          ],
         ],
-        [{ stages: [s0, s1] }, 1, 400, 'validation_failed'],
         [
-          { stages: [s0, s1, s2], healthGates: { ...gates, windowSeconds: 10 } },
-          1,
-          400,
-          'validation_failed',
+          { stages: [s1, { targetBps: 10001, minimumDurationSeconds: -1 }] },
+          [
+            { path: 'stages.1.targetBps', code: 'invalid_share' },
+            { path: 'stages.1.minimumDurationSeconds', code: 'invalid_duration' },
+          ],
+        ],
+        [
+          { stages: [s1, s2], healthGates: { ...gates, windowSeconds: 10 } },
+          [{ path: 'healthGates.windowSeconds', code: 'invalid_gate' }],
         ],
       ];
-      for (const [policy, version, status, code] of refusals) {
-        const response = await edit(owner, started.id, policy, version);
-        expect({ status: response.status, code: (response.body as { code: string }).code }).toEqual(
-          { status, code },
-        );
+      for (const [plan, problems] of invalid) {
+        const response = await edit(owner, started.id, plan, 1, 1);
+        expect({ status: response.status, body: response.body as unknown }).toMatchObject({
+          status: 400,
+          body: { code: 'validation_failed', details: problems },
+        });
+        expect((response.body as { details: unknown[] }).details).toHaveLength(problems.length);
       }
-      const conflict = await edit(
-        owner,
-        started.id,
-        { stages: [s0, s1, { ...s2, minimumDurationSeconds: 5 }] },
-        2,
-      );
-      expect(conflict.body).toMatchObject({ details: { policyVersion: 1, currentStage: 1 } });
+      const unchanged = await edit(owner, started.id, { stages: [s1, s2] }, 1, 1);
+      expect(unchanged.status).toBe(409);
+      expect(unchanged.body).toMatchObject({ code: 'policy_unchanged' });
       // Malformed bodies are 400 before anything is read.
       for (const body of [
-        { policy: timePolicy },
-        { policy: timePolicy, expectedPolicyVersion: 0 },
-        { policy: { ...timePolicy, extra: true }, expectedPolicyVersion: 1 },
-        { policy: timePolicy, expectedPolicyVersion: 1, unknown: 1 },
+        { stages: [s1, s2], expectedPolicyVersion: 1 },
+        { stages: [s1, s2], expectedStage: 1 },
+        { stages: [], expectedPolicyVersion: 1, expectedStage: 1 },
+        { stages: [{ ...s1, extra: 1 }, s2], expectedPolicyVersion: 1, expectedStage: 1 },
+        { policy: timePolicy, stages: [s1, s2], expectedPolicyVersion: 1, expectedStage: 1 },
       ]) {
-        await harness.as(owner).put(`/v1/rollouts/${started.id}/policy`, body).expect(400);
+        await harness.as(owner).patch(`/v1/rollouts/${started.id}/policy`, body).expect(400);
       }
       expect(await rolloutOf(started.id)).toMatchObject({ policyVersion: 1, policy: timePolicy });
       expect((await decisionsOf(started.id)).map((d) => d.decision)).toEqual([
@@ -500,25 +566,30 @@ describeIntegration('rollout policy edits and audit filters (HTTP + PostgreSQL +
         'stage_advanced',
       ]);
 
-      // Only the future changes, even though the editor's view was a stage old.
-      const later2 = { stages: [s0, s1, { ...s2, minimumDurationSeconds: 5 }] };
-      await edit(owner, started.id, later2, 1).expect(200);
+      // Reloaded at stage 1, version 1: the future changes.
+      await edit(
+        owner,
+        started.id,
+        { stages: [s1, { ...s2, minimumDurationSeconds: 5 }] },
+        1,
+        1,
+      ).expect(200);
     });
 
-    it('refuses completed, cancelled, revoked, scheduled and manual rollouts', async () => {
-      const single: Policy = { stages: [{ targetBps: 10000, minimumDurationSeconds: 0 }] };
-      const completed = await startRollout(single);
+    it('refuses completed, cancelled, revoked and fixed-percentage rollouts', async () => {
+      const completed = await startRollout({
+        stages: [{ targetBps: 10000, minimumDurationSeconds: 0 }],
+      });
       expect(completed.status).toBe('completed');
 
       const cancelled = await startRollout();
       await harness.as(owner).post(`/v1/rollouts/${cancelled.id}/cancel`, {}).expect(200);
 
-      const revokedChannel = await channel();
       const revokedRelease = await publish();
       const revoked = id(
         (
           await ci()
-            .post(`/v1/channels/${revokedChannel}/rollouts`, {
+            .post(`/v1/channels/${await channel()}/rollouts`, {
               releaseId: revokedRelease,
               policy: timePolicy,
             })
@@ -527,17 +598,6 @@ describeIntegration('rollout policy edits and audit filters (HTTP + PostgreSQL +
       );
       await ci().post(`/v1/releases/${revokedRelease}/revoke`, { reason: 'bad' }).expect(200);
 
-      const scheduled = id(
-        (
-          await ci()
-            .post(`/v1/channels/${await channel()}/rollouts`, {
-              releaseId: await publish(),
-              policy: timePolicy,
-              startsAt: later(3600).toISOString(),
-            })
-            .expect(201)
-        ).body,
-      );
       const manual = id(
         (
           await ci()
@@ -549,53 +609,59 @@ describeIntegration('rollout policy edits and audit filters (HTTP + PostgreSQL +
         ).body,
       );
 
-      const changed: Policy = {
-        stages: [
-          { targetBps: 1000, minimumDurationSeconds: 60 },
-          { targetBps: 10000, minimumDurationSeconds: 0 },
-        ],
-      };
-      for (const [rolloutId, code] of [
-        [completed.id, 'rollout_not_active'],
-        [cancelled.id, 'rollout_not_active'],
-        [revoked, 'rollout_not_active'],
-        [scheduled, 'rollout_not_started'],
-        [manual, 'rollout_not_automatic'],
+      const plan: Plan = { stages: [s0, { targetBps: 10000, minimumDurationSeconds: 60 }] };
+      for (const [rolloutId, stage, code] of [
+        [completed.id, 0, 'rollout_not_active'],
+        [cancelled.id, 0, 'rollout_not_active'],
+        [revoked, 0, 'rollout_not_active'],
+        [manual, 0, 'rollout_not_automatic'],
       ] as const) {
-        const response = await edit(owner, rolloutId, changed, 1);
+        const response = await edit(owner, rolloutId, plan, 1, stage);
         expect({
           rolloutId,
           status: response.status,
           body: response.body as unknown,
         }).toMatchObject({ rolloutId, status: 409, body: { code } });
       }
-      await edit(owner, randomUUID(), changed, 1).expect(404);
+      await edit(owner, randomUUID(), plan, 1, 0).expect(404);
     });
 
-    it('lets only owners and admins edit; API keys never', async () => {
+    it('lets the callers who can start rollouts edit them (releases.publish)', async () => {
       const started = await startRollout();
-      const changed: Policy = {
-        stages: [
-          { targetBps: 1000, minimumDurationSeconds: 60 },
-          { targetBps: 10000, minimumDurationSeconds: 0 },
-        ],
-      };
-      for (const caller of [publisher, viewer]) {
-        expect((await edit(caller, started.id, changed, 1).expect(403)).body).toMatchObject({
-          code: 'forbidden',
-        });
-      }
-      expect((await edit(ciKey, started.id, changed, 1).expect(403)).body).toMatchObject({
+      const plan = (seconds: number): Plan => ({
+        stages: [s0, { targetBps: 10000, minimumDurationSeconds: seconds }],
+      });
+      expect((await edit(viewer, started.id, plan(1), 1, 0).expect(403)).body).toMatchObject({
+        code: 'forbidden',
+      });
+      const readOnlyKey = (
+        (
+          await harness
+            .as(owner)
+            .post(`/v1/applications/${appId}/api-keys`, {
+              name: 'read',
+              scopes: ['releases.read'],
+              expiresInDays: 1,
+            })
+            .expect(201)
+        ).body as { secret: string }
+      ).secret;
+      expect((await edit(readOnlyKey, started.id, plan(1), 1, 0).expect(403)).body).toMatchObject({
         code: 'insufficient_scope',
       });
-      // Viewers still read the version they would need to edit.
+      // Viewers still read the version and stage they would need to edit.
       expect(
-        (
-          (await harness.as(viewer).get(`/v1/rollouts/${started.id}`).expect(200))
-            .body as RolloutBody
-        ).policyVersion,
-      ).toBe(1);
-      await edit(admin, started.id, changed, 1).expect(200);
+        (await harness.as(viewer).get(`/v1/rollouts/${started.id}`).expect(200)).body,
+      ).toMatchObject({ policyVersion: 1, currentStage: 0 });
+      await edit(publisher, started.id, plan(1), 1, 0).expect(200);
+      await edit(ciKey, started.id, plan(2), 2, 0).expect(200);
+      await edit(admin, started.id, plan(3), 3, 0).expect(200);
+      const decisions = await decisionsOf(started.id);
+      expect(decisions.filter((d) => d.decision === 'edited').map((d) => d.actorType)).toEqual([
+        'user',
+        'api_key',
+        'user',
+      ]);
     });
 
     it('hides other tenants’ rollouts behind 404', async () => {
@@ -613,12 +679,7 @@ describeIntegration('rollout policy edits and audit filters (HTTP + PostgreSQL +
         ).body as { secret: string }
       ).secret;
       for (const intruder of [bob, foreignKey]) {
-        const response = await edit(
-          intruder,
-          started.id,
-          { stages: timePolicy.stages.slice(1) },
-          1,
-        );
+        const response = await edit(intruder, started.id, { stages: [s0, s2] }, 1, 0);
         expect(response.status).toBe(404);
         expect(response.body).toMatchObject({ code: 'not_found' });
       }
@@ -627,71 +688,51 @@ describeIntegration('rollout policy edits and audit filters (HTTP + PostgreSQL +
 
     it('never lets two concurrent edits of the same version both win', async () => {
       const started = await startRollout();
-      const a: Policy = {
-        stages: [
-          { targetBps: 1000, minimumDurationSeconds: 60 },
-          { targetBps: 2000, minimumDurationSeconds: 60 },
-          { targetBps: 10000, minimumDurationSeconds: 0 },
-        ],
-      };
-      const b: Policy = {
-        stages: [
-          { targetBps: 1000, minimumDurationSeconds: 60 },
-          { targetBps: 8000, minimumDurationSeconds: 60 },
-          { targetBps: 10000, minimumDurationSeconds: 0 },
-        ],
-      };
+      const a: Plan = { stages: [s0, { targetBps: 2000, minimumDurationSeconds: 60 }, s2] };
+      const b: Plan = { stages: [s0, { targetBps: 8000, minimumDurationSeconds: 60 }, s2] };
       const [first, second] = await Promise.all([
-        edit(owner, started.id, a, 1),
-        edit(admin, started.id, b, 1),
+        edit(owner, started.id, a, 1, 0),
+        edit(admin, started.id, b, 1, 0),
       ]);
       expect([first.status, second.status].sort()).toEqual([200, 409]);
       const loser = first.status === 409 ? first : second;
       const winner = first.status === 200 ? a : b;
-      expect(loser.body).toMatchObject({ code: 'policy_version_conflict' });
+      expect(loser.body).toMatchObject({ code: 'rollout_changed', details: { policyVersion: 2 } });
       expect(await rolloutOf(started.id)).toMatchObject({ policyVersion: 2, policy: winner });
-      expect(
-        (await decisionsOf(started.id)).filter((d) => d.decision === 'policy_edited'),
-      ).toHaveLength(1);
+      expect((await decisionsOf(started.id)).filter((d) => d.decision === 'edited')).toHaveLength(
+        1,
+      );
     });
 
     it('serializes with a concurrent scheduler tick (lock order channel → release → rollout)', async () => {
       // The edit lowers stage 1 from 5000 to 4000 while the scheduler finds stage 0 due.
-      // Either the edit commits first (the scheduler skipped the locked channel or waits
-      // for nothing and enters 4000 under version 2), or the scheduler entered 5000 first
-      // and the edit is refused because stage 1 is now live.
-      const lowered: Policy = {
-        stages: [
-          { targetBps: 1000, minimumDurationSeconds: 60 },
-          { targetBps: 4000, minimumDurationSeconds: 120 },
-          { targetBps: 10000, minimumDurationSeconds: 0 },
-        ],
-      };
+      // Either the edit commits first (a tick that found the channel locked skips it,
+      // and the next one enters 4000 under version 2), or the scheduler entered 5000
+      // first and the edit, loaded at stage 0, is refused as stale.
+      const lowered: Plan = { stages: [s0, { targetBps: 4000, minimumDurationSeconds: 120 }, s2] };
       for (let round = 0; round < 6; round += 1) {
         const started = await startRollout();
         const [, response] = await Promise.all([
           runDueRollouts(harness.dataSource, later(61)),
-          edit(owner, started.id, lowered, 1),
+          edit(owner, started.id, lowered, 1, 0),
         ]);
-        // A tick that skipped the channel because the edit held it runs again.
         await runDueRollouts(harness.dataSource, later(61));
         const after = await rolloutOf(started.id);
-        const decisions = await decisionsOf(started.id);
+        const decisions = (await decisionsOf(started.id)).map(
+          (d) => `${d.decision}:v${d.policyVersion}:${d.toBps}`,
+        );
         if (response.status === 200) {
           expect(after).toMatchObject({ currentStage: 1, percentageBps: 4000, policyVersion: 2 });
-          expect(decisions.map((d) => `${d.decision}:v${d.policyVersion}:${d.toBps}`)).toEqual([
+          expect(decisions).toEqual([
             'started:v1:1000',
-            'policy_edited:v2:1000',
+            'edited:v2:1000',
             'stage_advanced:v2:4000',
           ]);
         } else {
           expect(response.status).toBe(409);
-          expect(response.body).toMatchObject({ code: 'current_stage_target_changed' });
+          expect(response.body).toMatchObject({ code: 'rollout_changed' });
           expect(after).toMatchObject({ currentStage: 1, percentageBps: 5000, policyVersion: 1 });
-          expect(decisions.map((d) => `${d.decision}:v${d.policyVersion}:${d.toBps}`)).toEqual([
-            'started:v1:1000',
-            'stage_advanced:v1:5000',
-          ]);
+          expect(decisions).toEqual(['started:v1:1000', 'stage_advanced:v1:5000']);
         }
       }
     }, 60_000);
@@ -699,12 +740,11 @@ describeIntegration('rollout policy edits and audit filters (HTTP + PostgreSQL +
     it('is enforced by the database too', async () => {
       const started = await startRollout();
       await runDueRollouts(harness.dataSource, later(61));
-      const update = (policy: Policy, versionStep = 1, where = `id = $2`) =>
+      const update = (policy: Plan, versionStep = 1) =>
         harness.dataSource.query(
-          `UPDATE rollouts SET policy = $1::jsonb, policy_version = policy_version + ${versionStep} WHERE ${where}`,
+          `UPDATE rollouts SET policy = $1::jsonb, policy_version = policy_version + ${versionStep} WHERE id = $2`,
           [JSON.stringify(policy), started.id],
         );
-      const [s0, s1, s2] = timePolicy.stages as [Stage, Stage, Stage];
       const future = { stages: [s0, s1, { ...s2, minimumDurationSeconds: 9 }] };
       await expect(
         update({ stages: [{ ...s0, minimumDurationSeconds: 1 }, s1, s2] }),
@@ -760,7 +800,7 @@ describeIntegration('rollout policy edits and audit filters (HTTP + PostgreSQL +
         'channel.created',
         'release.published',
         'rollout.started',
-        'rollout.policy_edited',
+        'rollout.policy_changed',
         'rollout.stage_advanced',
       ]) {
         expect(actions).toContain(action);

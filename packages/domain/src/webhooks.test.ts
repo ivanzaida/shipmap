@@ -22,8 +22,8 @@ describe('eventTypeForDecision', () => {
     expect(eventTypeForDecision('resumed', 'running')).toBe('rollout.resumed');
     expect(eventTypeForDecision('cancelled', 'cancelled')).toBe('rollout.cancelled');
     expect(eventTypeForDecision('revoked', 'revoked')).toBe('rollout.revoked');
-    expect(eventTypeForDecision('policy_edited', 'running')).toBe('rollout.policy_edited');
     expect(eventTypeForDecision('held', 'running')).toBeNull();
+    expect(eventTypeForDecision('edited', 'running')).toBeNull();
     for (const decision of [
       'started',
       'stage_advanced',
@@ -33,7 +33,6 @@ describe('eventTypeForDecision', () => {
       'manual_advance',
       'cancelled',
       'revoked',
-      'policy_edited',
     ] as const) {
       expect(WEBHOOK_EVENT_TYPES).toContain(eventTypeForDecision(decision, 'running'));
     }

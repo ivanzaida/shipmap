@@ -57,13 +57,14 @@ function rolloutGuard(policyChange: string): string {
 /**
  * ADR 0020: editing a started rollout's policy, and audit entries by application.
  *
- * - The rollout guard now lets the policy of a running or paused automatic
- *   rollout change, only as a separate update that bumps `policy_version` by
- *   exactly one and changes nothing else that matters: status, stage and
- *   percentage stay, the stages before the current one stay identical and
- *   the current stage keeps its target. A version bump without a policy
+ * - The rollout guard now lets the policy of a scheduled, running or paused
+ *   automatic rollout change, only as a separate update that bumps
+ *   `policy_version` by exactly one and changes nothing else that matters:
+ *   status, stage and percentage stay, the stages before the current one stay
+ *   identical and, once the rollout has started, the current stage keeps its
+ *   target. A version bump without a policy
  *   change, and every other policy change, is refused.
- * - `rollout_decisions` gains the decision `policy_edited`.
+ * - `rollout_decisions` gains the decision `edited`.
  * - `audit_logs` gains `application_id`, backfilled from the entry's resource
  *   (or its recorded application or channel) when that application belongs
  *   to the entry's organization, and an index for listing one application's
@@ -77,14 +78,14 @@ export class EditableRolloutPolicyAndAuditApplication1798100000000 implements Mi
       rolloutGuard(`
         IF NEW.policy IS DISTINCT FROM OLD.policy OR NEW.policy_version <> OLD.policy_version THEN
           IF OLD.policy IS NULL OR NEW.policy IS NULL OR NEW.policy = OLD.policy
-             OR OLD.status NOT IN ('running', 'paused') OR NEW.status <> OLD.status
+             OR OLD.status NOT IN ('scheduled', 'running', 'paused') OR NEW.status <> OLD.status
              OR NEW.policy_version <> OLD.policy_version + 1
              OR NEW.current_stage IS DISTINCT FROM OLD.current_stage
              OR NEW.percentage_bps <> OLD.percentage_bps
              OR NEW.stage_entered_at IS DISTINCT FROM OLD.stage_entered_at
              OR jsonb_typeof(NEW.policy->'stages') IS DISTINCT FROM 'array'
              OR jsonb_array_length(NEW.policy->'stages') <= OLD.current_stage THEN
-            RAISE EXCEPTION 'only the future of a running or paused rollout policy can be edited'
+            RAISE EXCEPTION 'only the future of an active rollout policy can be edited'
               USING ERRCODE = 'check_violation';
           END IF;
           FOR stage IN 0 .. OLD.current_stage - 1 LOOP
@@ -92,7 +93,7 @@ export class EditableRolloutPolicyAndAuditApplication1798100000000 implements Mi
               RAISE EXCEPTION 'passed rollout stages cannot change' USING ERRCODE = 'check_violation';
             END IF;
           END LOOP;
-          IF (NEW.policy->'stages'->OLD.current_stage->'targetBps')
+          IF OLD.status <> 'scheduled' AND (NEW.policy->'stages'->OLD.current_stage->'targetBps')
              IS DISTINCT FROM (OLD.policy->'stages'->OLD.current_stage->'targetBps') THEN
             RAISE EXCEPTION 'the current rollout stage keeps its target' USING ERRCODE = 'check_violation';
           END IF;
@@ -104,7 +105,7 @@ export class EditableRolloutPolicyAndAuditApplication1798100000000 implements Mi
     await queryRunner.query(`
       ALTER TABLE "rollout_decisions" ADD CONSTRAINT "CHK_rollout_decisions_decision" CHECK ("decision" IN (
         'started', 'stage_advanced', 'completed', 'held', 'paused', 'resumed',
-        'manual_advance', 'cancelled', 'revoked', 'policy_edited'
+        'manual_advance', 'cancelled', 'revoked', 'edited'
       ))
     `);
 
@@ -155,7 +156,7 @@ export class EditableRolloutPolicyAndAuditApplication1798100000000 implements Mi
     await queryRunner.query(`DROP INDEX "IDX_audit_logs_organization_application_created"`);
     await queryRunner.query(`ALTER TABLE "audit_logs" DROP COLUMN "application_id"`);
     // Edits recorded with the new decision cannot satisfy the old constraint.
-    await queryRunner.query(`DELETE FROM "rollout_decisions" WHERE "decision" = 'policy_edited'`);
+    await queryRunner.query(`DELETE FROM "rollout_decisions" WHERE "decision" = 'edited'`);
     await queryRunner.query(
       `ALTER TABLE "rollout_decisions" DROP CONSTRAINT "CHK_rollout_decisions_decision"`,
     );

@@ -17,7 +17,6 @@ export const WEBHOOK_EVENT_TYPES = [
   'rollout.completed',
   'rollout.cancelled',
   'rollout.revoked',
-  'rollout.policy_edited',
 ] as const;
 export type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];
 
@@ -34,11 +33,13 @@ export type RolloutDecisionName =
   | 'manual_advance'
   | 'cancelled'
   | 'revoked'
-  | 'policy_edited';
+  | 'edited';
 
 /**
  * The event a rollout decision produces. `held` repeats every few minutes
- * and produces none; a start into the `scheduled` state is its own event.
+ * and produces none; neither does a plan edit (`edited`, ADR 0020), which
+ * changes nothing about who is offered the release. A start into the
+ * `scheduled` state is its own event.
  */
 export function eventTypeForDecision(
   decision: RolloutDecisionName,
@@ -60,9 +61,8 @@ export function eventTypeForDecision(
       return 'rollout.cancelled';
     case 'revoked':
       return 'rollout.revoked';
-    case 'policy_edited':
-      return 'rollout.policy_edited';
     case 'held':
+    case 'edited':
       return null;
   }
 }
