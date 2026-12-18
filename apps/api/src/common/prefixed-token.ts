@@ -1,9 +1,10 @@
 /**
  * `<prefix>_<resource id without dashes>_<256-bit base64url secret>`. Used for
- * CI API keys (`shm`) and installation credentials (`smi`). Only the secret's
+ * CI API keys (`shm`), installation credentials (`smi`) and enrollment tokens
+ * (`sme`, ADR 0016). Only the secret's
  * SHA-256 is stored; the id selects the row to compare against.
  */
-export type TokenPrefix = 'shm' | 'smi';
+export type TokenPrefix = 'shm' | 'smi' | 'sme';
 
 export function formatToken(prefix: TokenPrefix, id: string, secret: string): string {
   return `${prefix}_${id.replace(/-/g, '')}_${secret}`;

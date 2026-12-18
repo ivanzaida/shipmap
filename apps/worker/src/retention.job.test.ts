@@ -34,10 +34,16 @@ describe('RetentionJob', () => {
 
   it('passes the configured retention windows to the purge', async () => {
     const job = new RetentionJob(dataSource, config);
-    const purge = jest.fn().mockResolvedValue({ reportsDeleted: 3, attemptsDeleted: 1 });
+    const purge = jest
+      .fn()
+      .mockResolvedValue({ reportsDeleted: 3, attemptsDeleted: 1, offersDeleted: 2 });
     job.purge = purge;
     const now = new Date('2026-12-15T00:00:00Z');
-    await expect(job.runOnce(now)).resolves.toEqual({ reportsDeleted: 3, attemptsDeleted: 1 });
+    await expect(job.runOnce(now)).resolves.toEqual({
+      reportsDeleted: 3,
+      attemptsDeleted: 1,
+      offersDeleted: 2,
+    });
     expect(purge).toHaveBeenCalledWith(dataSource, { rawReportDays: 30, attemptDays: 120 }, now);
   });
 
@@ -47,7 +53,7 @@ describe('RetentionJob', () => {
     job.purge = jest.fn(
       () =>
         new Promise((resolve) => {
-          release = () => resolve({ reportsDeleted: 0, attemptsDeleted: 0 });
+          release = () => resolve({ reportsDeleted: 0, attemptsDeleted: 0, offersDeleted: 0 });
         }),
     );
     const first = job.runOnce();

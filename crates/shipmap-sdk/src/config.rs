@@ -1,7 +1,42 @@
 use semver::Version;
 use shipmap_updater::{Target, TrustedKey};
+use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
+
+/// Enrollment token (`sme_…`, ADR 0016) that registers the installation
+/// straight into a private channel. It is a secret: `Debug` never prints it
+/// and it is sent only with the registration request.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EnrollmentToken(String);
+
+impl EnrollmentToken {
+    pub fn new(token: impl Into<String>) -> Self {
+        Self(token.into())
+    }
+
+    pub(crate) fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for EnrollmentToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("EnrollmentToken(<redacted>)")
+    }
+}
+
+impl From<String> for EnrollmentToken {
+    fn from(token: String) -> Self {
+        Self(token)
+    }
+}
+
+impl From<&str> for EnrollmentToken {
+    fn from(token: &str) -> Self {
+        Self(token.to_owned())
+    }
+}
 
 /// Configuration supplied by the host application at startup.
 #[derive(Debug, Clone)]
@@ -18,8 +53,11 @@ pub struct ShipmapConfig {
     pub trusted_keys: Vec<TrustedKey>,
     /// App-scoped directory for SDK state and downloads.
     pub data_dir: PathBuf,
-    /// Public channel to join at registration; `None` uses the default.
+    /// Public channel to join at registration; `None` uses the default (or
+    /// the enrollment token's channel).
     pub channel: Option<String>,
+    /// Enrollment token for a private channel, used only at registration.
+    pub enrollment_token: Option<EnrollmentToken>,
     /// Allow plain HTTP for `localhost`/loopback endpoints (development only).
     pub allow_insecure_loopback: bool,
     pub connect_timeout: Duration,
@@ -58,6 +96,7 @@ impl ShipmapConfig {
             trusted_keys,
             data_dir: data_dir.into(),
             channel: None,
+            enrollment_token: None,
             allow_insecure_loopback: false,
             connect_timeout: Duration::from_secs(5),
             request_timeout: Duration::from_secs(15),

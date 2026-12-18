@@ -98,9 +98,10 @@ publish, promote, revoke), manual rollouts and the public client protocol
 
 - Installation registration is public. It is rate limited per client IP and
   application, can be disabled per application, and can only join the default
-  or a public channel; private channels require admin assignment. There is no
-  per-application quota yet, and an attacker with many IPs can still create
-  installations.
+  or a public channel; private channels require admin assignment or an
+  enrollment token (see "Enrollment and registration quota controls"). A
+  per-application daily quota bounds how many installations an attacker with
+  many IPs can create.
 - Installation credentials (`smi_…`) are scoped to one installation, stored
   hashed, accepted only on `/v1/client` routes and never on administrative or
   release routes. They are not proof of a trusted device.
@@ -260,6 +261,39 @@ publish, promote, revoke), manual rollouts and the public client protocol
 - Residual: an invitation link is valid for 7 days; anyone who receives a
   forwarded invitation can activate the account first. The owner or admin can
   remove the member or issue a new token.
+
+## Enrollment and registration quota controls and residual risks (ADR 0016)
+
+- Enrollment tokens (`sme_…`) carry 256 bits of secret, are shown once, stored
+  as SHA-256 hashes and compared in constant time. Only owners and admins
+  (`credentials.manage`, user sessions; never API keys) create, list and
+  revoke them, each route resolves the tenant through the token's application,
+  and creation and revocation are audited without the secret.
+- A token is bound to one application and one private channel. Registration
+  rejects malformed, unknown, revoked, expired, used-up and other
+  applications' tokens with the same 403 `invalid_enrollment_token`, so a
+  holder cannot learn more about a token than they already know. It is not a
+  bearer credential on any route, cannot name another channel, and does not
+  bypass `registrationEnabled`, the per-IP limit or the quota.
+- The use limit is enforced by one conditional `UPDATE` in the registration
+  transaction and a database check (`use_count <= max_uses`), so concurrent
+  registrations cannot exceed it.
+- Registration is capped per application per 24 hours
+  (`REGISTRATION_QUOTA_PER_APPLICATION_PER_DAY`) after validation, so invalid
+  requests spend only the per-IP limit. 429 responses carry `Retry-After`; the
+  SDK persists the retry time (capped at 30 hours) and makes no registration
+  request before it.
+- Offer records are written only by the server from its own selection result;
+  clients cannot create, alter or inflate them, and they feed only the funnel
+  metric, never rollout gates or security decisions.
+- Residual: a token compiled into a distributed build can be extracted by
+  anyone who has the build. Expiry, use limits and revocation bound the
+  damage; installations it already enrolled stay in the private channel until
+  an admin moves or deletes them.
+- Residual: an attacker with many IPs can use up an application's daily
+  quota and delay genuine new installations for up to a day (existing
+  installations are unaffected). Operators can raise the quota; enrollment
+  tokens count toward it as well.
 
 ## Residual risks (known from the handover)
 

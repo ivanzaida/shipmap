@@ -17,7 +17,7 @@ pub mod state;
 mod time;
 
 pub use client::{LaunchReport, ShipmapClient, UpdateCheck, UpdateOffer};
-pub use config::ShipmapConfig;
+pub use config::{EnrollmentToken, ShipmapConfig};
 pub use context::UpdateContext;
 pub use credential::CredentialStorage;
 pub use error::SdkError;

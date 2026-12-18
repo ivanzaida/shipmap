@@ -6,6 +6,7 @@ import { AuthSessionEntity } from './auth-session.entity';
 import { ChannelReleaseEntity } from './channel-release.entity';
 import { ChannelEntity } from './channel.entity';
 import { EmailMessageEntity } from './email-message.entity';
+import { EnrollmentTokenEntity } from './enrollment-token.entity';
 import { InstallationEntity } from './installation.entity';
 import { MembershipEntity } from './membership.entity';
 import { OrganizationEntity } from './organization.entity';
@@ -17,6 +18,7 @@ import { RolloutDecisionEntity } from './rollout-decision.entity';
 import { RolloutEntity } from './rollout.entity';
 import { SigningKeyEntity } from './signing-key.entity';
 import { UpdateAttemptEntity } from './update-attempt.entity';
+import { UpdateOfferEntity } from './update-offer.entity';
 import { SystemBootstrapEntity } from './system-bootstrap.entity';
 import { UserEntity } from './user.entity';
 import { IncomingWebhookEntity } from './incoming-webhook.entity';
@@ -24,6 +26,8 @@ import { WebhookDeliveryEntity } from './webhook-delivery.entity';
 import { WebhookEndpointEntity } from './webhook-endpoint.entity';
 
 export {
+  EnrollmentTokenEntity,
+  UpdateOfferEntity,
   NotificationPreferenceEntity,
   EmailMessageEntity,
   IncomingWebhookEntity,
@@ -63,6 +67,8 @@ export type { EmailMessageStatus } from './email-message.entity';
 export type { IncomingEventType, IncomingWebhookResult } from './incoming-webhook.entity';
 
 export const ENTITIES = [
+  EnrollmentTokenEntity,
+  UpdateOfferEntity,
   NotificationPreferenceEntity,
   EmailMessageEntity,
   IncomingWebhookEntity,

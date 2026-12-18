@@ -13,6 +13,7 @@ export * from './selection';
 export * from './telemetry';
 export * from './versions';
 export * from './webhooks';
+export * from './enrollment';
 export * from './email';
 export * from './email-templates';
 export * from './alerts';

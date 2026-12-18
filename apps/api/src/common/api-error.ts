@@ -10,6 +10,8 @@ export class ApiError extends HttpException {
     readonly code: string,
     message: string,
     readonly details?: unknown,
+    /** Sent as `Retry-After` (seconds) with 429 responses. */
+    readonly retryAfterSeconds?: number,
   ) {
     super(message, status);
   }
@@ -45,7 +47,11 @@ export class ApiError extends HttpException {
     return new ApiError(HttpStatus.UNPROCESSABLE_ENTITY, code, message, details);
   }
 
-  static rateLimited(code = 'rate_limited', message = 'Too many attempts'): ApiError {
-    return new ApiError(HttpStatus.TOO_MANY_REQUESTS, code, message);
+  static rateLimited(
+    code = 'rate_limited',
+    message = 'Too many attempts',
+    retryAfterSeconds?: number,
+  ): ApiError {
+    return new ApiError(HttpStatus.TOO_MANY_REQUESTS, code, message, undefined, retryAfterSeconds);
   }
 }
