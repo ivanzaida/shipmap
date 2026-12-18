@@ -73,6 +73,7 @@ export class SigningKeysService {
         );
         await this.audit.record(manager, {
           organizationId: application.organizationId,
+          applicationId: application.id,
           actor: { type: 'user', id: actor.principal.userId },
           action: 'signing_key.registered',
           resourceType: 'signing_key',
@@ -117,6 +118,7 @@ export class SigningKeysService {
       if (result.affected === 1) {
         await this.audit.record(manager, {
           organizationId: application.organizationId,
+          applicationId: application.id,
           actor: { type: 'user', id: actor.principal.userId },
           action: 'signing_key.revoked',
           resourceType: 'signing_key',

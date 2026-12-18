@@ -57,6 +57,8 @@ export const RolloutSchema = z.object({
   endReason: z.string().nullable(),
   /** Null for manual rollouts. */
   policy: RolloutPolicySchema.nullable(),
+  /** Starts at 1; each policy edit adds one (ADR 0020). */
+  policyVersion: z.number().int().min(1),
   currentStage: z.number().int().nullable(),
   stageEnteredAt: z.iso.datetime().nullable(),
   nextEvaluationAt: z.iso.datetime().nullable(),
@@ -86,6 +88,21 @@ export const AdvanceRolloutRequestSchema = z.object({
   reason: z.string().trim().min(1).max(500).optional(),
 });
 export type AdvanceRolloutRequest = z.infer<typeof AdvanceRolloutRequestSchema>;
+
+/**
+ * Replaces the remaining policy of a running or paused automatic rollout
+ * (ADR 0020). Stages before the current one must stay as they are and the
+ * current stage keeps its target; its duration and everything later may
+ * change. `expectedPolicyVersion` is the version the editor saw.
+ */
+export const EditRolloutPolicyRequestSchema = z
+  .object({
+    policy: RolloutPolicySchema,
+    expectedPolicyVersion: z.number().int().min(1),
+    reason: z.string().trim().min(1).max(500).optional(),
+  })
+  .strict();
+export type EditRolloutPolicyRequest = z.infer<typeof EditRolloutPolicyRequestSchema>;
 
 export const EndRolloutRequestSchema = z.object({
   reason: z.string().trim().min(1).max(500).optional(),
@@ -136,12 +153,15 @@ export const RolloutDecisionSchema = z.object({
     'manual_advance',
     'cancelled',
     'revoked',
+    'policy_edited',
   ]),
   reason: z.string().nullable(),
   fromStage: z.number().int().nullable(),
   toStage: z.number().int().nullable(),
   fromBps: z.number().int(),
   toBps: z.number().int(),
+  /** The policy version the decision was taken under (after the change, for an edit). */
+  policyVersion: z.number().int().min(1),
   details: z.record(z.string(), z.unknown()),
 });
 export type RolloutDecision = z.infer<typeof RolloutDecisionSchema>;

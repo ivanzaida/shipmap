@@ -11,6 +11,61 @@ Everything passes against real PostgreSQL and RustFS; the automatic rollout
 path was additionally exercised end to end with the real worker and checked
 in a browser. Remaining gaps are listed under "Not verified / known gaps".
 
+## Completed after M6: editing rollout policies and audit filters (ADR 0020)
+
+- **Rollout policy edits:** `PUT /v1/rollouts/:id/policy` (owners and admins,
+  user sessions only) replaces the remaining policy of a running or paused
+  automatic rollout: passed stages stay identical, the current stage keeps its
+  target but its duration may be shortened or extended (still from when it was
+  entered), later stages and the health gates may change within
+  `validatePolicy`. Rules live in the pure `checkPolicyEdit`; the service
+  locks channel → release → rollout like `runDueRollouts`. Optimistic
+  concurrency through `policyVersion` (now on every rollout and decision):
+  `expectedPolicyVersion` must match, else 409 `policy_version_conflict`.
+  Other refusals: 409 `passed_stage_changed`, `current_stage_target_changed`,
+  `policy_unchanged`, `rollout_not_active`, `rollout_not_started`,
+  `rollout_not_automatic`; 400 for invalid policies. Each edit records a
+  `policy_edited` decision (both policies in its details), an audit entry
+  `rollout.policy_edited` and an outbox event `rollout.policy_edited`
+  (subscribable webhook event; no new alert kind).
+- **Database:** migration `EditableRolloutPolicyAndAuditApplication1798100000000`
+  rewrites `shipmap_rollouts_guard()` to allow only such edits (version + 1,
+  same status, stage, percentage and stage start, passed stages and the live
+  target unchanged) and adds `policy_edited` to the decision constraint.
+- **Audit filters:** `GET /v1/organizations/:orgId/audit` gains
+  `applicationId`, `from` (inclusive) and `to` (exclusive), ISO 8601 with Z or
+  an offset, `from` before `to`; no maximum range (the existing
+  `(organization_id, created_at, id)` index serves it). Entries gain a
+  nullable `application_id` column, written explicitly by every audit call
+  (`AuditEntryInput.applicationId` is required) and backfilled by the same
+  migration from the entry's resource, or its recorded application or
+  channel, only when that application belongs to the entry's organization;
+  new partial index `(organization_id, application_id, created_at DESC, id
+DESC)`. Another organization's application ID matches nothing. Entries now
+  return `applicationId`.
+- **Tests:** domain `policy-edit.test.ts` (14); `m20.integration.test.ts`
+  (12) against PostgreSQL + RustFS: extend/shorten and replace stages with the
+  scheduler following the new policy, history/audit/outbox with actors, gates
+  of a paused rollout, every refusal, roles and API keys, cross-tenant 404s,
+  two concurrent editors (one 409), an edit racing a scheduler tick (both
+  orders end consistent), the database guard by direct SQL, application and
+  time filters with paging, and the backfill reproducing what the API wrote.
+  The route is in the M3 cross-tenant probe list; the audit `applicationId`
+  probe is in M1's.
+- **Dashboard (not done, needs a design):** on the Channels rollout card, an
+  "Edit plan" action for owners and admins on running and paused staged
+  rollouts: the stage editor with passed stages read-only, the current stage's
+  target locked and its duration editable, the gate fields, an optional
+  reason, the `policyVersion` sent back and a reload prompt on 409; the
+  decision history already lists `policy edited`. On the Audit log page, an
+  application picker and a date range sent as `applicationId` / `from` / `to`,
+  and the entry's application taken from `applicationId` instead of guessing
+  from details.
+- Not verified: the dashboard (no UI change beyond the decision label); the
+  backfill on a large production audit table (one `UPDATE` with per-row
+  lookups); entries about rows deleted before the migration (e.g. a deleted
+  installation) keep a null application unless their details named one.
+
 ## Completed after M6: macOS updater adapters (ADR 0013)
 
 - **`MacAppBundleAdapter`** (`zip`, `app-tar-gz`): reads the installed
@@ -246,7 +301,7 @@ in a browser. Remaining gaps are listed under "Not verified / known gaps".
   request, actor and resource IDs, Everything by … and History of this …
   filters as chips, Who / Area / Action menus (actions grouped by area), Copy
   as JSON, and Load more. Filtering by application or time range is proposed
-  in the design and needs API changes.
+  in the design; the API supports it (ADR 0020), the page does not use it yet.
 - Sign-in matches its design (Sign in, Reset your password, Check your email,
   Set a new password, activation from an invitation link or a pasted token;
   see the email section below). The dashboard has no
@@ -963,9 +1018,9 @@ Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
   password reset while email is off; no session listing (only "sign out other
   sessions").
 - Deletion: organizations, applications and channels cannot be deleted.
-- Rollouts: a policy cannot be edited after start (cancel and start a new
-  rollout); the scheduler polls (default 60 s) instead of using delayed jobs,
-  which is enough at MVP scale.
+- Rollouts: the scheduler polls (default 60 s) instead of using delayed jobs,
+  which is enough at MVP scale. Policy edits after start exist in the API
+  (ADR 0020) but not yet in the dashboard.
 - Installations: private channels have no scoped enrollment tokens (only
   admin assignment); registration has a per-IP rate limit but no
   per-application cap.
@@ -975,8 +1030,8 @@ Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
 - Artifacts: finalize hashes the artifact inside the API request (fine for the
   4 GiB default bound; a worker job would suit very large files). There is no
   TUF-style metadata freshness (ADR 0004).
-- Audit log: filtering by application or time range (proposed in the design)
-  needs API changes.
+- Audit log: filtering by application or time range exists in the API
+  (ADR 0020) but the dashboard does not offer it yet.
 
 **Accepted behavior to keep in mind**
 
@@ -1017,6 +1072,8 @@ Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
   password-changed emails with tokens in the URL fragment, and alerts as a
   fan-out of existing events to subscribed members. With email off nothing
   changes.
+- Editing a started rollout's policy (future stages and gates only, versioned)
+  and audit entries by application: ADR 0020.
 - Signed manifest v1 format: ADR 0009. Rust verification uses `ed25519-dalek`
   2.x rather than the just-released 3.0 to stay on the widely reviewed API.
 - Artifact objects are written once to random, never-reused keys; finalize

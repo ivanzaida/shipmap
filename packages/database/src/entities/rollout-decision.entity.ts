@@ -9,7 +9,8 @@ export type RolloutDecisionKind =
   | 'resumed'
   | 'manual_advance'
   | 'cancelled'
-  | 'revoked';
+  | 'revoked'
+  | 'policy_edited';
 
 /** Append-only history of rollout decisions, by the scheduler or a person. */
 @Entity({ name: 'rollout_decisions' })

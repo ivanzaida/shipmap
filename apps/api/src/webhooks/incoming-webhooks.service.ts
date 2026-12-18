@@ -255,6 +255,7 @@ export class IncomingWebhooksService {
   ): Promise<void> {
     await this.audit.record(manager, {
       organizationId: webhook.organizationId,
+      applicationId: webhook.applicationId,
       actor: { type: 'user', id: actor.principal.userId },
       action,
       resourceType: 'incoming_webhook',

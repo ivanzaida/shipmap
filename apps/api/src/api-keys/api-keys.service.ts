@@ -77,6 +77,7 @@ export class ApiKeysService {
       );
       await this.audit.record(manager, {
         organizationId: application.organizationId,
+        applicationId: application.id,
         actor: { type: 'user', id: actor.principal.userId },
         action: 'api_key.created',
         resourceType: 'api_key',
@@ -115,6 +116,7 @@ export class ApiKeysService {
       }
       await this.audit.record(manager, {
         organizationId: apiKey.organizationId,
+        applicationId: apiKey.applicationId,
         actor: { type: 'user', id: actor.principal.userId },
         action: 'api_key.revoked',
         resourceType: 'api_key',

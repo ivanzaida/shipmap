@@ -62,7 +62,10 @@ export class RolloutEntity {
   @Column({ name: 'end_reason', type: 'varchar', length: 500, nullable: true })
   endReason!: string | null;
 
-  /** Automatic rollout policy (HANDOVER §8); null for manual rollouts. Immutable. */
+  /**
+   * Automatic rollout policy (HANDOVER §8); null for manual rollouts. Only its
+   * future can be edited, bumping `policyVersion` (ADR 0020).
+   */
   @Column({ type: 'jsonb', nullable: true })
   policy!: unknown;
 

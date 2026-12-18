@@ -131,6 +131,7 @@ export class MembersService {
       );
       await this.audit.record(manager, {
         organizationId,
+        applicationId: null,
         actor: { type: 'user', id: actor.principal.userId },
         action: 'member.added',
         resourceType: 'membership',
@@ -207,6 +208,7 @@ export class MembersService {
       const saved = await manager.save(membership);
       await this.audit.record(manager, {
         organizationId,
+        applicationId: null,
         actor: { type: 'user', id: actor.principal.userId },
         action: 'member.role_changed',
         resourceType: 'membership',
@@ -280,6 +282,7 @@ export class MembersService {
       const saved = await manager.save(user);
       await this.audit.record(manager, {
         organizationId,
+        applicationId: null,
         actor: { type: 'user', id: actor.principal.userId },
         action: 'member.activation_reissued',
         resourceType: 'membership',
@@ -321,6 +324,7 @@ export class MembersService {
       await manager.delete(MembershipEntity, { id: membership.id });
       await this.audit.record(manager, {
         organizationId,
+        applicationId: null,
         actor: { type: 'user', id: actor.principal.userId },
         action: 'member.removed',
         resourceType: 'membership',

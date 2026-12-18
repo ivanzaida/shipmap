@@ -537,10 +537,31 @@ paths:
     get:
       operationId: listAuditEntries
       summary: Audit history, newest first (audit.read)
-      description: Optional filters are combined with AND and match exactly.
+      description: >-
+        Optional filters are combined with AND; all but the time range match
+        exactly. applicationId matches entries about one application of this
+        organization (another organization's application matches nothing).
+        from is inclusive, to exclusive; from must be before to (400 otherwise).
+        The cursor stays valid with the same filters.
       parameters:
         - { $ref: '#/components/parameters/Limit' }
         - { $ref: '#/components/parameters/Cursor' }
+        - {
+            name: applicationId,
+            in: query,
+            required: false,
+            schema: { type: string, format: uuid },
+          }
+        - name: from
+          in: query
+          required: false
+          description: Inclusive start, ISO 8601 with Z or an offset.
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          required: false
+          description: Exclusive end, ISO 8601 with Z or an offset.
+          schema: { type: string, format: date-time }
         - name: action
           in: query
           required: false
@@ -1280,6 +1301,39 @@ paths:
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
+  /v1/rollouts/{rolloutId}/policy:
+    parameters: [{ $ref: '#/components/parameters/RolloutId' }]
+    put:
+      operationId: editRolloutPolicy
+      summary: Replace the remaining policy of a running or paused automatic rollout (owner/admin, user session)
+      description: >-
+        ADR 0020. Stages before the current one must stay identical and the
+        current stage keeps its target; its duration (measured from when the
+        stage was entered) and every later stage and the health gates may
+        change, within the usual policy rules. expectedPolicyVersion must be
+        the rollout's current policyVersion; a successful edit adds one,
+        re-times a running rollout and records a policy_edited decision, an
+        audit entry and a rollout.policy_edited event.
+        400 validation_failed for an invalid policy. 409 policy_version_conflict,
+        passed_stage_changed, current_stage_target_changed (details carry the
+        current policyVersion and currentStage), policy_unchanged,
+        rollout_not_active (completed, cancelled, revoked), rollout_not_started
+        (scheduled), rollout_not_automatic (fixed percentage).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EditRolloutPolicyRequest' }
+      responses:
+        '200':
+          description: Edited.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Rollout' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
   /v1/rollouts/{rolloutId}/cancel:
     parameters: [{ $ref: '#/components/parameters/RolloutId' }]
     post:
@@ -1765,6 +1819,7 @@ components:
         - rollout.completed
         - rollout.cancelled
         - rollout.revoked
+        - rollout.policy_edited
     WebhookEndpoint:
       type: object
       required: [id, applicationId, url, description, eventTypes, enabled, createdAt, updatedAt]
@@ -1937,6 +1992,7 @@ components:
           endedAt,
           endReason,
           policy,
+          policyVersion,
           currentStage,
           stageEnteredAt,
           nextEvaluationAt,
@@ -1959,6 +2015,8 @@ components:
         endedAt: { type: [string, 'null'], format: date-time }
         endReason: { type: [string, 'null'] }
         policy: { oneOf: [{ $ref: '#/components/schemas/RolloutPolicy' }, { type: 'null' }] }
+        policyVersion:
+          { type: integer, minimum: 1, description: Starts at 1; each policy edit adds one. }
         currentStage: { type: [integer, 'null'] }
         stageEnteredAt: { type: [string, 'null'], format: date-time }
         nextEvaluationAt: { type: [string, 'null'], format: date-time }
@@ -2035,6 +2093,7 @@ components:
           toStage,
           fromBps,
           toBps,
+          policyVersion,
           details,
         ]
       properties:
@@ -2057,6 +2116,7 @@ components:
                 manual_advance,
                 cancelled,
                 revoked,
+                policy_edited,
               ],
           }
         reason: { type: [string, 'null'] }
@@ -2064,13 +2124,35 @@ components:
         toStage: { type: [integer, 'null'] }
         fromBps: { type: integer }
         toBps: { type: integer }
-        details: { type: object, additionalProperties: true }
+        policyVersion:
+          {
+            type: integer,
+            minimum: 1,
+            description: Policy version in force (after the change,
+            for policy_edited).,
+          }
+        details:
+          {
+            type: object,
+            additionalProperties: true,
+            description: For policy_edited,
+            previousPolicyVersion,
+            previousPolicy and policy.,
+          }
     RolloutDecisionPage:
       type: object
       required: [items, nextCursor]
       properties:
         items: { type: array, items: { $ref: '#/components/schemas/RolloutDecision' } }
         nextCursor: { type: [string, 'null'] }
+    EditRolloutPolicyRequest:
+      type: object
+      additionalProperties: false
+      required: [policy, expectedPolicyVersion]
+      properties:
+        policy: { $ref: '#/components/schemas/RolloutPolicy' }
+        expectedPolicyVersion: { type: integer, minimum: 1 }
+        reason: { type: string, minLength: 1, maxLength: 500 }
     AdvanceRolloutRequest:
       type: object
       required: [percentageBps]
@@ -2630,11 +2712,28 @@ components:
     AuditEntry:
       type: object
       required:
-        [id, actorType, actorId, action, resourceType, resourceId, requestId, details, createdAt]
+        [
+          id,
+          actorType,
+          actorId,
+          applicationId,
+          action,
+          resourceType,
+          resourceId,
+          requestId,
+          details,
+          createdAt,
+        ]
       properties:
         id: { type: string, format: uuid }
         actorType: { type: string, enum: [user, api_key, system, incoming_webhook] }
         actorId: { type: [string, 'null'], format: uuid }
+        applicationId:
+          {
+            type: [string, 'null'],
+            format: uuid,
+            description: The application the entry concerns; null for organization-level entries.,
+          }
         action: { type: string }
         resourceType: { type: string }
         resourceId: { type: [string, 'null'], format: uuid }

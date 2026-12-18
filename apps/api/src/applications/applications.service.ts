@@ -76,6 +76,7 @@ export class ApplicationsService {
         const saved = await manager.save(application);
         await this.audit.record(manager, {
           organizationId,
+          applicationId: saved.id,
           actor: { type: 'user', id: actor.principal.userId },
           action: 'application.created',
           resourceType: 'application',
@@ -149,6 +150,7 @@ export class ApplicationsService {
       const saved = await manager.save(application);
       await this.audit.record(manager, {
         organizationId: application.organizationId,
+        applicationId: application.id,
         actor: { type: 'user', id: actor.principal.userId },
         action: 'application.updated',
         resourceType: 'application',
@@ -211,6 +213,7 @@ export class ApplicationsService {
         );
         await this.audit.record(manager, {
           organizationId: application.organizationId,
+          applicationId: application.id,
           actor: { type: 'user', id: actor.principal.userId },
           action: 'channel.created',
           resourceType: 'channel',
@@ -255,6 +258,7 @@ export class ApplicationsService {
       const saved = await manager.save(channel);
       await this.audit.record(manager, {
         organizationId: application.organizationId,
+        applicationId: application.id,
         actor: { type: 'user', id: actor.principal.userId },
         action: 'channel.updated',
         resourceType: 'channel',

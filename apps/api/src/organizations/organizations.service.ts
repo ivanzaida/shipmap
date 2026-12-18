@@ -100,6 +100,7 @@ export class OrganizationsService {
         });
         await this.audit.record(manager, {
           organizationId: organization.id,
+          applicationId: null,
           actor: { type: 'user', id: actor.principal.userId },
           action: 'organization.created',
           resourceType: 'organization',
@@ -143,6 +144,7 @@ export class OrganizationsService {
       const saved = await manager.save(organization);
       await this.audit.record(manager, {
         organizationId,
+        applicationId: null,
         actor: { type: 'user', id: actor.principal.userId },
         action: 'organization.updated',
         resourceType: 'organization',

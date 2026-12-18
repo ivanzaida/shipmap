@@ -772,6 +772,10 @@ describeIntegration('M3 client protocol and manual rollouts (HTTP + PostgreSQL +
           intruder.post(`/v1/rollouts/${rolloutId}/resume`),
           intruder.post(`/v1/rollouts/${rolloutId}/advance`, { percentageBps: 10000 }),
           intruder.post(`/v1/rollouts/${rolloutId}/cancel`, {}),
+          intruder.put(`/v1/rollouts/${rolloutId}/policy`, {
+            policy: { stages: [{ targetBps: 10000, minimumDurationSeconds: 0 }] },
+            expectedPolicyVersion: 1,
+          }),
         ];
         for (const probe of probes) {
           const response = await probe;

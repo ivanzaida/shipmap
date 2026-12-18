@@ -289,6 +289,10 @@ describeIntegration('M1 identity, tenancy and access control (HTTP + PostgreSQL)
         ],
         ['POST revoke key', () => as(bob).post(`/v1/api-keys/${apiKeyA}/revoke`)],
         ['GET audit', () => as(bob).get(`/v1/organizations/${orgA}/audit`)],
+        [
+          'GET audit of an app',
+          () => as(bob).get(`/v1/organizations/${orgA}/audit?applicationId=${appA}`),
+        ],
       ];
       for (const [label, probe] of probes) {
         const response = await probe();

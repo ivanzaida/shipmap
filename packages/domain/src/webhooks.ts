@@ -17,6 +17,7 @@ export const WEBHOOK_EVENT_TYPES = [
   'rollout.completed',
   'rollout.cancelled',
   'rollout.revoked',
+  'rollout.policy_edited',
 ] as const;
 export type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];
 
@@ -32,7 +33,8 @@ export type RolloutDecisionName =
   | 'resumed'
   | 'manual_advance'
   | 'cancelled'
-  | 'revoked';
+  | 'revoked'
+  | 'policy_edited';
 
 /**
  * The event a rollout decision produces. `held` repeats every few minutes
@@ -58,6 +60,8 @@ export function eventTypeForDecision(
       return 'rollout.cancelled';
     case 'revoked':
       return 'rollout.revoked';
+    case 'policy_edited':
+      return 'rollout.policy_edited';
     case 'held':
       return null;
   }

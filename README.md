@@ -213,6 +213,16 @@ and pauses when the failure rate exceeds the threshold. Every decision is in
 rollouts can be paused, resumed and cancelled. Omit `healthGates` for a
 time-only rollout.
 
+Owners and admins can change the rest of a running or paused staged rollout
+without cancelling it (ADR 0020): `PUT /v1/rollouts/:id/policy` with the new
+`policy`, the `expectedPolicyVersion` they edited (each rollout returns its
+`policyVersion`) and an optional `reason`. Stages already passed stay as they
+were and the current stage keeps its percentage, but its duration (counted
+from when it began), every later stage and the health gates may change. A
+stale version answers 409 `policy_version_conflict`, so two people never
+overwrite each other's edit; each edit is a `policy_edited` decision, an audit
+entry and a `rollout.policy_edited` event.
+
 ## Dashboard and metrics (M5)
 
 `npm run dev` serves the dashboard at <http://localhost:5173>; sign in with a
@@ -250,6 +260,9 @@ authority):
   the baseline release from the channel.
 - **Audit and installations:** exact-match filters (`action`, `actorType`,
   `actorId`, `resourceType`, `resourceId`; `platform`, `channelId`, `version`).
+  The audit API also filters by `applicationId` and a time range (`from`
+  inclusive, `to` exclusive, ISO 8601); every entry carries its
+  `applicationId` (null for organization-level changes).
 
 The SDK reports only the built-in update lifecycle (download, verification,
 install, next-launch outcome) to `POST /v1/client/update-attempts`; set
@@ -271,7 +284,7 @@ Shipmap does not collect crashes. It helps the crash tool you already run:
 - **Learn about releases (Events):** register outbound webhooks per application with
   `POST /v1/applications/:appId/webhooks` (owner or admin). Events:
   `release.published|revoked|withdrawn` and
-  `rollout.started|scheduled|advanced|paused|resumed|completed|cancelled|revoked`.
+  `rollout.started|scheduled|advanced|paused|resumed|completed|cancelled|revoked|policy_edited`.
   Each delivery is signed with `Shipmap-Signature: t=<unix>,v1=<hex
 HMAC-SHA256(secret, "<t>.<body>")>`; verify it and reject timestamps older
   than five minutes. The secret is shown once; rotate it with

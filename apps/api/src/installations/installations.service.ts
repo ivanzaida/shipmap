@@ -203,6 +203,7 @@ export class InstallationsService {
       const saved = await manager.save(installation);
       await this.audit.record(manager, {
         organizationId: application.organizationId,
+        applicationId: application.id,
         actor: { type: 'user', id: actor.principal.userId },
         action: 'installation.channel_assigned',
         resourceType: 'installation',
@@ -231,6 +232,7 @@ export class InstallationsService {
       await manager.delete(InstallationEntity, { id: installation.id });
       await this.audit.record(manager, {
         organizationId: application.organizationId,
+        applicationId: application.id,
         actor: { type: 'user', id: actor.principal.userId },
         action: 'installation.deleted',
         resourceType: 'installation',

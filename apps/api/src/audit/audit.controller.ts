@@ -37,7 +37,14 @@ export class AuditController {
     if (cursor) {
       builder.andWhere('(l.created_at, l.id) < (:t, :i)', { t: cursor.createdAt, i: cursor.id });
     }
-    const filters: [keyof Omit<AuditQuery, 'limit' | 'cursor'>, string][] = [
+    if (query.from !== undefined) {
+      builder.andWhere('l.created_at >= :from', { from: new Date(query.from) });
+    }
+    if (query.to !== undefined) {
+      builder.andWhere('l.created_at < :to', { to: new Date(query.to) });
+    }
+    const filters: [keyof Omit<AuditQuery, 'limit' | 'cursor' | 'from' | 'to'>, string][] = [
+      ['applicationId', 'l.application_id'],
       ['action', 'l.action'],
       ['actorType', 'l.actor_type'],
       ['actorId', 'l.actor_id'],

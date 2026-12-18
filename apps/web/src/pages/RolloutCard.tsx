@@ -526,6 +526,7 @@ const DECISION_COLOR: Record<RolloutDecision['decision'], string> = {
   resumed: tokens.accent,
   cancelled: tokens.textSecondary,
   revoked: tokens.danger,
+  policy_edited: tokens.ink,
 };
 
 const DECISION_LABEL: Record<RolloutDecision['decision'], string> = {
@@ -538,6 +539,7 @@ const DECISION_LABEL: Record<RolloutDecision['decision'], string> = {
   resumed: 'resumed',
   cancelled: 'cancelled',
   revoked: 'revoked',
+  policy_edited: 'policy edited',
 };
 
 /** Human-readable detail line for a decision. */
