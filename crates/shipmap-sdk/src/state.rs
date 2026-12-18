@@ -3,6 +3,7 @@
 
 use crate::error::SdkError;
 use serde::{Deserialize, Serialize};
+use shipmap_updater::HeadFloor;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -98,6 +99,20 @@ pub struct SdkState {
     /// Consecutive refused registrations, for backoff without `Retry-After`.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub registration_refusals: u32,
+    /// Newest channel head accepted, for the pinned freshness key set and
+    /// channel it records (ADR 0021). Only ever advanced from signed data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_floor: Option<HeadFloor>,
+    /// The channel for which a valid head was accepted at least once; a later
+    /// answer without a head is then `head_missing`, even when monitoring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_seen_channel: Option<String>,
+    /// When a valid head was last accepted (Unix seconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_valid_head_at_unix: Option<u64>,
+    /// The highest version listed in the last valid head.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newest_version_in_head: Option<String>,
 }
 
 fn is_zero(value: &u32) -> bool {

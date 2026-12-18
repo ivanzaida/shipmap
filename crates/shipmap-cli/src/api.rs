@@ -55,6 +55,17 @@ impl Api {
         Self::parse(response).await
     }
 
+    pub async fn put(&self, path: &str, body: &Value) -> Result<Value, CliError> {
+        let response = self
+            .http
+            .put(format!("{}{path}", self.base))
+            .bearer_auth(&self.api_key)
+            .json(body)
+            .send()
+            .await?;
+        Self::parse(response).await
+    }
+
     pub async fn post(&self, path: &str, body: &Value) -> Result<Value, CliError> {
         let response = self
             .http

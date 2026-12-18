@@ -1,5 +1,6 @@
 //! Errors for update verification, download and installation.
 
+use crate::head::HeadError;
 use crate::manifest::ManifestError;
 
 /// Why an update offer or artifact was rejected. Every variant means the bytes
@@ -10,6 +11,9 @@ pub enum UpdateError {
     UntrustedKey,
     #[error("manifest verification failed: {0:?}")]
     Manifest(ManifestError),
+    /// The channel head refused the offer (ADR 0021).
+    #[error("channel head check failed: {0}")]
+    Head(HeadError),
     #[error("the manifest is for another application")]
     WrongApplication,
     #[error("the manifest does not match the offered release or version")]
@@ -34,6 +38,12 @@ pub enum UpdateError {
     HttpStatus(u16),
     #[error("i/o error: {0}")]
     Io(#[from] std::io::Error),
+}
+
+impl From<HeadError> for UpdateError {
+    fn from(error: HeadError) -> Self {
+        UpdateError::Head(error)
+    }
 }
 
 impl From<ManifestError> for UpdateError {

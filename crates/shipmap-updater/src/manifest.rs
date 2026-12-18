@@ -49,34 +49,82 @@ pub fn verify_manifest(
     manifest: &[u8],
     signature: &str,
 ) -> Result<(), ManifestError> {
+    verify_signature(public_key, manifest, signature)?;
+    check_canonical(manifest)
+}
+
+/// Strict Ed25519 verification of `signature` (unpadded base64url, 64 bytes)
+/// over the exact `bytes`. Shared by manifests and channel heads (ADR 0021).
+pub(crate) fn verify_signature(
+    public_key: &[u8; 32],
+    bytes: &[u8],
+    signature: &str,
+) -> Result<(), ManifestError> {
     let key = VerifyingKey::from_bytes(public_key).map_err(|_| ManifestError::InvalidPublicKey)?;
     let signature_bytes: [u8; 64] = URL_SAFE_NO_PAD
         .decode(signature)
         .map_err(|_| ManifestError::SignatureInvalid)?
         .try_into()
         .map_err(|_| ManifestError::SignatureInvalid)?;
-    key.verify_strict(manifest, &Signature::from_bytes(&signature_bytes))
-        .map_err(|_| ManifestError::SignatureInvalid)?;
-    check_canonical(manifest)
+    key.verify_strict(bytes, &Signature::from_bytes(&signature_bytes))
+        .map_err(|_| ManifestError::SignatureInvalid)
+}
+
+/// Why bytes are not canonical JSON within the v1 value domain (ADR 0009),
+/// shared by manifests and channel heads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CanonicalProblem {
+    /// Not UTF-8 JSON.
+    NotJson,
+    /// JSON, but with floats, booleans, null, negative or unsafe integers, or
+    /// non-printable-ASCII strings.
+    OutsideDomain,
+    /// Valid, but not their own canonical serialization.
+    NonCanonical,
+}
+
+/// Parses bytes that must be canonical v1 JSON and returns the value.
+pub(crate) fn canonical_value(bytes: &[u8]) -> Result<serde_json::Value, CanonicalProblem> {
+    let text = std::str::from_utf8(bytes).map_err(|_| CanonicalProblem::NotJson)?;
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|_| CanonicalProblem::NotJson)?;
+    if !within_value_domain(&value) {
+        return Err(CanonicalProblem::OutsideDomain);
+    }
+    // serde_json's default map is a BTreeMap, so this serializes keys in
+    // sorted order with no whitespace. For printable-ASCII keys, byte order is
+    // the UTF-16 code-unit order RFC 8785 requires.
+    let canonical = serde_json::to_string(&value).map_err(|_| CanonicalProblem::NotJson)?;
+    if canonical == text {
+        Ok(value)
+    } else {
+        Err(CanonicalProblem::NonCanonical)
+    }
+}
+
+/// Canonical bytes of a value, or `None` if it is outside the v1 domain.
+pub(crate) fn canonical_bytes(value: &serde_json::Value) -> Option<Vec<u8>> {
+    if !within_value_domain(value) {
+        return None;
+    }
+    serde_json::to_string(value).ok().map(String::into_bytes)
+}
+
+/// Lowercase hex SHA-256.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Manifest v1 bytes must equal their canonical form: sorted keys, no
 /// whitespace, printable-ASCII strings and non-negative integers only.
 pub fn check_canonical(manifest: &[u8]) -> Result<(), ManifestError> {
-    let text = std::str::from_utf8(manifest).map_err(|_| ManifestError::InvalidManifest)?;
-    let value: serde_json::Value =
-        serde_json::from_str(text).map_err(|_| ManifestError::InvalidManifest)?;
-    if !within_value_domain(&value) {
-        return Err(ManifestError::InvalidManifest);
-    }
-    // serde_json's default map is a BTreeMap, so this serializes keys in
-    // sorted order with no whitespace. For printable-ASCII keys, byte order is
-    // the UTF-16 code-unit order RFC 8785 requires.
-    let canonical = serde_json::to_string(&value).map_err(|_| ManifestError::InvalidManifest)?;
-    if canonical == text {
-        Ok(())
-    } else {
-        Err(ManifestError::NonCanonicalManifest)
+    match canonical_value(manifest) {
+        Ok(_) => Ok(()),
+        Err(CanonicalProblem::NonCanonical) => Err(ManifestError::NonCanonicalManifest),
+        Err(_) => Err(ManifestError::InvalidManifest),
     }
 }
 
@@ -156,11 +204,7 @@ pub fn canonical_manifest_bytes(manifest: &ManifestV1) -> Result<Vec<u8>, Manife
         (&a.platform, &a.arch, &a.package_type).cmp(&(&b.platform, &b.arch, &b.package_type))
     });
     let value = serde_json::to_value(&sorted).map_err(|_| ManifestError::InvalidManifest)?;
-    if !within_value_domain(&value) {
-        return Err(ManifestError::InvalidManifest);
-    }
-    let text = serde_json::to_string(&value).map_err(|_| ManifestError::InvalidManifest)?;
-    Ok(text.into_bytes())
+    canonical_bytes(&value).ok_or(ManifestError::InvalidManifest)
 }
 
 #[cfg(test)]

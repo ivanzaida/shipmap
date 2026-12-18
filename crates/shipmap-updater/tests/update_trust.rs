@@ -90,6 +90,7 @@ fn policy<'a>(
         trusted_keys: keys,
         installed_version: installed,
         max_artifact_size: 1024 * 1024,
+        head: None,
     }
 }
 
@@ -800,4 +801,84 @@ fn builds_a_shell_free_msiexec_command() {
             "C:\\logs\\update.log"
         ]
     );
+}
+
+/// A head signed by `freshness` listing `releases` (ADR 0021).
+fn verified_head(
+    freshness: &SigningKey,
+    releases: Vec<shipmap_updater::head::HeadRelease>,
+) -> shipmap_updater::VerifiedHead {
+    use shipmap_updater::head::{canonical_head_bytes, HeadV1};
+    let document = canonical_head_bytes(&HeadV1 {
+        application_id: APP.into(),
+        channel: "stable".into(),
+        expires_at: "2027-01-01T00:00:00Z".into(),
+        issued_at: "2026-12-18T00:00:00Z".into(),
+        releases,
+        schema: "shipmap.head.v1".into(),
+        sequence: 1,
+    })
+    .expect("canonical head");
+    let envelope = shipmap_updater::HeadEnvelope {
+        signatures: vec![shipmap_updater::HeadSignature {
+            key_id: trusted(freshness).key_id().to_owned(),
+            signature: URL_SAFE_NO_PAD.encode(freshness.sign(&document).to_bytes()),
+        }],
+        document,
+    };
+    let keys = [trusted(freshness)];
+    shipmap_updater::verify_head(
+        &envelope,
+        &shipmap_updater::HeadContext {
+            application_id: APP,
+            channel: "stable",
+            freshness_keys: &keys,
+            floor: None,
+            system_now_unix: 1_797_724_800, // 2026-12-20
+        },
+    )
+    .expect("valid head")
+}
+
+#[test]
+fn a_head_requiring_policy_refuses_offers_the_head_does_not_list() {
+    let release_key = signing_key(1);
+    let freshness = signing_key(2);
+    let keys = [trusted(&release_key)];
+    let (t, installed) = (target(), Version::new(1, 0, 0));
+    let offered = offer(&release_key, &manifest("2.0.0", ARTIFACT));
+    let listed = |version: &str, digest: String| shipmap_updater::head::HeadRelease {
+        manifest_sha256: digest,
+        release_id: RELEASE.into(),
+        version: version.into(),
+    };
+
+    let head = verified_head(
+        &freshness,
+        vec![listed("2.0.0", sha256_hex(&offered.manifest))],
+    );
+    let mut with_head = policy(&keys, &t, &installed);
+    with_head.head = Some(&head);
+    assert!(verify_offer(&offered, &with_head).is_ok());
+
+    for head in [
+        verified_head(&freshness, vec![]),
+        verified_head(
+            &freshness,
+            vec![listed("2.0.0", sha256_hex(b"other manifest"))],
+        ),
+        verified_head(
+            &freshness,
+            vec![listed("2.0.1", sha256_hex(&offered.manifest))],
+        ),
+    ] {
+        let mut with_head = policy(&keys, &t, &installed);
+        with_head.head = Some(&head);
+        assert!(matches!(
+            verify_offer(&offered, &with_head),
+            Err(UpdateError::Head(
+                shipmap_updater::HeadError::OfferNotInHead
+            ))
+        ));
+    }
 }

@@ -5,13 +5,19 @@
 //! manifest with the publisher's own key and drives rollouts. It never builds,
 //! packages or modifies artifacts and never configures CI (ADR 0007).
 //!
+//! Channel heads (ADR 0021) are signed here too, with the publisher's
+//! `freshness` key, from manifests the CLI verified itself.
+//!
 //! Exit codes: 0 success, 2 usage, 3 rejected by Shipmap (HTTP 4xx, or an
-//! artifact rejected by verification), 4 server or network error (including
-//! verification that did not finish in time), 5 local file or key error.
+//! artifact rejected by verification) or refused locally because a server
+//! answer cannot be trusted or a head change needs `--allow-changes`, 4
+//! server or network error (including verification that did not finish in
+//! time), 5 local file or key error.
 
 mod api;
 mod artifacts;
 mod error;
+mod head;
 mod keys;
 mod wait;
 
@@ -24,6 +30,7 @@ use serde_json::{json, Value};
 use shipmap_updater::manifest::{
     canonical_manifest_bytes, ManifestArtifact, ManifestV1, MANIFEST_SCHEMA_V1,
 };
+use shipmap_updater::TrustedKey;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -83,6 +90,65 @@ enum Command {
     /// Rollouts.
     #[command(subcommand)]
     Rollout(RolloutCommand),
+    /// Signed channel heads (ADR 0021), signed with a freshness key.
+    #[command(subcommand)]
+    Head(HeadCommand),
+}
+
+/// Keys and validity for signing a channel head.
+#[derive(Debug, clap::Args)]
+struct HeadSigningArgs {
+    #[arg(long)]
+    app: String,
+    /// Channel slug.
+    #[arg(long)]
+    channel: String,
+    /// Freshness signing key file (registered with purpose `freshness`).
+    #[arg(long)]
+    key: PathBuf,
+    /// A second freshness key to sign with while rotating keys.
+    #[arg(long)]
+    also_key: Option<PathBuf>,
+    /// Base64url public key of a release key that signed listed manifests.
+    #[arg(long = "release-key", required = true)]
+    release_keys: Vec<String>,
+    /// Validity of the new head: 2 to 90 days (e.g. 14d, 36h).
+    #[arg(long, default_value = head::DEFAULT_VALIDITY)]
+    expires_in: String,
+    /// How often your job refreshes the head; warns when more than half the validity.
+    #[arg(long)]
+    refresh_interval: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+enum HeadCommand {
+    /// Show the channel's current head and whether it lists what the server permits.
+    Show {
+        #[arg(long)]
+        app: String,
+        #[arg(long)]
+        channel: String,
+    },
+    /// Sign a head listing every release the channel permits now. Each
+    /// manifest is fetched and verified with a --release-key first; the
+    /// sequence follows the current head verified with your freshness key.
+    Sign {
+        #[command(flatten)]
+        args: HeadSigningArgs,
+        /// Use this sequence instead of current + 1 (e.g. after losing the
+        /// freshness key that signed the current head).
+        #[arg(long)]
+        sequence: Option<u64>,
+    },
+    /// Cron-safe re-signing: keeps the previous head's releases, drops those
+    /// no longer permitted and adds only releases newer than all listed.
+    Refresh {
+        #[command(flatten)]
+        args: HeadSigningArgs,
+        /// Also accept other changes (e.g. re-listing an older release).
+        #[arg(long)]
+        allow_changes: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -134,6 +200,23 @@ enum ReleaseCommand {
         artifacts: Vec<String>,
         #[command(flatten)]
         wait: WaitArgs,
+        /// After publishing, promote the release to --channel and sign that
+        /// channel's head with --freshness-key (ADR 0021).
+        #[arg(long, requires_all = ["channel", "freshness_key"])]
+        sign_head: bool,
+        /// Channel slug for --sign-head.
+        #[arg(long)]
+        channel: Option<String>,
+        /// Freshness signing key file for --sign-head.
+        #[arg(long)]
+        freshness_key: Option<PathBuf>,
+        /// Base64url public keys of other release keys that signed releases
+        /// still listed in the head.
+        #[arg(long = "release-public-key")]
+        release_public_keys: Vec<String>,
+        /// Validity of the signed head.
+        #[arg(long, default_value = head::DEFAULT_VALIDITY)]
+        head_expires_in: String,
     },
     /// Globally revoke a published release.
     Revoke {
@@ -259,10 +342,30 @@ async fn run(cli: &Cli) -> Result<Value, CliError> {
             signing_key,
             artifacts,
             wait,
+            sign_head,
+            channel,
+            freshness_key,
+            release_public_keys,
+            head_expires_in,
         }) => {
             semver::Version::parse(version)
                 .map_err(|_| CliError::Usage("--version must be SemVer".into()))?;
             let key = PublisherKey::load(signing_key)?;
+            // Check the head options before anything is published.
+            let head_signing = match (sign_head, channel, freshness_key) {
+                (true, Some(channel), Some(freshness_key)) => {
+                    let validity = head::parse_duration(head_expires_in)?;
+                    head::check_validity(validity, None)?;
+                    let mut keys = vec![TrustedKey::from_base64url(&key.public_key())
+                        .map_err(|_| CliError::Local("invalid release key".into()))?];
+                    keys.extend(head::release_keys(release_public_keys)?);
+                    let signers = head::Signers {
+                        keys: vec![PublisherKey::load(freshness_key)?],
+                    };
+                    Some((channel, validity, keys, signers))
+                }
+                _ => None,
+            };
             let mut entries = Vec::new();
             for spec in artifacts {
                 let local = parse_artifact_spec(spec)?;
@@ -296,8 +399,23 @@ async fn run(cli: &Cli) -> Result<Value, CliError> {
             });
             let api = api(cli)?;
             wait_for_release(&api, release, wait.policy()).await?;
-            api.post(&format!("/v1/releases/{release}/publish"), &body)
-                .await
+            let published = api
+                .post(&format!("/v1/releases/{release}/publish"), &body)
+                .await?;
+            let Some((channel, validity, release_keys, signers)) = head_signing else {
+                return Ok(published);
+            };
+            let signed = publish_head(
+                &api,
+                app,
+                channel,
+                release,
+                validity,
+                &release_keys,
+                &signers,
+            )
+            .await?;
+            Ok(json!({ "release": published, "head": signed }))
         }
         Command::Artifact(ArtifactCommand::Upload {
             release,
@@ -341,6 +459,18 @@ async fn run(cli: &Cli) -> Result<Value, CliError> {
             }
             wait_for_artifact(&api, release, &artifact_id, wait.policy()).await
         }
+        Command::Head(HeadCommand::Show { app, channel }) => {
+            api(cli)?
+                .get(&format!("/v1/applications/{app}/channels/{channel}/head"))
+                .await
+        }
+        Command::Head(HeadCommand::Sign { args, sequence }) => {
+            head_sign(&api(cli)?, args, *sequence).await
+        }
+        Command::Head(HeadCommand::Refresh {
+            args,
+            allow_changes,
+        }) => head_refresh(&api(cli)?, args, *allow_changes).await,
         Command::Rollout(command) => {
             let api = api(cli)?;
             match command {
@@ -387,6 +517,173 @@ async fn run(cli: &Cli) -> Result<Value, CliError> {
             }
         }
     }
+}
+
+struct HeadJob {
+    validity: u64,
+    signers: head::Signers,
+    release_keys: Vec<TrustedKey>,
+}
+
+fn head_job(args: &HeadSigningArgs) -> Result<HeadJob, CliError> {
+    let validity = head::parse_duration(&args.expires_in)?;
+    let refresh = args
+        .refresh_interval
+        .as_deref()
+        .map(head::parse_duration)
+        .transpose()?;
+    if let Some(warning) = head::check_validity(validity, refresh)? {
+        eprintln!("{warning}");
+    }
+    let mut keys = vec![PublisherKey::load(&args.key)?];
+    if let Some(also) = &args.also_key {
+        keys.push(PublisherKey::load(also)?);
+    }
+    if keys.len() == 2 && keys[0].key_id() == keys[1].key_id() {
+        return Err(CliError::Usage("--also-key must be a different key".into()));
+    }
+    Ok(HeadJob {
+        validity,
+        signers: head::Signers { keys },
+        release_keys: head::release_keys(&args.release_keys)?,
+    })
+}
+
+async fn head_sign(
+    api: &Api,
+    args: &HeadSigningArgs,
+    sequence: Option<u64>,
+) -> Result<Value, CliError> {
+    let job = head_job(args)?;
+    let current = match head::current_head(api, &args.app, &args.channel, &job.signers).await {
+        Ok((_, current)) => current,
+        // With an explicit sequence an unverifiable current head is replaced.
+        Err(CliError::Refused(_)) if sequence.is_some() => None,
+        Err(error) => return Err(error),
+    };
+    let draft = head::draft(api, &args.app, &args.channel).await?;
+    let mut releases = Vec::new();
+    for listed in &draft.releases {
+        releases.push(head::verified_release(api, &args.app, &job.release_keys, listed).await?);
+    }
+    head::sign_and_put(
+        api,
+        &job.signers,
+        head::Signing {
+            app: &args.app,
+            channel: &args.channel,
+            sequence: head::next_sequence(current.as_ref(), sequence),
+            validity: job.validity,
+            releases,
+        },
+    )
+    .await
+}
+
+async fn head_refresh(
+    api: &Api,
+    args: &HeadSigningArgs,
+    allow_changes: bool,
+) -> Result<Value, CliError> {
+    let job = head_job(args)?;
+    let (_, current) = head::current_head(api, &args.app, &args.channel, &job.signers).await?;
+    let previous = current.ok_or_else(|| {
+        CliError::Refused(
+            "the channel has no head yet; sign the first one with `shipmap head sign`".into(),
+        )
+    })?;
+    let draft = head::draft(api, &args.app, &args.channel).await?;
+    let plan = head::plan_refresh(&previous, &draft);
+    eprintln!("{}", head::describe_plan(&plan));
+    if !plan.refused.is_empty() && !allow_changes {
+        return Err(CliError::Refused(
+            "the server's permitted set needs changes a refresh does not make on its own;              review the diff and pass --allow-changes"
+                .into(),
+        ));
+    }
+    let mut releases = plan.kept.clone();
+    let extra = if allow_changes {
+        &plan.refused[..]
+    } else {
+        &[]
+    };
+    for listed in plan.added.iter().chain(extra) {
+        releases.push(head::verified_release(api, &args.app, &job.release_keys, listed).await?);
+    }
+    head::sign_and_put(
+        api,
+        &job.signers,
+        head::Signing {
+            app: &args.app,
+            channel: &args.channel,
+            sequence: head::next_sequence(Some(&previous), None),
+            validity: job.validity,
+            releases,
+        },
+    )
+    .await
+}
+
+/// `release publish --sign-head`: promote the new release to the channel and
+/// sign a head listing it, refresh-style when a head already exists.
+async fn publish_head(
+    api: &Api,
+    app: &str,
+    channel: &str,
+    release: &str,
+    validity: u64,
+    release_keys: &[TrustedKey],
+    signers: &head::Signers,
+) -> Result<Value, CliError> {
+    let (status, current) = head::current_head(api, app, channel, signers).await?;
+    let channel_id = str_field(&status, "/channelId")?.to_owned();
+    api.post(
+        &format!("/v1/channels/{channel_id}/releases"),
+        &json!({ "releaseId": release }),
+    )
+    .await?;
+    let draft = head::draft(api, app, channel).await?;
+    let releases = match &current {
+        Some(previous) => {
+            let plan = head::plan_refresh(previous, &draft);
+            eprintln!("{}", head::describe_plan(&plan));
+            if !plan.refused.is_empty() {
+                return Err(CliError::Refused(
+                    "the channel head needs changes besides the new release; run                      `shipmap head refresh --allow-changes` after reviewing the diff"
+                        .into(),
+                ));
+            }
+            let mut releases = plan.kept.clone();
+            for listed in &plan.added {
+                releases.push(head::verified_release(api, app, release_keys, listed).await?);
+            }
+            releases
+        }
+        None => {
+            let mut releases = Vec::new();
+            for listed in &draft.releases {
+                releases.push(head::verified_release(api, app, release_keys, listed).await?);
+            }
+            releases
+        }
+    };
+    if !releases.iter().any(|listed| listed.release_id == release) {
+        return Err(CliError::Refused(
+            "the server's draft does not list the release just published".into(),
+        ));
+    }
+    head::sign_and_put(
+        api,
+        signers,
+        head::Signing {
+            app,
+            channel,
+            sequence: head::next_sequence(current.as_ref(), None),
+            validity,
+            releases,
+        },
+    )
+    .await
 }
 
 fn base64_url(bytes: &[u8]) -> String {

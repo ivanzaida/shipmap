@@ -13,6 +13,7 @@ mod config;
 mod context;
 mod credential;
 mod error;
+mod freshness;
 pub mod state;
 mod time;
 
@@ -21,6 +22,7 @@ pub use config::{EnrollmentToken, ShipmapConfig};
 pub use context::UpdateContext;
 pub use credential::CredentialStorage;
 pub use error::SdkError;
+pub use freshness::{FreshnessFailure, FreshnessPolicy, FreshnessResult, FreshnessStatus};
 pub use shipmap_updater::{
     InstallError, LinuxAppImageAdapter, LinuxPackageAdapter, LinuxTarballAdapter,
     MacAppBundleAdapter, MacPkgAdapter, MsiUi, PlatformAdapter, Target, TrustedKey,

@@ -6,6 +6,7 @@
 //! release and version, and an artifact for this installation's target.
 
 use crate::error::UpdateError;
+use crate::head::VerifiedHead;
 use crate::manifest::{key_id, parse_manifest, verify_manifest, ManifestArtifact};
 use semver::Version;
 
@@ -34,6 +35,11 @@ impl TrustedKey {
 
     pub fn key_id(&self) -> &str {
         &self.key_id
+    }
+
+    /// The raw 32-byte Ed25519 public key.
+    pub fn public_key_bytes(&self) -> &[u8; 32] {
+        &self.public_key
     }
 }
 
@@ -65,6 +71,11 @@ pub struct VerificationPolicy<'a> {
     /// version and the highest version ever installed).
     pub installed_version: &'a Version,
     pub max_artifact_size: u64,
+    /// A verified channel head the offer must be listed in (ADR 0021). Set
+    /// it whenever the application's freshness policy requires a head: the
+    /// offer is then refused unless the head lists its release id, version
+    /// and manifest digest.
+    pub head: Option<&'a VerifiedHead>,
 }
 
 /// An offer whose signature, identity, version and target were verified.
@@ -92,6 +103,9 @@ pub fn verify_offer(
     offer: &UntrustedOffer,
     policy: &VerificationPolicy<'_>,
 ) -> Result<VerifiedOffer, UpdateError> {
+    if let Some(head) = policy.head {
+        head.check_offer(&offer.release_id, &offer.version, &offer.manifest)?;
+    }
     let key = policy
         .trusted_keys
         .iter()
