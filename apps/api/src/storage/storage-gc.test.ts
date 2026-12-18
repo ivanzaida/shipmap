@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { classifyObject, parseStorageKey } from './storage-gc';
+import type { ArtifactStorage, StoredObject } from './artifact-storage';
+import { classifyObject, parseStorageKey, purgeApplicationObjects } from './storage-gc';
 
 const app = randomUUID();
 const release = randomUUID();
@@ -82,6 +83,61 @@ describe('classifyObject', () => {
     expect(classify(objectKey, { status: 'pending', objectKey: null })).toEqual({
       keep: false,
       reason: 'unreferenced_object',
+    });
+  });
+});
+
+describe('purgeApplicationObjects', () => {
+  function fakeStorage(objects: StoredObject[], failing: Set<string>, listFails = false) {
+    const deleted: string[] = [];
+    const storage: Pick<ArtifactStorage, 'list' | 'delete'> = {
+      async *list(prefix: string) {
+        if (listFails) {
+          throw new Error('unreachable');
+        }
+        await Promise.resolve();
+        yield* objects.filter((object) => object.key.startsWith(prefix));
+      },
+      delete(key: string) {
+        if (failing.has(key)) {
+          return Promise.reject(new Error('denied'));
+        }
+        deleted.push(key);
+        return Promise.resolve();
+      },
+    };
+    return { storage: storage as ArtifactStorage, deleted };
+  }
+
+  const otherApp = `staging/${randomUUID()}/${release}/${artifact}`;
+  const unknown = `staging/${app}/notes.txt`;
+
+  it('deletes both layouts of the application and nothing else', async () => {
+    const { storage, deleted } = fakeStorage(
+      [old(stagingKey), old(objectKey), old(otherApp), old(unknown)],
+      new Set(),
+    );
+    await expect(purgeApplicationObjects(storage, app)).resolves.toEqual({
+      objectsDeleted: 2,
+      bytesDeleted: 20,
+      objectsFailed: 0,
+      complete: true,
+    });
+    expect(deleted.sort()).toEqual([objectKey, stagingKey].sort());
+  });
+
+  it('reports failed deletes and an unreachable bucket as incomplete', async () => {
+    const failed = fakeStorage([old(stagingKey), old(objectKey)], new Set([objectKey]));
+    await expect(purgeApplicationObjects(failed.storage, app)).resolves.toEqual({
+      objectsDeleted: 1,
+      bytesDeleted: 10,
+      objectsFailed: 1,
+      complete: false,
+    });
+    const down = fakeStorage([old(stagingKey)], new Set(), true);
+    await expect(purgeApplicationObjects(down.storage, app)).resolves.toMatchObject({
+      objectsDeleted: 0,
+      complete: false,
     });
   });
 });

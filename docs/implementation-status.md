@@ -1,6 +1,6 @@
 # Implementation status
 
-Last updated: 2026-12-17
+Last updated: 2026-12-18
 
 ## Current milestone
 
@@ -10,6 +10,82 @@ are implemented.**
 Everything passes against real PostgreSQL and RustFS; the automatic rollout
 path was additionally exercised end to end with the real worker and checked
 in a browser. Remaining gaps are listed under "Not verified / known gaps".
+
+## Completed after M6: deleting organizations, applications and channels (ADR 0019)
+
+- **Rules (ADR 0019):** hard delete, immediately, in one transaction; the
+  request echoes the slug (`?confirm=<slug>`, else `422
+confirmation_mismatch`, checked after authorization). Channels and
+  applications need `applications.manage` (owner, admin), organizations
+  `organization.manage` (owner); API keys get `403 user_credentials_required`.
+- **Channel** (`DELETE /v1/channels/{id}`): refuses the default channel
+  (`409 default_channel`) and a scheduled, running or paused rollout
+  (`409 active_rollout`, pure `evaluateChannelDeletion` in the domain).
+  Installations move to the default channel; finished rollouts with their
+  decisions, promotions and the channel's incoming webhooks are deleted;
+  releases stay. Audited as `channel.deleted`.
+- **Application** (`DELETE /v1/applications/{id}`): locks application →
+  channels → releases → rollouts, then deletes rollouts (running ones too),
+  promotions, telemetry, installations, artifacts, releases, signing keys, API
+  keys, outbound and incoming webhooks, notification preferences, the
+  application's outbox events, channels and the application
+  (`purgeApplicationRows`). After the commit its objects are deleted through
+  `ArtifactStorage` (`purgeApplicationObjects`: the two key layouts
+  `storage:gc` knows, no grace period); failures leave orphans for
+  `storage:gc` and are reported as `storage.complete: false`. Audited as
+  `application.deleted` (snapshot and counts) and
+  `storage.application_purged`; the audit history stays.
+- **Organization** (`DELETE /v1/organizations/{id}`): every application as
+  above, then memberships, then the organization. Users stay. Audit rows keep
+  the organization id and end with `organization.deleted`; they are readable
+  only by the operator (SQL).
+- **No outbox events or alerts** for deletions (ADR 0019 §6).
+- **Migration `AllowDeletingTenants`:** the release no-delete trigger and the
+  artifact guard allow deletes only while the transaction-local
+  `shipmap.purge_application` names the row's application; the foreign key
+  from `audit_logs` to `organizations` is dropped;
+  `system_bootstrap.organization_id` becomes nullable (`ON DELETE SET NULL`).
+- Contracts (`packages/contracts/src/deletion.ts`), OpenAPI, README,
+  operations runbooks (deleting; undoing by restore), threat model.
+- **Verification:** see "Deletion verification performed".
+- **Dashboard (not built):** needs a danger zone on the channel, application
+  and organization settings pages (owner/admin; organization: owner only)
+  with a dialog that explains what is removed (and, for channels, where
+  installations go), asks for the slug and shows the result, including
+  `storage.complete: false`. Refusals `default_channel` and
+  `active_rollout` need their own messages. `permissions.ts` already has
+  `applications.manage` and `organization.manage`.
+
+## Deletion verification performed
+
+Run on 2026-12-18 against a scratch PostgreSQL database and RustFS (local
+Compose stack), Redis db 7 and Mailpit:
+
+- `m11-deletion.integration.test.ts` (10 tests): every foreign key into the
+  deleted tables is CASCADE/SET NULL or handled (read from `pg_constraint`);
+  channel, application and organization deletion with cross-tenant probes
+  (404), viewer/publisher/admin refusals (403), API keys (403
+  `user_credentials_required`), no session (401), missing (400) and wrong
+  (422) confirmation, `default_channel` and `active_rollout` (running and
+  paused) refusals; installations moved, rows of every purged table gone,
+  bucket objects gone (published, pending staging, leftover) while an
+  unknown-layout key and the other tenant's rows and objects stay;
+  installation credential and API key answer 401 afterwards; audit entries
+  kept and visible to the organization; after an organization deletion users
+  sign in with no organizations, audit rows remain with the organization id,
+  `system_bootstrap` points to null and the slug can be reused; the purge
+  switch for one application does not unlock another's artifacts.
+- Mutation check: removing the purge switch or a handled table makes the
+  suite fail (3 tests).
+- Unit tests: `evaluateChannelDeletion` / `confirmsDeletion` (domain) and
+  `purgeApplicationObjects` with a failing delete and an unreachable bucket.
+- `npm run lint`, `format:check`, `typecheck`, `npm test` (all suites;
+  only the Rust end-to-end suite skipped, `TEST_RUST_E2E` not set),
+  `npm run build`, `cargo fmt --check`, `cargo clippy -D warnings`,
+  `cargo test --workspace`: pass.
+- Not verified: deletion of a large application (many objects) and its
+  request time; concurrent deletes racing with uploads or registrations
+  (covered by the lock design, not by a test); the dashboard (not built).
 
 ## Completed after M6: macOS updater adapters (ADR 0013)
 
@@ -962,7 +1038,9 @@ Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
 - Accounts: no instance-level administrator, so no disabling of users and no
   password reset while email is off; no session listing (only "sign out other
   sessions").
-- Deletion: organizations, applications and channels cannot be deleted.
+- Deletion (ADR 0019): no soft delete or undo (restore from backup); no
+  preview endpoint that counts what a deletion would remove; storage is
+  purged inside the request, not by a worker job.
 - Rollouts: a policy cannot be edited after start (cancel and start a new
   rollout); the scheduler polls (default 60 s) instead of using delayed jobs,
   which is enough at MVP scale.
@@ -1021,6 +1099,10 @@ Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
   2.x rather than the just-released 3.0 to stay on the widely reviewed API.
 - Artifact objects are written once to random, never-reused keys; finalize
   hashes the copy rather than the writable staging object.
+- Deleting organizations, applications and channels (ADR 0019, accepted
+  2026-12-18): immediate hard delete confirmed by the slug, no grace period;
+  objects purged after the commit with `storage:gc` as the safety net; audit
+  history kept.
 
 ## Blockers
 

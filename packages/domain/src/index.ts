@@ -17,3 +17,4 @@ export * from './email';
 export * from './email-templates';
 export * from './alerts';
 export * from './alert-templates';
+export * from './deletion';

@@ -251,3 +251,65 @@ async function auditDeletions(
     }
   });
 }
+
+export interface ApplicationObjectsPurge {
+  objectsDeleted: number;
+  bytesDeleted: number;
+  objectsFailed: number;
+  /** False when listing or any delete failed; `storage:gc` removes leftovers. */
+  complete: boolean;
+}
+
+const PURGE_CONCURRENCY = 8;
+
+/**
+ * Deletes the objects of an application whose rows are already gone
+ * (ADR 0019): everything under its staging and artifact prefixes that matches
+ * the two layouts the release workflow writes, like `storage:gc`, but without
+ * a grace period because no row can refer to them any more and application
+ * ids are never reused. Other layouts are left alone. Never call this before
+ * the deleting transaction has committed.
+ */
+export async function purgeApplicationObjects(
+  storage: ArtifactStorage,
+  applicationId: string,
+): Promise<ApplicationObjectsPurge> {
+  const result: ApplicationObjectsPurge = {
+    objectsDeleted: 0,
+    bytesDeleted: 0,
+    objectsFailed: 0,
+    complete: true,
+  };
+  const remove = async (objects: StoredObject[]) => {
+    const outcomes = await Promise.allSettled(objects.map((object) => storage.delete(object.key)));
+    outcomes.forEach((outcome, index) => {
+      if (outcome.status === 'fulfilled') {
+        result.objectsDeleted += 1;
+        result.bytesDeleted += objects[index]?.size ?? 0;
+      } else {
+        result.objectsFailed += 1;
+        result.complete = false;
+      }
+    });
+  };
+  for (const prefix of [`staging/${applicationId}/`, `artifacts/${applicationId}/`]) {
+    try {
+      let batch: StoredObject[] = [];
+      for await (const object of storage.list(prefix)) {
+        if (parseStorageKey(object.key)?.applicationId !== applicationId) {
+          continue;
+        }
+        batch.push(object);
+        if (batch.length >= PURGE_CONCURRENCY) {
+          await remove(batch);
+          batch = [];
+        }
+      }
+      await remove(batch);
+    } catch {
+      // Listing failed (storage unreachable): what is left is an orphan.
+      result.complete = false;
+    }
+  }
+  return result;
+}

@@ -240,6 +240,40 @@ publish, promote, revoke), manual rollouts and the public client protocol
   forwarded invitation can activate the account first. The owner or admin can
   remove the member or issue a new token.
 
+## Deletion controls and residual risks (ADR 0019)
+
+- Deleting a channel or application needs `applications.manage` (owner,
+  admin) and a user session; deleting an organization needs
+  `organization.manage` (owner). The owning tenant is resolved through
+  `AccessService` before anything else, so a foreign or unknown resource is
+  404 and the slug confirmation (`?confirm=`) is compared only after
+  authorization: it cannot be used to probe other tenants' slugs.
+- The slug confirmation guards against mistakes (a wrong ID in a script, a
+  misclick), not against a compromised owner or admin session.
+- Deletion is one transaction under the lock order application → channels →
+  releases → rollouts; concurrent writes of children wait and then fail on
+  their foreign keys instead of leaving rows behind.
+- Releases stay undeletable and artifacts of non-draft releases immutable
+  except while a transaction has set `shipmap.purge_application` to their own
+  application id. Only the deletion service sets it, after authorization;
+  setting it for one application does not unlock another (tested).
+- Installation credentials, API keys, incoming-webhook URLs and outbound
+  webhook secrets of a deleted application are deleted with it and stop
+  working at once. Unsent outbox events and webhook deliveries are dropped,
+  so nothing about the application leaves the instance afterwards.
+- Residual: deletion is final. A compromised owner session can delete an
+  organization and its bucket objects; recovery needs database and bucket
+  backups from before the deletion.
+- Residual: the audit history of a deleted organization stays in the database
+  for the operator; it contains member and API key IDs, slugs and names until
+  the operator deletes it.
+- Residual: an upload through a presigned URL issued before the deletion can
+  still write a staging object for up to `UPLOAD_URL_TTL_SECONDS`; it is an
+  orphan that `storage:gc` removes. Download URLs issued before the deletion
+  fail once the object is gone.
+- Residual: anyone who can run SQL as the application's database user can set
+  the purge switch, but such a user can already drop the triggers.
+
 ## Residual risks (known from the handover)
 
 - Revocation cannot uninstall an update, invalidate cached artifacts or stop

@@ -302,6 +302,11 @@ Webhooks go only to public `https` URLs unless the instance sets
   that no artifact row needs (abandoned uploads, stale staging copies, objects
   of rows that are gone); add `-- --apply` to delete them. See
   [docs/operations.md](docs/operations.md#reclaim-orphaned-storage).
+- Channels, applications and organizations can be deleted (ADR 0019):
+  immediately and for good, by owners and admins (organizations: owners only),
+  with the slug echoed as `?confirm=<slug>`. An application's objects are
+  removed from the bucket after its rows; the audit log is kept. See
+  [docs/operations.md](docs/operations.md#deleting-a-channel-application-or-organization-adr-0019).
 - Update reports are capped per application at
   `UPDATE_REPORT_QUOTA_PER_APPLICATION_PER_DAY` (default 500000 per 24 hours)
   in addition to the per-installation rate limit.
