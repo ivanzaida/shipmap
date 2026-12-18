@@ -77,7 +77,10 @@ TEST_S3_SECRET_ACCESS_KEY=<S3_SECRET_ACCESS_KEY> TEST_S3_BUCKET=shipmap-test npm
 The release/artifact suite also needs the `TEST_S3_*` variables (it creates
 the `shipmap-test` bucket if missing) and is skipped without them. Set
 `TEST_REDIS_URL=redis://localhost:6379` to also test the production rate
-limiter against real Redis.
+limiter against real Redis. With both `TEST_DATABASE_URL` and `TEST_REDIS_URL`
+the worker lifecycle suite starts the worker against real PostgreSQL and Redis,
+cuts each connection through a local TCP proxy (the shared servers keep
+running) and checks shutdown, including SIGTERM on the compiled worker.
 
 ## First sign-in
 
@@ -437,7 +440,12 @@ exits 4, and running the command again keeps waiting. `artifact upload
 
 The end-to-end suite (CLI publishes, SDK updates 1.0.0 → 2.0.0, tampered
 storage is rejected) runs with `TEST_RUST_E2E=1` in addition to the database
-and S3 test variables.
+and S3 test variables. CI runs it in its own "Rust end-to-end" job; locally:
+
+```bash
+cargo build -p shipmap-cli -p shipmap-sdk --bin shipmap --example e2e_update
+TEST_RUST_E2E=1 npm test -w @shipmap/api -- m4.e2e   # with TEST_DATABASE_URL and TEST_S3_*
+```
 
 ## Documentation
 

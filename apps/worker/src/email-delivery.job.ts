@@ -2,12 +2,14 @@ import {
   Inject,
   Injectable,
   Logger,
+  type BeforeApplicationShutdown,
   type OnApplicationBootstrap,
-  type OnApplicationShutdown,
 } from '@nestjs/common';
 import { deliverDueEmails, purgeEmailHistory, type MailSender } from '@shipmap/database';
 import type { DataSource } from 'typeorm';
 import type { WorkerEnv } from './config/env';
+import { errorLabel } from './error-label';
+import { JobSchedule } from './job-schedule';
 import { createMailSender } from './mail-sender';
 import { DATA_SOURCE, WORKER_CONFIG } from './providers';
 
@@ -20,9 +22,9 @@ const PURGE_INTERVAL_MS = 60 * 60_000;
  * links and recipients are never logged.
  */
 @Injectable()
-export class EmailDeliveryJob implements OnApplicationBootstrap, OnApplicationShutdown {
+export class EmailDeliveryJob implements OnApplicationBootstrap, BeforeApplicationShutdown {
   private readonly logger = new Logger(EmailDeliveryJob.name);
-  private timers: NodeJS.Timeout[] = [];
+  private readonly schedule = new JobSchedule();
   private running = false;
   send: MailSender | null;
 
@@ -46,24 +48,21 @@ export class EmailDeliveryJob implements OnApplicationBootstrap, OnApplicationSh
       return;
     }
     void this.runOnce();
-    const tick = setInterval(
-      () => void this.runOnce(),
-      this.config.EMAIL_DELIVERY_INTERVAL_SECONDS * 1000,
-    );
-    const purge = setInterval(() => void this.purge(), PURGE_INTERVAL_MS);
-    tick.unref();
-    purge.unref();
-    this.timers = [tick, purge];
+    this.schedule.every(this.config.EMAIL_DELIVERY_INTERVAL_SECONDS * 1000, () => this.runOnce());
+    this.schedule.every(PURGE_INTERVAL_MS, () => this.purge());
   }
 
-  onApplicationShutdown(): void {
-    for (const timer of this.timers) {
-      clearInterval(timer);
-    }
-    this.timers = [];
+  /** Stops the timers and waits for runs in flight, before connections close. */
+  beforeApplicationShutdown(): Promise<void> {
+    return this.schedule.stop();
   }
 
-  async runOnce(now: Date = new Date()): Promise<{ sent: number } | null> {
+  /** Returns null when email is off, a previous run is still in progress, the run failed or the job stopped. */
+  runOnce(now: Date = new Date()): Promise<{ sent: number } | null> {
+    return this.schedule.run(() => this.deliverOnce(now));
+  }
+
+  private async deliverOnce(now: Date): Promise<{ sent: number } | null> {
     if (this.running || !this.send) {
       return null;
     }
@@ -77,7 +76,7 @@ export class EmailDeliveryJob implements OnApplicationBootstrap, OnApplicationSh
       }
       return { sent: run.sent };
     } catch (error) {
-      this.logger.error(`Email run failed: ${error instanceof Error ? error.name : 'unknown'}`);
+      this.logger.error(`Email run failed: ${errorLabel(error)}`);
       return null;
     } finally {
       this.running = false;
@@ -85,6 +84,10 @@ export class EmailDeliveryJob implements OnApplicationBootstrap, OnApplicationSh
   }
 
   async purge(now: Date = new Date()): Promise<void> {
+    await this.schedule.run(() => this.purgeOnce(now));
+  }
+
+  private async purgeOnce(now: Date): Promise<void> {
     try {
       const removed = await purgeEmailHistory(
         this.dataSource,
@@ -95,9 +98,7 @@ export class EmailDeliveryJob implements OnApplicationBootstrap, OnApplicationSh
         this.logger.log(`Email retention removed ${removed} messages`);
       }
     } catch (error) {
-      this.logger.error(
-        `Email retention failed: ${error instanceof Error ? error.name : 'unknown'}`,
-      );
+      this.logger.error(`Email retention failed: ${errorLabel(error)}`);
     }
   }
 }

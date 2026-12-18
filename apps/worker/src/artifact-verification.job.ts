@@ -2,8 +2,8 @@ import {
   Inject,
   Injectable,
   Logger,
+  type BeforeApplicationShutdown,
   type OnApplicationBootstrap,
-  type OnApplicationShutdown,
 } from '@nestjs/common';
 import {
   verifyDueArtifacts,
@@ -12,6 +12,8 @@ import {
 } from '@shipmap/database';
 import type { DataSource } from 'typeorm';
 import type { WorkerEnv } from './config/env';
+import { errorLabel } from './error-label';
+import { JobSchedule } from './job-schedule';
 import { ARTIFACT_OBJECTS, DATA_SOURCE, WORKER_CONFIG } from './providers';
 
 /** Artifacts verified per run before the next tick picks up the rest. */
@@ -25,9 +27,9 @@ const RUN_LIMIT = 20;
  * never commit the same artifact twice. Runs within one worker never overlap.
  */
 @Injectable()
-export class ArtifactVerificationJob implements OnApplicationBootstrap, OnApplicationShutdown {
+export class ArtifactVerificationJob implements OnApplicationBootstrap, BeforeApplicationShutdown {
   private readonly logger = new Logger(ArtifactVerificationJob.name);
-  private timer: NodeJS.Timeout | null = null;
+  private readonly schedule = new JobSchedule();
   private running = false;
 
   constructor(
@@ -38,21 +40,25 @@ export class ArtifactVerificationJob implements OnApplicationBootstrap, OnApplic
 
   onApplicationBootstrap(): void {
     void this.runOnce();
-    this.timer = setInterval(
-      () => void this.runOnce(),
-      this.config.ARTIFACT_VERIFICATION_INTERVAL_SECONDS * 1000,
+    this.schedule.every(this.config.ARTIFACT_VERIFICATION_INTERVAL_SECONDS * 1000, () =>
+      this.runOnce(),
     );
-    this.timer.unref();
   }
 
-  onApplicationShutdown(): void {
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
-    }
+  /**
+   * Stops the timer and waits for a run in flight, before connections close.
+   * A run killed by the supervisor instead is safe: its claim lapses with the lease.
+   */
+  beforeApplicationShutdown(): Promise<void> {
+    return this.schedule.stop();
   }
 
-  async runOnce(): Promise<VerificationRun | null> {
+  /** Returns null when a previous run is still in progress, the run failed or the job stopped. */
+  runOnce(): Promise<VerificationRun | null> {
+    return this.schedule.run(() => this.verifyOnce());
+  }
+
+  private async verifyOnce(): Promise<VerificationRun | null> {
     if (this.running) {
       return null;
     }
@@ -63,9 +69,7 @@ export class ArtifactVerificationJob implements OnApplicationBootstrap, OnApplic
         retrySeconds: this.config.ARTIFACT_VERIFICATION_RETRY_SECONDS,
         limit: RUN_LIMIT,
         onError: (artifactId, error) =>
-          this.logger.warn(
-            `Artifact ${artifactId} verification step failed: ${error instanceof Error ? error.name : 'unknown'}`,
-          ),
+          this.logger.warn(`Artifact ${artifactId} verification step failed: ${errorLabel(error)}`),
       });
       if (run.finalized + run.rejected + run.lost + run.retrying > 0) {
         this.logger.log(
@@ -74,9 +78,7 @@ export class ArtifactVerificationJob implements OnApplicationBootstrap, OnApplic
       }
       return run;
     } catch (error) {
-      this.logger.error(
-        `Artifact verification failed: ${error instanceof Error ? error.name : 'unknown'}`,
-      );
+      this.logger.error(`Artifact verification failed: ${errorLabel(error)}`);
       return null;
     } finally {
       this.running = false;

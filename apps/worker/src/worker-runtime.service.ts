@@ -5,6 +5,8 @@ import {
   type OnApplicationShutdown,
   type OnModuleInit,
 } from '@nestjs/common';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import type Redis from 'ioredis';
 import type { DataSource } from 'typeorm';
 import { DATA_SOURCE, REDIS } from './providers';
@@ -40,16 +42,30 @@ export class WorkerRuntime implements OnModuleInit, OnApplicationShutdown {
   }
 
   private async closeConnections(): Promise<void> {
-    try {
-      if (this.redis.status !== 'end') {
-        await this.redis.quit();
-      }
-    } catch {
-      this.redis.disconnect();
-    }
-
+    await this.closeRedis();
     if (this.dataSource.isInitialized) {
       await this.dataSource.destroy();
     }
+  }
+
+  /** Ends the Redis client: QUIT when connected, otherwise drop the reconnect timer. */
+  private async closeRedis(): Promise<void> {
+    if (this.redis.status !== 'ready') {
+      // Never connected, or reconnecting during an outage: QUIT would open
+      // or wait for a connection. disconnect() cancels the pending reconnect.
+      this.redis.disconnect();
+      return;
+    }
+    const ended = once(this.redis, 'end').then(
+      () => undefined,
+      () => undefined,
+    );
+    try {
+      await this.redis.quit();
+    } catch {
+      this.redis.disconnect();
+    }
+    // Bounded: a socket that never reports its end must not hang shutdown.
+    await Promise.race([ended, delay(2000, undefined, { ref: false })]);
   }
 }

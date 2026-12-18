@@ -202,6 +202,21 @@ stored state; a rollout overdue for evaluation advances by at most one stage
 per evaluation and every stage still observes its minimum duration from the
 time it is entered.
 
+The worker survives PostgreSQL and Redis outages without restarting. Job runs
+during a database outage fail with one error line each (`Rollout evaluation
+failed: Error ECONNREFUSED` and the like: error name and code only, never the
+message or URL) and the next run after recovery succeeds. A lost Redis
+connection logs one `Redis connection lost` warning and one `Redis connection
+restored` line, however many reconnect attempts fail in between; no job needs
+Redis, so work goes on. Only startup requires both: a worker that cannot reach
+either exits with code 1 and `Failed to start Shipmap worker`, so let the
+supervisor restart it. On SIGTERM or SIGINT the worker stops its timers, waits
+for job runs in flight and then closes Redis and the database pool. A batch
+of slow webhook or SMTP deliveries, or hashing a large artifact, can outlast a short stop grace period
+(Docker's default is 10 s); being killed mid-run is safe: rollout evaluation
+runs in transactions, and webhook and email deliveries and artifact
+verification claims use leases.
+
 ### Reclaim orphaned storage
 
 Interrupted uploads, failed cleanups and crashes can leave objects that no

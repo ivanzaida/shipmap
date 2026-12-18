@@ -2,12 +2,14 @@ import {
   Inject,
   Injectable,
   Logger,
+  type BeforeApplicationShutdown,
   type OnApplicationBootstrap,
-  type OnApplicationShutdown,
 } from '@nestjs/common';
 import { runDueRollouts, type SchedulerRun } from '@shipmap/database';
 import type { DataSource } from 'typeorm';
 import type { WorkerEnv } from './config/env';
+import { errorLabel } from './error-label';
+import { JobSchedule } from './job-schedule';
 import { DATA_SOURCE, WORKER_CONFIG } from './providers';
 
 export type SchedulerFunction = (dataSource: DataSource, now: Date) => Promise<SchedulerRun>;
@@ -19,9 +21,9 @@ export type SchedulerFunction = (dataSource: DataSource, now: Date) => Promise<S
  * under row locks with SKIP LOCKED. Runs within one worker never overlap.
  */
 @Injectable()
-export class RolloutSchedulerJob implements OnApplicationBootstrap, OnApplicationShutdown {
+export class RolloutSchedulerJob implements OnApplicationBootstrap, BeforeApplicationShutdown {
   private readonly logger = new Logger(RolloutSchedulerJob.name);
-  private timer: NodeJS.Timeout | null = null;
+  private readonly runs = new JobSchedule();
   private running = false;
   schedule: SchedulerFunction = (dataSource, now) => runDueRollouts(dataSource, now);
 
@@ -32,21 +34,20 @@ export class RolloutSchedulerJob implements OnApplicationBootstrap, OnApplicatio
 
   onApplicationBootstrap(): void {
     void this.runOnce();
-    this.timer = setInterval(
-      () => void this.runOnce(),
-      this.config.SCHEDULER_INTERVAL_SECONDS * 1000,
-    );
-    this.timer.unref();
+    this.runs.every(this.config.SCHEDULER_INTERVAL_SECONDS * 1000, () => this.runOnce());
   }
 
-  onApplicationShutdown(): void {
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
-    }
+  /** Stops the timer and waits for a run in flight, before connections close. */
+  beforeApplicationShutdown(): Promise<void> {
+    return this.runs.stop();
   }
 
-  async runOnce(now: Date = new Date()): Promise<SchedulerRun | null> {
+  /** Returns null when a previous run is still in progress, the run failed or the job stopped. */
+  runOnce(now: Date = new Date()): Promise<SchedulerRun | null> {
+    return this.runs.run(() => this.evaluate(now));
+  }
+
+  private async evaluate(now: Date): Promise<SchedulerRun | null> {
     if (this.running) {
       return null;
     }
@@ -61,9 +62,7 @@ export class RolloutSchedulerJob implements OnApplicationBootstrap, OnApplicatio
       }
       return result;
     } catch (error) {
-      this.logger.error(
-        `Rollout evaluation failed: ${error instanceof Error ? error.name : 'unknown'}`,
-      );
+      this.logger.error(`Rollout evaluation failed: ${errorLabel(error)}`);
       return null;
     } finally {
       this.running = false;
