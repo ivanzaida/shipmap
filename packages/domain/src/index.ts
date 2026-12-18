@@ -6,6 +6,7 @@ export * from './authorization';
 export * from './cohort';
 export * from './identifiers';
 export * from './manifest';
+export * from './head';
 export * from './policy';
 export * from './policy-edit';
 export * from './releases';

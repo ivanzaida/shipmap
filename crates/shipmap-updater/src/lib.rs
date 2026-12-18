@@ -8,6 +8,7 @@
 pub mod adapter;
 pub mod download;
 pub mod error;
+pub mod head;
 pub mod linux;
 pub mod macos;
 pub mod manifest;
@@ -17,6 +18,10 @@ pub mod verify;
 pub use adapter::{InstallError, MsiUi, PlatformAdapter, WindowsMsiAdapter};
 pub use download::{download_verified, VerifiedArtifact};
 pub use error::UpdateError;
+pub use head::{
+    verify_head, HeadContext, HeadEnvelope, HeadError, HeadFloor, HeadSignature, VerifiedHead,
+    WireHeadEnvelope,
+};
 pub use linux::{LinuxAppImageAdapter, LinuxPackageAdapter, LinuxTarballAdapter};
 pub use macos::{MacAppBundleAdapter, MacPkgAdapter};
 pub use verify::{

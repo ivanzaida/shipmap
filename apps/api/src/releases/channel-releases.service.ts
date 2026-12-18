@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { ChannelRelease, PromoteReleaseRequest } from '@shipmap/contracts';
-import { ChannelReleaseEntity, ReleaseEntity } from '@shipmap/database';
+import { ChannelReleaseEntity, ReleaseEntity, recordHeadRefreshNeeded } from '@shipmap/database';
 import { compareVersions } from '@shipmap/domain';
 import type { DataSource } from 'typeorm';
 import { AccessService } from '../access/access.service';
@@ -9,7 +9,7 @@ import { AuditService } from '../audit/audit.service';
 import type { Caller } from '../auth/current.decorator';
 import { ApiError } from '../common/api-error';
 import { toChannelRelease } from '../common/mappers';
-import { DATA_SOURCE } from '../providers';
+import { CLOCK, DATA_SOURCE, type Clock } from '../providers';
 
 /**
  * Channel membership of published releases. Promotion reuses the immutable
@@ -20,6 +20,7 @@ import { DATA_SOURCE } from '../providers';
 export class ChannelReleasesService {
   constructor(
     @Inject(DATA_SOURCE) private readonly dataSource: DataSource,
+    @Inject(CLOCK) private readonly clock: Clock,
     private readonly access: AccessService,
     private readonly audit: AuditService,
   ) {}
@@ -102,6 +103,16 @@ export class ChannelReleasesService {
             caller.principal.kind === 'user' ? caller.principal.userId : caller.principal.apiKeyId,
           withdrawnAt: null,
         }),
+      );
+      await recordHeadRefreshNeeded(
+        manager,
+        channel,
+        'promoted',
+        release,
+        this.clock.now(),
+        caller.principal.kind === 'user'
+          ? { type: 'user', id: caller.principal.userId }
+          : { type: 'api_key', id: caller.principal.apiKeyId },
       );
       await this.audit.record(manager, {
         organizationId: application.organizationId,

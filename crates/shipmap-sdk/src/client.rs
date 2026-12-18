@@ -7,6 +7,7 @@ use crate::config::ShipmapConfig;
 use crate::context::UpdateContext;
 use crate::credential::{CredentialStorage, Credentials, SecretStore};
 use crate::error::SdkError;
+use crate::freshness::{FreshnessFailure, FreshnessPolicy, FreshnessResult, FreshnessStatus};
 use crate::state::{
     self, ActiveAttempt, AttemptOutcome, CompletedAttempt, PendingAttempt, QueuedReport, SdkState,
 };
@@ -15,9 +16,11 @@ use semver::Version;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::json;
+use shipmap_updater::head::key_set;
 use shipmap_updater::{
-    download_verified, verify_offer, UntrustedOffer, UpdateError, VerificationPolicy,
-    VerifiedArtifact, VerifiedOffer,
+    download_verified, verify_head, verify_offer, HeadContext, HeadError, UntrustedOffer,
+    UpdateError, VerificationPolicy, VerifiedArtifact, VerifiedHead, VerifiedOffer,
+    WireHeadEnvelope,
 };
 use std::io::Read;
 use std::path::Path;
@@ -74,6 +77,13 @@ pub enum UpdateCheck {
     UnsupportedTarget,
     /// The running release was revoked and no recovery update exists yet.
     CurrentReleaseRevoked,
+    /// Only with [`FreshnessPolicy::Enforce`]: the server's answer could not
+    /// be trusted because the channel's signed head is missing, expired,
+    /// older than one already seen, invalid, or does not list the offered
+    /// release (ADR 0021). Nothing is installed; try again later.
+    MetadataStale {
+        reason: FreshnessFailure,
+    },
 }
 
 #[derive(Deserialize)]
@@ -119,6 +129,8 @@ pub struct ShipmapClient {
     /// Snapshot served synchronously by `update_context`; it only changes at
     /// initialization and when the installation (re-)registers.
     context: RwLock<UpdateContext>,
+    /// Outcome of the last head check in this process (ADR 0021).
+    freshness: Mutex<FreshnessResult>,
 }
 
 fn is_loopback(host: &str) -> bool {
@@ -180,6 +192,7 @@ impl ShipmapClient {
                 "at least one trusted key is required".into(),
             ));
         }
+        validate_freshness(&config)?;
         std::fs::create_dir_all(&config.data_dir).map_err(|e| SdkError::State(e.to_string()))?;
         let mut state = state::load(&config.data_dir)?;
         let report = confirm_previous_launch(&mut state, &config.current_version);
@@ -211,6 +224,7 @@ impl ShipmapClient {
                 state: Mutex::new(state),
                 credentials: Credentials::new(store),
                 context: RwLock::new(context),
+                freshness: Mutex::new(FreshnessResult::NotChecked),
             },
             report,
         ))
@@ -258,7 +272,9 @@ impl ShipmapClient {
     }
 
     /// Asks Shipmap for an update and verifies any offer before returning it.
-    /// Queued update reports are sent first, best effort.
+    /// Queued update reports are sent first, best effort. With a
+    /// [`FreshnessPolicy`] other than `Off` the channel's signed head is
+    /// checked too (ADR 0021): local CPU work only, no extra request.
     pub fn check_for_update(&self) -> Result<UpdateCheck, SdkError> {
         let _ = self.flush_reports();
         let body = json!({
@@ -270,18 +286,172 @@ impl ShipmapClient {
         let status = response
             .get("status")
             .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| SdkError::Protocol("update check without status".into()))?;
-        match status {
-            "up_to_date" => Ok(UpdateCheck::UpToDate),
-            "no_eligible_update" => Ok(UpdateCheck::NoEligibleUpdate),
-            "unsupported_target" => Ok(UpdateCheck::UnsupportedTarget),
-            "current_release_revoked" => Ok(UpdateCheck::CurrentReleaseRevoked),
-            "update_available" => {
-                let offer: OfferBody = serde_json::from_value(response)
-                    .map_err(|e| SdkError::Protocol(e.to_string()))?;
-                Ok(UpdateCheck::Available(self.verify(offer)?))
+            .ok_or_else(|| SdkError::Protocol("update check without status".into()))?
+            .to_owned();
+        let plain = match status.as_str() {
+            "up_to_date" => Some(UpdateCheck::UpToDate),
+            "no_eligible_update" => Some(UpdateCheck::NoEligibleUpdate),
+            "unsupported_target" => Some(UpdateCheck::UnsupportedTarget),
+            "current_release_revoked" => Some(UpdateCheck::CurrentReleaseRevoked),
+            "update_available" => None,
+            other => return Err(SdkError::Protocol(format!("unknown status {other}"))),
+        };
+        let offer = match plain {
+            Some(_) => None,
+            None => Some(
+                serde_json::from_value::<OfferBody>(response.clone())
+                    .map_err(|e| SdkError::Protocol(e.to_string()))?,
+            ),
+        };
+        let head = match self.config.freshness {
+            FreshnessPolicy::Off => None,
+            policy => match (self.check_head(&response, offer.as_ref())?, policy) {
+                (Err(reason), FreshnessPolicy::Enforce) => {
+                    return Ok(UpdateCheck::MetadataStale { reason })
+                }
+                (Ok(head), FreshnessPolicy::Enforce) => head,
+                // Monitor records the result and never blocks.
+                _ => None,
+            },
+        };
+        match (plain, offer) {
+            (Some(check), _) => Ok(check),
+            (None, Some(offer)) => Ok(UpdateCheck::Available(self.verify(offer, head.as_ref())?)),
+            (None, None) => Err(SdkError::Protocol("update offer missing".into())),
+        }
+    }
+
+    /// Checks the channel head an update check carried, records the outcome
+    /// and, when it passed, persists the new floor before the offer itself
+    /// is verified (ADR 0021). The outer error is a local state failure.
+    fn check_head(
+        &self,
+        response: &serde_json::Value,
+        offer: Option<&OfferBody>,
+    ) -> Result<Result<Option<VerifiedHead>, FreshnessFailure>, SdkError> {
+        let channel = self.config.channel.as_deref().unwrap_or_default();
+        let system_now = now_unix();
+        let verified = match response.get("head").filter(|head| !head.is_null()) {
+            None => {
+                let seen = self.lock_state().head_seen_channel.as_deref() == Some(channel);
+                if self.config.freshness == FreshnessPolicy::Enforce || seen {
+                    Err(HeadError::Missing)
+                } else {
+                    self.record_freshness(FreshnessResult::NotPresent);
+                    return Ok(Ok(None));
+                }
             }
-            other => Err(SdkError::Protocol(format!("unknown status {other}"))),
+            Some(head) => {
+                let floor = self.lock_state().head_floor.clone();
+                self.verify_head_value(head, offer, channel, floor.as_ref(), system_now)
+            }
+        };
+        let verified = match verified {
+            Ok(verified) => verified,
+            Err(error) => {
+                let reason = FreshnessFailure::from(error);
+                self.record_freshness(FreshnessResult::Failed(reason));
+                return Ok(Err(reason));
+            }
+        };
+        {
+            let mut state = self.lock_state();
+            let mut floor = verified.new_floor().clone();
+            // A concurrent check may have stored a newer floor for the same
+            // key set and channel meanwhile: never move it backwards.
+            if let Some(stored) = state
+                .head_floor
+                .as_ref()
+                .filter(|stored| stored.key_set == floor.key_set && stored.channel == floor.channel)
+            {
+                if stored.sequence > floor.sequence {
+                    floor.sequence = stored.sequence;
+                    floor.document_sha256 = stored.document_sha256.clone();
+                }
+                floor.time_floor = floor.time_floor.max(stored.time_floor);
+            }
+            state.head_floor = Some(floor);
+            state.head_seen_channel = Some(channel.to_owned());
+            state.last_valid_head_at_unix = Some(system_now);
+            state.newest_version_in_head = verified
+                .head()
+                .releases
+                .iter()
+                .filter_map(|release| Version::parse(&release.version).ok())
+                .max_by(|a, b| a.cmp_precedence(b))
+                .map(|version| version.to_string());
+            state::save(&self.config.data_dir, &state)?;
+        }
+        self.record_freshness(FreshnessResult::Verified {
+            sequence: verified.sequence(),
+            expires_at_unix: verified.expires_at_unix(),
+        });
+        Ok(Ok(Some(verified)))
+    }
+
+    fn verify_head_value(
+        &self,
+        head: &serde_json::Value,
+        offer: Option<&OfferBody>,
+        channel: &str,
+        floor: Option<&shipmap_updater::HeadFloor>,
+        system_now_unix: u64,
+    ) -> Result<VerifiedHead, HeadError> {
+        let wire: WireHeadEnvelope =
+            serde_json::from_value(head.clone()).map_err(|_| HeadError::BadEnvelope)?;
+        let verified = verify_head(
+            &wire.decode()?,
+            &HeadContext {
+                application_id: &self.config.application_id,
+                channel,
+                freshness_keys: &self.config.freshness_keys,
+                floor,
+                system_now_unix,
+            },
+        )?;
+        if let Some(offer) = offer {
+            let manifest = base64_url_decode(&offer.manifest).ok_or(HeadError::OfferNotInHead)?;
+            verified.check_offer(&offer.release_id, &offer.version, &manifest)?;
+        }
+        Ok(verified)
+    }
+
+    fn record_freshness(&self, result: FreshnessResult) {
+        *self
+            .freshness
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = result;
+    }
+
+    /// The application's freshness state (ADR 0021): the policy, the last
+    /// head check of this process, the persisted floor and a lag signal for
+    /// the application's own UI. Synchronous; no I/O.
+    pub fn freshness_status(&self) -> FreshnessStatus {
+        let last_result = *self
+            .freshness
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let state = self.lock_state();
+        let keys = key_set(&self.config.freshness_keys);
+        let floor = state.head_floor.as_ref().filter(|floor| {
+            floor.key_set == keys && Some(floor.channel.as_str()) == self.config.channel.as_deref()
+        });
+        let newer_version_in_head = state
+            .newest_version_in_head
+            .as_deref()
+            .and_then(|text| Version::parse(text).ok())
+            .is_some_and(|newest| {
+                newest.cmp_precedence(&self.config.current_version) == std::cmp::Ordering::Greater
+            });
+        FreshnessStatus {
+            policy: self.config.freshness,
+            last_result,
+            floor_sequence: floor.map(|floor| floor.sequence),
+            time_floor_unix: floor.map(|floor| floor.time_floor),
+            days_since_last_valid_head: state
+                .last_valid_head_at_unix
+                .map(|at| now_unix().saturating_sub(at) / 86_400),
+            newer_version_in_head,
         }
     }
 
@@ -430,7 +600,11 @@ impl ShipmapClient {
         Ok(attempt.attempt_id)
     }
 
-    fn verify(&self, offer: OfferBody) -> Result<UpdateOffer, SdkError> {
+    fn verify(
+        &self,
+        offer: OfferBody,
+        head: Option<&VerifiedHead>,
+    ) -> Result<UpdateOffer, SdkError> {
         let manifest = base64_url_decode(&offer.manifest)
             .ok_or_else(|| SdkError::Protocol("manifest is not base64url".into()))?;
         let installed = {
@@ -455,6 +629,7 @@ impl ShipmapClient {
                 trusted_keys: &self.config.trusted_keys,
                 installed_version: &installed,
                 max_artifact_size: self.config.max_artifact_size,
+                head,
             },
         )?;
         Ok(UpdateOffer {
@@ -632,6 +807,35 @@ impl ShipmapClient {
             "installation credential rejected twice".into(),
         ))
     }
+}
+
+/// A freshness policy needs the pinned channel (phase 1 of ADR 0021) and at
+/// least one freshness key; no key may serve both roles.
+fn validate_freshness(config: &ShipmapConfig) -> Result<(), SdkError> {
+    if config.freshness != FreshnessPolicy::Off {
+        if !matches!(config.channel.as_deref(), Some(channel) if !channel.is_empty()) {
+            return Err(SdkError::InvalidConfig(
+                "a freshness policy requires the channel to be pinned".into(),
+            ));
+        }
+        if config.freshness_keys.is_empty() {
+            return Err(SdkError::InvalidConfig(
+                "a freshness policy requires at least one freshness key".into(),
+            ));
+        }
+    }
+    let shared = config.freshness_keys.iter().any(|freshness| {
+        config
+            .trusted_keys
+            .iter()
+            .any(|release| release.key_id() == freshness.key_id())
+    });
+    if shared {
+        return Err(SdkError::InvalidConfig(
+            "a key cannot be both a release key and a freshness key".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// The OS credential store when the feature is on and the host did not

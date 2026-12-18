@@ -15,6 +15,8 @@ import { CLOCK, DATA_SOURCE, type Clock } from '../providers';
 /**
  * Registers publisher-owned Ed25519 public keys (ADR 0004/0009). Private keys
  * never reach the server; only owners/admins manage which keys may publish.
+ * A key's purpose is fixed at registration: `release` keys sign manifests,
+ * `freshness` keys sign channel heads (ADR 0021).
  */
 @Injectable()
 export class SigningKeysService {
@@ -67,6 +69,7 @@ export class SigningKeysService {
             name: input.name,
             publicKey: input.publicKey,
             status: 'active',
+            purpose: input.purpose,
             createdByUserId: actor.principal.userId,
             revokedAt: null,
           }),
@@ -79,7 +82,12 @@ export class SigningKeysService {
           resourceType: 'signing_key',
           resourceId: key.id,
           requestId: actor.requestId,
-          details: { applicationId: application.id, keyId: key.keyId, name: key.name },
+          details: {
+            applicationId: application.id,
+            keyId: key.keyId,
+            name: key.name,
+            purpose: key.purpose,
+          },
         });
         return toSigningKey(key);
       });

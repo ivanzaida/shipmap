@@ -124,6 +124,7 @@ export class ApplicationsService {
         name: application.name,
         registrationEnabled: application.registrationEnabled,
         updateReportingEnabled: application.updateReportingEnabled,
+        freshnessMode: application.freshnessMode,
         defaultChannelId: application.defaultChannelId,
       };
       if (input.defaultChannelId !== undefined) {
@@ -147,6 +148,10 @@ export class ApplicationsService {
       if (input.updateReportingEnabled !== undefined) {
         application.updateReportingEnabled = input.updateReportingEnabled;
       }
+      if (input.freshnessMode !== undefined) {
+        // Server behavior only (ADR 0021); clients pin their own policy.
+        application.freshnessMode = input.freshnessMode;
+      }
       const saved = await manager.save(application);
       await this.audit.record(manager, {
         organizationId: application.organizationId,
@@ -162,6 +167,7 @@ export class ApplicationsService {
             name: saved.name,
             registrationEnabled: saved.registrationEnabled,
             updateReportingEnabled: saved.updateReportingEnabled,
+            freshnessMode: saved.freshnessMode,
             defaultChannelId: saved.defaultChannelId,
           },
         },

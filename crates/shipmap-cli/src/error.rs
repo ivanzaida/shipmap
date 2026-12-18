@@ -13,14 +13,19 @@ pub enum CliError {
     },
     #[error("server or network error: {0}")]
     Unavailable(String),
+    /// Refused locally because something the server reported cannot be
+    /// trusted or would need `--allow-changes` (ADR 0021 heads).
+    #[error("refused: {0}")]
+    Refused(String),
 }
 
 impl CliError {
-    /// 2 usage, 3 rejected by Shipmap (4xx), 4 server/network, 5 local I/O or key.
+    /// 2 usage, 3 rejected by Shipmap (4xx) or refused locally as unsafe,
+    /// 4 server/network, 5 local I/O or key.
     pub fn exit_code(&self) -> u8 {
         match self {
             CliError::Usage(_) => 2,
-            CliError::Rejected { .. } => 3,
+            CliError::Rejected { .. } | CliError::Refused(_) => 3,
             CliError::Unavailable(_) => 4,
             CliError::Local(_) => 5,
         }

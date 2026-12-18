@@ -6,6 +6,7 @@ import {
   type AuthorizeUpdateRequest,
   type AuthorizeUpdateResponse,
   type UpdateCheckRequest,
+  type HeadEnvelope,
   type UpdateCheckResponse,
   type UpdateOffer,
 } from '@shipmap/contracts';
@@ -23,6 +24,7 @@ import {
 } from '@shipmap/domain';
 import type { DataSource, EntityManager } from 'typeorm';
 import type { ClientCaller } from '../auth/current.decorator';
+import { headEnvelope, headForSelection } from '../heads/channel-heads.service';
 import { ApiError } from '../common/api-error';
 import type { ApiEnv } from '../config/env';
 import { DistributionService } from '../distribution/distribution.service';
@@ -39,6 +41,8 @@ interface Decision {
   result: SelectionResult;
   /** Loaded in the same snapshot as the decision when it is an offer. */
   content: OfferContent | null;
+  /** The channel's current signed head (ADR 0021), sent in every status. */
+  head: HeadEnvelope | null;
 }
 
 /**
@@ -62,9 +66,11 @@ export class UpdatesService {
       throw ApiError.validation([{ path: 'currentVersion', message: 'must be strict SemVer' }]);
     }
     const installation = await this.recordCheckIn(caller, input);
-    const { result, content } = await this.decide(installation);
+    const { result, content, head } = await this.decide(installation);
+    // Old SDKs ignore `head`; it is present once the channel has one, in every status.
+    const signed = head ? { head } : {};
     if (result.kind !== 'offer' || !content) {
-      return { status: result.kind === 'offer' ? 'up_to_date' : result.kind };
+      return { status: result.kind === 'offer' ? 'up_to_date' : result.kind, ...signed };
     }
     const offer = await this.offer(
       installation,
@@ -73,7 +79,7 @@ export class UpdatesService {
       result.currentReleaseRevoked,
     );
     await this.recordOffer(installation, offer.releaseId, offer.rolloutId);
-    return offer;
+    return { ...offer, ...signed };
   }
 
   /**
@@ -198,7 +204,14 @@ export class UpdatesService {
 
   private async decide(installation: InstallationEntity): Promise<Decision> {
     return this.dataSource.transaction('REPEATABLE READ', async (manager) => {
-      const snapshot = await this.distribution.snapshot(manager, installation.channelId);
+      // In `enforce`, only releases of the current head are candidates (none
+      // without a head), so the server never makes offers its enforcing
+      // clients would reject. `monitor` serves the head but never narrows
+      // (ADR 0021, as accepted).
+      const freshness = await headForSelection(manager, installation);
+      const permitted =
+        freshness.mode === 'enforce' ? new Set(freshness.head?.releaseIds ?? []) : null;
+      const snapshot = await this.distribution.snapshot(manager, installation.channelId, permitted);
       const releaseIds = [snapshot.baseline?.id, snapshot.rolloutRelease?.id].filter(
         (id): id is string => id !== undefined,
       );
@@ -225,11 +238,17 @@ export class UpdatesService {
               }
             : null,
         currentReleaseRevoked: await this.currentReleaseRevoked(manager, installation),
+        permitted,
       });
+      const head = freshness.head ? headEnvelope(freshness.head) : null;
       if (result.kind !== 'offer') {
-        return { result, content: null };
+        return { result, content: null, head };
       }
-      return { result, content: await this.offerContent(manager, installation, result.releaseId) };
+      return {
+        result,
+        content: await this.offerContent(manager, installation, result.releaseId),
+        head,
+      };
     });
   }
 

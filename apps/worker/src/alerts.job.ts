@@ -9,6 +9,7 @@ import {
   alertExpiringApiKeys,
   alertFailingWebhooks,
   fanOutAlerts,
+  recordExpiringHeads,
   type AlertMail,
 } from '@shipmap/database';
 import type { DataSource } from 'typeorm';
@@ -18,6 +19,8 @@ import { JobSchedule } from './job-schedule';
 import { DATA_SOURCE, WORKER_CONFIG } from './providers';
 
 export interface AlertsRun {
+  /** Channel heads newly reported as expiring or expired (ADR 0021). */
+  heads: number;
   events: number;
   apiKeys: number;
   webhooks: number;
@@ -26,6 +29,7 @@ export interface AlertsRun {
 
 /**
  * Email alerts (ADR 0012 §4) every ALERTS_INTERVAL_SECONDS: outbox events,
+ * expiring channel heads (recorded as outbox events and webhooks, ADR 0021),
  * expiring API keys and webhooks that gave up become queued email for the
  * members who asked for them. It runs with email off too, marking everything
  * handled, so turning email on never sends alerts about the past. Recipients
@@ -69,10 +73,13 @@ export class AlertsJob implements OnApplicationBootstrap, BeforeApplicationShutd
     }
     this.running = true;
     try {
+      // Expiring heads become outbox events first, so this run alerts on them.
+      const heads = await recordExpiringHeads(this.dataSource, now);
       const events = await fanOutAlerts(this.dataSource, now, this.mail);
       const apiKeys = await alertExpiringApiKeys(this.dataSource, now, this.mail);
       const webhooks = await alertFailingWebhooks(this.dataSource, now, this.mail);
       const run: AlertsRun = {
+        heads,
         events: events.events,
         apiKeys: apiKeys.events,
         webhooks: webhooks.events,

@@ -5,6 +5,7 @@ import {
   OrganizationSchema,
   pageSchema,
   type Application,
+  type FreshnessMode,
   type UpdateApplicationRequest,
 } from '@shipmap/contracts';
 import { useQuery } from '@tanstack/react-query';
@@ -274,6 +275,114 @@ function ApplicationPanel({
   );
 }
 
+const FRESHNESS_MODES: { value: FreshnessMode; label: string; help: string }[] = [
+  {
+    value: 'off',
+    label: 'Off',
+    help: 'Offers ignore signed heads. Heads are still accepted and served to clients, and refresh events go out only for channels that have one.',
+  },
+  {
+    value: 'monitor',
+    label: 'Monitor',
+    help: 'Offers ignore signed heads; heads are served, and a refresh event goes out whenever a channel’s permitted releases change. Use it while builds verify heads without enforcing them.',
+  },
+  {
+    value: 'enforce',
+    label: 'Enforce',
+    help: 'Only releases the channel’s current signed head lists are offered. Set it last, once builds that enforce freshness are out.',
+  },
+];
+
+/**
+ * The server's use of signed channel heads (ADR 0021). It only narrows what
+ * the server offers; client builds pin their own FreshnessPolicy.
+ */
+function FreshnessPanel({
+  application,
+  canManage,
+}: {
+  application: Application;
+  canManage: boolean;
+}) {
+  const toast = useToast();
+  const [pending, setPending] = useState<FreshnessMode | null>(null);
+  const update = useApiMutation(
+    (freshnessMode: FreshnessMode) =>
+      api.patch(`/v1/applications/${application.id}`, { freshnessMode }, ApplicationSchema),
+    [['application', application.id], ['applications'], ['channel-head']],
+    (result) => {
+      setPending(null);
+      toast(`Freshness mode is now ${result.freshnessMode}`);
+    },
+  );
+  const current = FRESHNESS_MODES.find((mode) => mode.value === application.freshnessMode);
+  const narrows = (mode: FreshnessMode) => mode === 'enforce';
+  return (
+    <SettingsSection
+      title="Metadata freshness"
+      help="Signed, expiring channel heads list the releases each channel may offer. Your CI signs them with a freshness key (shipmap head sign, then shipmap head refresh on a schedule)."
+    >
+      <Panel>
+        <SettingRow
+          last
+          title="Server mode"
+          help={
+            <>
+              Controls only what the server offers. Each desktop build pins its own policy
+              (FreshnessPolicy Off, Monitor or Enforce) and never takes it from the server.{' '}
+              {current?.help}
+            </>
+          }
+          error={update.error?.message}
+        >
+          {canManage ? (
+            <TextField
+              select
+              size="small"
+              hiddenLabel
+              value={application.freshnessMode}
+              disabled={update.isPending}
+              onChange={(event) => {
+                const next = FRESHNESS_MODES.find((mode) => mode.value === event.target.value);
+                if (!next || next.value === application.freshnessMode) return;
+                if (narrows(next.value) && !narrows(application.freshnessMode)) {
+                  setPending(next.value);
+                } else {
+                  update.mutate(next.value);
+                }
+              }}
+              sx={{ width: 240, maxWidth: '100%' }}
+              slotProps={{ htmlInput: { 'aria-label': 'Freshness mode' } }}
+            >
+              {FRESHNESS_MODES.map((mode) => (
+                <MenuItem key={mode.value} value={mode.value}>
+                  {mode.label}
+                </MenuItem>
+              ))}
+            </TextField>
+          ) : (
+            <Typography sx={{ fontSize: 13 }}>
+              {current?.label ?? application.freshnessMode}
+            </Typography>
+          )}
+        </SettingRow>
+      </Panel>
+      <ConfirmDialog
+        open={pending !== null}
+        title={`Offer only releases in signed heads?`}
+        confirmLabel={`Switch to ${pending ?? ''}`}
+        busy={update.isPending}
+        onConfirm={() => pending && update.mutate(pending)}
+        onClose={() => setPending(null)}
+      >
+        From now on every channel of {application.name} offers only releases its current signed head
+        lists. A channel without a head offers nothing, and a newly promoted release is offered only
+        after a new head is signed. Check each channel&apos;s signed head first.
+      </ConfirmDialog>
+    </SettingsSection>
+  );
+}
+
 export function ApplicationSettings({
   appId,
   orgSlug,
@@ -290,12 +399,15 @@ export function ApplicationSettings({
   return (
     <QueryState query={application}>
       {(data) => (
-        <ApplicationPanel
-          key={data.id}
-          application={data}
-          orgSlug={orgSlug}
-          canManage={canManage}
-        />
+        <Stack spacing={3.5}>
+          <ApplicationPanel
+            key={data.id}
+            application={data}
+            orgSlug={orgSlug}
+            canManage={canManage}
+          />
+          <FreshnessPanel application={data} canManage={canManage} />
+        </Stack>
       )}
     </QueryState>
   );

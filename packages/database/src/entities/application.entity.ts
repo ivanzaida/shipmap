@@ -27,6 +27,15 @@ export class ApplicationEntity {
   @Column({ name: 'update_reporting_enabled', type: 'boolean', default: true })
   updateReportingEnabled!: boolean;
 
+  /**
+   * What the server does with signed channel heads (ADR 0021): heads are
+   * served whenever one exists; `enforce` also offers only releases the
+   * current head lists, `monitor` and `off` do not narrow offers. Clients
+   * decide their own policy in the application build.
+   */
+  @Column({ name: 'freshness_mode', type: 'varchar', length: 16, default: 'off' })
+  freshnessMode!: 'off' | 'monitor' | 'enforce';
+
   @Column({ name: 'default_channel_id', type: 'uuid', nullable: true })
   defaultChannelId!: string | null;
 

@@ -7,11 +7,18 @@
 //!
 //! Environment: SHIPMAP_ENDPOINT, SHIPMAP_APP_ID, SHIPMAP_PUBLIC_KEY,
 //! SHIPMAP_DATA_DIR, SHIPMAP_CURRENT_VERSION, SHIPMAP_CHANNEL (optional),
-//! SHIPMAP_ENROLLMENT_TOKEN (optional, ADR 0016).
+//! SHIPMAP_ENROLLMENT_TOKEN (optional, ADR 0016). Freshness (ADR 0021):
+//! SHIPMAP_E2E_CHANNEL (pinned channel; overrides SHIPMAP_CHANNEL),
+//! SHIPMAP_E2E_FRESHNESS (`off`, `monitor` or `enforce`; default `off`) and
+//! SHIPMAP_E2E_FRESHNESS_KEY (base64url freshness public key). A check the
+//! policy refuses prints `{"result":"metadata_stale","reason":"<code>"}`.
 
 use semver::Version;
 use serde_json::json;
-use shipmap_sdk::{LaunchReport, ShipmapClient, ShipmapConfig, Target, TrustedKey, UpdateCheck};
+use shipmap_sdk::{
+    FreshnessPolicy, FreshnessResult, LaunchReport, ShipmapClient, ShipmapConfig, Target,
+    TrustedKey, UpdateCheck,
+};
 use std::path::PathBuf;
 
 fn env(name: &str) -> Result<String, String> {
@@ -44,7 +51,20 @@ fn run() -> Result<serde_json::Value, String> {
         &data_dir,
     );
     config.allow_insecure_loopback = true;
-    config.channel = std::env::var("SHIPMAP_CHANNEL").ok();
+    config.channel = std::env::var("SHIPMAP_E2E_CHANNEL")
+        .or_else(|_| std::env::var("SHIPMAP_CHANNEL"))
+        .ok();
+    config.freshness = match std::env::var("SHIPMAP_E2E_FRESHNESS").as_deref() {
+        Err(_) | Ok("off") => FreshnessPolicy::Off,
+        Ok("monitor") => FreshnessPolicy::Monitor,
+        Ok("enforce") => FreshnessPolicy::Enforce,
+        Ok(other) => return Err(format!("unknown SHIPMAP_E2E_FRESHNESS {other}")),
+    };
+    if let Ok(key) = std::env::var("SHIPMAP_E2E_FRESHNESS_KEY") {
+        config
+            .freshness_keys
+            .push(TrustedKey::from_base64url(&key).map_err(|e| e.to_string())?);
+    }
     config.enrollment_token = std::env::var("SHIPMAP_ENROLLMENT_TOKEN")
         .ok()
         .map(Into::into);
@@ -67,15 +87,37 @@ fn run() -> Result<serde_json::Value, String> {
     };
 
     let check = client.check_for_update().map_err(|e| e.to_string())?;
+    let freshness = match client.freshness_status().last_result {
+        FreshnessResult::NotChecked => json!({ "kind": "not_checked" }),
+        FreshnessResult::NotPresent => json!({ "kind": "not_present" }),
+        FreshnessResult::Verified {
+            sequence,
+            expires_at_unix,
+        } => json!({ "kind": "verified", "sequence": sequence, "expiresAtUnix": expires_at_unix }),
+        FreshnessResult::Failed(reason) => json!({ "kind": "failed", "reason": reason.code() }),
+    };
     let UpdateCheck::Available(offer) = check else {
         let status = match check {
             UpdateCheck::UpToDate => "up_to_date",
             UpdateCheck::NoEligibleUpdate => "no_eligible_update",
             UpdateCheck::UnsupportedTarget => "unsupported_target",
             UpdateCheck::CurrentReleaseRevoked => "current_release_revoked",
+            UpdateCheck::MetadataStale { reason } => {
+                return Ok(json!({
+                    "result": "metadata_stale",
+                    "reason": reason.code(),
+                    "freshness": freshness,
+                    "launch": launch
+                }));
+            }
             UpdateCheck::Available(_) => "update_available",
         };
-        return Ok(json!({ "result": "no_update", "status": status, "launch": launch }));
+        return Ok(json!({
+            "result": "no_update",
+            "status": status,
+            "freshness": freshness,
+            "launch": launch
+        }));
     };
     let version = offer.version().to_string();
     let downloads = data_dir.join("downloads");
@@ -101,6 +143,7 @@ fn run() -> Result<serde_json::Value, String> {
         "result": "installed",
         "version": version,
         "attemptId": attempt,
+        "freshness": freshness,
         "launch": launch
     }))
 }

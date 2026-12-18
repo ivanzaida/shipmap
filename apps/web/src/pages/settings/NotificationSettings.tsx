@@ -50,6 +50,10 @@ const COPY: Record<AlertKindName, { title: string; help: string }> = {
     title: 'Webhook deliveries failing',
     help: 'An outbound webhook gave up on a delivery after about 22 hours of retries. At most one email per endpoint a day.',
   },
+  'channel_head.expiring': {
+    title: 'Channel head expiring',
+    help: 'A channel’s signed head expires within 3 days, and again when it has expired. Builds that enforce freshness stop updating in that channel until a new head is signed.',
+  },
 };
 
 const SECTIONS: {
@@ -73,7 +77,7 @@ const SECTIONS: {
     title: 'Operations',
     help: () => 'Things that need an owner or admin before they break updates.',
     badge: 'Owners and admins',
-    alerts: ['api_key.expiring', 'webhook.failing'],
+    alerts: ['api_key.expiring', 'webhook.failing', 'channel_head.expiring'],
   },
 ];
 

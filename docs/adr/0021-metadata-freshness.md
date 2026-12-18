@@ -1,6 +1,7 @@
 # ADR 0021: Metadata freshness and compromise resilience (TUF evaluation)
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-18): option B, implemented as described in
+  "Implementation and deviations (as accepted)" at the end
 - **Date:** 2026-12-18
 - **Refines:** ADR 0004 (signing boundary), ADR 0009 (manifest v1), ADR 0010
   (client trust). Does not change any existing format or test vector.
@@ -11,7 +12,8 @@ ADR 0004 left a known gap: manifest signatures never expire, and it deferred
 the decision to "evaluate TUF for stronger metadata freshness rather than
 indefinitely extending bespoke crypto". HANDOVER §10 and §17 ask the same
 question ("whether adopting TUF from the start is warranted"). This ADR is that
-evaluation. It writes no code.
+evaluation. The evaluation itself writes no code; option B was accepted and
+implemented on 2026-12-18 (see the last section).
 
 ### What the client trusts today
 
@@ -243,8 +245,9 @@ quoted is unverified.
 
 Adopt **option B** in phases, with enforcement opt-in per application and
 decided by the application build, not by the server. Revisit full TUF (option
-A) when a trigger in "Revisit triggers" fires. Until this ADR is accepted,
-option C remains the behavior.
+A) when a trigger in "Revisit triggers" fires. Accepted and implemented on
+2026-12-18; applications that keep `FreshnessPolicy::Off` keep the behavior of
+option C.
 
 Independent of the choice, two small changes are worth doing now because they
 close real gaps cheaply and need no new format (both done 2026-12-18:
@@ -599,3 +602,91 @@ root.
 - Repository code read for this evaluation: `crates/shipmap-updater/src/verify.rs`,
   `crates/shipmap-sdk/src/{client,config,state}.rs`,
   `apps/api/src/updates/updates.service.ts`, `docs/threat-model.md`.
+
+## Implementation and deviations (as accepted)
+
+Accepted on 2026-12-18 and built as the design sketch above, with the open
+questions answered by their recommendations: heads per channel; phase 1
+requires `channel` pinned in `ShipmapConfig` whenever the policy is not `Off`
+(`initialize` refuses otherwise); 14 days of validity and a 7-day refresh as
+defaults; no signed revocation list; no new telemetry (head status stays local
+to the application through `freshness_status()`, ADR 0006). Where the code
+differs from the sketch, the code is as follows:
+
+1. **Server `monitor` does not narrow offers.** The sketch is inconsistent:
+   its `selectUpdate` bullet narrows "when the application's mode is not
+   `off`", while migration step 5 moves the server to `enforce` last because
+   "it only narrows what the server offers". Only `enforce` narrows. In every
+   mode a head is served once the channel has one; `monitor` (like
+   `enforce`) also records `channel_head.refresh_needed` for channels that
+   have no head yet, and the dashboard warns about drift.
+2. **Baseline under `enforce`.** The channel baseline becomes the highest
+   approved release the head lists (pure `channelBaseline`), so a rollout
+   that completed before the head was refreshed falls back to the previous
+   approved release instead of offering nothing. Rollout candidates outside
+   the head are skipped like withdrawn ones (`selectUpdate` input
+   `permitted`).
+3. **Envelope everywhere.** Update checks carry `head` as the same
+   `{ document, signatures: [{ keyId, signature }] }` envelope that is
+   uploaded (not `document`, `signature`, `keyId`), and `channel_heads`
+   stores `signatures` as a JSON array of one or two entries instead of one
+   signature and key ID column. It also stores `channel_slug`,
+   `release_ids`, who uploaded it and the expiry alert stage. The check
+   route stays `POST /v1/client/updates/check`.
+4. **Routes.** Channels are addressed by slug, the name the document
+   carries; besides `head-draft` (`releases.publish`) and `PUT head`
+   (`releases.publish`), `GET head` (current head, unsigned permitted set
+   and `inSync`) and `GET heads` (history) need `releases.read`. Every route
+   resolves its tenant through `AccessService`; probes are in
+   `apps/api/src/m21.integration.test.ts`.
+5. **Server checks.** Stricter than the client: every signature in an
+   uploaded envelope must be by a registered, active `freshness` key of the
+   application and verify (the client ignores unverifiable extras); an
+   already expired head is refused (`head_expired`); a release key gives
+   `wrong_key_purpose`. Refusals are 422 `invalid_head` (with `detail`),
+   `unknown_signing_key`, `wrong_key_purpose`, `signing_key_revoked`,
+   `signature_invalid`, `head_mismatch`, `issued_in_future`, `head_expired`,
+   `release_not_permitted` (with `problems`) and 409
+   `head_sequence_not_newer`. Key purposes are fixed (a trigger refuses
+   changing one) and a release can be published only with a `release` key
+   (API check and a trigger on `releases`).
+6. **Format details.** `sequence` is 1 to 2^53 − 1; an empty `releases` list
+   is valid (nothing permitted); `channel` is a slug. Bounded client codes:
+   format, signature, unpinned key, application and channel all map to
+   `head_invalid`; a lower sequence and an equal sequence with different
+   bytes (equivocation) both to `head_rollback`. A finer `detail` (same
+   names in TypeScript, Rust and `docs/test-vectors/head-v1.json`) is for
+   logs and tests only.
+7. **Floor identity.** The persisted floor is discarded when the pinned
+   freshness key set **or the pinned channel** changes. A concurrent check
+   never moves a stored floor backwards. Under `Monitor` a valid head that
+   does not list the offer is recorded as `offer_not_in_head` and the floor
+   is not advanced. `Enforce` requires a valid head for every status,
+   including `unsupported_target`.
+8. **Refresh events.** `channel_head.refresh_needed` is recorded when a
+   promotion (including the one a rollout start makes), a withdrawal or a
+   revocation changes a channel's permitted set; publishing alone does not
+   (a published release is in no channel until promoted).
+   `channel_head.expiring` is recorded by the worker 3 days before and on
+   expiry of a channel's current head (once each), delivered as a webhook and
+   as the alert `channel_head.expiring` (default on for owners and admins)
+   through `fanOutAlerts`.
+9. **CLI.** There is no `key register` command (registration needs a user
+   with `applications.manage`, which CI API keys never have), so the purpose
+   is chosen in the dashboard or `POST …/signing-keys` with
+   `"purpose": "freshness"`. `head sign` and `head refresh` derive the
+   sequence from the current head verified with the publisher's own
+   freshness key (not from the draft); `head sign --sequence` overrides it
+   for recovery. `refresh` also drops withdrawn releases (a removal can only
+   deny an offer) and, when the previous head listed nothing, adds nothing
+   without `--allow-changes`. `release publish --sign-head` also promotes the
+   release to `--channel`, because a head may only list promoted releases.
+10. **Vectors.** `docs/test-vectors/head-v1.json` carries, per case, the
+    client expectation and, where it applies, the server's expected code;
+    `scripts/generate-head-vectors.mjs` formats its output with the
+    repository's Prettier settings so the file is reproducible and passes
+    `format:check`.
+11. **Dashboard.** Built in plain MUI without a Pencil design yet: the
+    Channels page shows each channel's signed head (status, expiry, keys,
+    listed releases, drift, history), application settings choose the
+    server mode, signing keys get a purpose.

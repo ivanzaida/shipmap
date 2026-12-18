@@ -17,6 +17,7 @@ import {
   ReleaseEntity,
   RolloutDecisionEntity,
   RolloutEntity,
+  recordHeadRefreshNeeded,
   recordReleaseEvent,
   recordRolloutEvent,
   type RolloutDecisionKind,
@@ -197,6 +198,9 @@ export class RolloutsService {
 
         const creator = this.creator(caller);
         if (!entry) {
+          // Starting a rollout promotes the release; a signed head must list
+          // it before enforcing clients accept it (ADR 0021).
+          await recordHeadRefreshNeeded(manager, channel, 'promoted', release, now, creator);
           await manager.save(
             manager.create(ChannelReleaseEntity, {
               channelId: channel.id,
@@ -585,6 +589,14 @@ export class RolloutsService {
       await recordReleaseEvent(manager, 'release.withdrawn', withdrawn, now, this.creator(caller), {
         channel,
       });
+      await recordHeadRefreshNeeded(
+        manager,
+        channel,
+        'withdrawn',
+        withdrawn,
+        now,
+        this.creator(caller),
+      );
       await this.audit.record(manager, {
         organizationId: application.organizationId,
         applicationId: application.id,

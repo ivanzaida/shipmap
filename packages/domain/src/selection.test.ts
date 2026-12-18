@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { cohortBucket } from './cohort';
 import type { ArtifactTarget } from './releases';
-import { selectUpdate, type SelectableRelease, type SelectionInput } from './selection';
+import {
+  channelBaseline,
+  selectUpdate,
+  type SelectableRelease,
+  type SelectionInput,
+} from './selection';
 
 const win: ArtifactTarget = { platform: 'windows', arch: 'x86_64', packageType: 'msi' };
 const mac: ArtifactTarget = { platform: 'macos', arch: 'aarch64', packageType: 'dmg' };
@@ -205,6 +210,49 @@ describe('selectUpdate', () => {
       releaseId: 'r-1.0.1',
       rolloutId: null,
       currentReleaseRevoked: true,
+    });
+  });
+
+  describe('with a signed channel head (ADR 0021)', () => {
+    it('falls back to the highest approved release the head lists', () => {
+      const approved = [release('1.0.0'), release('1.2.0'), release('1.1.0')];
+      expect(channelBaseline(approved)?.version).toBe('1.2.0');
+      expect(channelBaseline(approved, new Set(['r-1.0.0', 'r-1.1.0']))?.version).toBe('1.1.0');
+      expect(channelBaseline(approved, new Set())).toBeNull();
+      expect(channelBaseline([])).toBeNull();
+    });
+
+    it('offers only releases the head lists', () => {
+      const baseline = release('2.0.0');
+      const candidate = release('3.0.0');
+      const id = installation(true, 5000);
+      const both = input({
+        installationId: id,
+        baseline,
+        rollout: rollout(candidate, 5000),
+      });
+      expect(selectUpdate({ ...both, permitted: new Set([baseline.releaseId]) })).toMatchObject({
+        kind: 'offer',
+        releaseId: baseline.releaseId,
+      });
+      expect(
+        selectUpdate({ ...both, permitted: new Set([baseline.releaseId, candidate.releaseId]) }),
+      ).toMatchObject({ kind: 'offer', releaseId: candidate.releaseId });
+      // `null` means freshness mode off: no narrowing.
+      expect(selectUpdate({ ...both, permitted: null })).toMatchObject({
+        releaseId: candidate.releaseId,
+      });
+    });
+
+    it('offers nothing while no head exists', () => {
+      expect(selectUpdate(input({ baseline: release('2.0.0'), permitted: new Set() }))).toEqual({
+        kind: 'up_to_date',
+      });
+      expect(
+        selectUpdate(
+          input({ baseline: release('2.0.0'), permitted: new Set(), currentReleaseRevoked: true }),
+        ),
+      ).toEqual({ kind: 'current_release_revoked' });
     });
   });
 });

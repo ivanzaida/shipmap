@@ -17,6 +17,8 @@ export const WEBHOOK_EVENT_TYPES = [
   'rollout.completed',
   'rollout.cancelled',
   'rollout.revoked',
+  'channel_head.refresh_needed',
+  'channel_head.expiring',
 ] as const;
 export type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];
 

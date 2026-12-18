@@ -1,10 +1,14 @@
 import {
   API_KEY_EXPIRED_NOTICE_SECONDS,
   API_KEY_EXPIRY_WARNING_SECONDS,
+  HEAD_EXPIRED_NOTICE_SECONDS,
+  HEAD_EXPIRY_WARNING_SECONDS,
   WEBHOOK_FAILURE_ALERT_INTERVAL_SECONDS,
   alertForEvent,
   apiKeyExpiryDue,
   apiKeyExpiryEmail,
+  headExpiryDue,
+  headExpiryEmail,
   isAlertEnabled,
   isRole,
   releaseAlertEmail,
@@ -14,11 +18,13 @@ import {
   type AlertKind,
   type AlertScope,
   type ApiKeyExpiryStage,
+  type HeadExpiryStage,
   type RenderedEmail,
 } from '@shipmap/domain';
 import { In, type DataSource, type EntityManager } from 'typeorm';
 import { ApiKeyEntity } from './entities/api-key.entity';
 import { ApplicationEntity } from './entities/application.entity';
+import { ChannelHeadEntity } from './entities/channel-head.entity';
 import { ChannelEntity } from './entities/channel.entity';
 import { IncomingWebhookEntity } from './entities/incoming-webhook.entity';
 import { OrganizationEntity } from './entities/organization.entity';
@@ -26,7 +32,7 @@ import { ReleaseEntity } from './entities/release.entity';
 import { RolloutEntity } from './entities/rollout.entity';
 import { UserEntity } from './entities/user.entity';
 import { enqueueEmail } from './mail';
-import type { WebhookEventBody } from './webhooks';
+import { recordHeadExpiring, type WebhookEventBody } from './webhooks';
 
 /**
  * Email alerts (ADR 0012 §4): the worker turns outbox events and a few
@@ -214,6 +220,25 @@ async function renderEvent(
     });
   }
 
+  if (event.event_type === 'channel_head.expiring') {
+    const headId = text(record(data.head).id);
+    const head = headId ? await manager.findOneBy(ChannelHeadEntity, { id: headId }) : null;
+    if (!head) return null;
+    const [channel, application] = await Promise.all([
+      manager.findOneByOrFail(ChannelEntity, { id: head.channelId }),
+      manager.findOneByOrFail(ApplicationEntity, { id: head.applicationId }),
+    ]);
+    return headExpiryEmail({
+      ...scope,
+      channel: { slug: channel.slug, name: channel.name },
+      sequence: head.sequence,
+      expiresAt: head.expiresAt,
+      expired: data.expired === true,
+      freshnessMode: application.freshnessMode,
+      now: occurredAt,
+    });
+  }
+
   if (isKeyOf(RELEASE_EVENTS, event.event_type)) {
     const releaseId = text(release.id);
     const entity = releaseId ? await manager.findOneBy(ReleaseEntity, { id: releaseId }) : null;
@@ -348,6 +373,49 @@ export async function alertExpiringApiKeys(
     }
     return { events: handled, emails };
   });
+}
+
+/**
+ * Records `channel_head.expiring` (ADR 0021) when a channel's current head
+ * has three days of validity left and again when it expires, once each; the
+ * stage is stored on the head row. The event goes out as a webhook (the
+ * publisher's CI can refresh) and as an alert through {@link fanOutAlerts}.
+ * Superseded heads are never reported.
+ */
+export async function recordExpiringHeads(
+  dataSource: DataSource,
+  now: Date,
+  limit = 100,
+): Promise<number> {
+  return dataSource.transaction(async (manager) => {
+    const candidates = await manager.query<{ id: string }[]>(
+      `SELECT h.id FROM channel_heads h
+        WHERE h.expiry_alert_stage < 2
+          AND h.expires_at <= $1::timestamptz + make_interval(secs => $2)
+          AND h.expires_at > $1::timestamptz - make_interval(secs => $3)
+          AND h.sequence = (SELECT max(c.sequence) FROM channel_heads c WHERE c.channel_id = h.channel_id)
+        ORDER BY h.expires_at LIMIT $4
+        FOR UPDATE OF h SKIP LOCKED`,
+      [now, HEAD_EXPIRY_WARNING_SECONDS, HEAD_EXPIRED_NOTICE_SECONDS, limit],
+    );
+    const heads =
+      candidates.length > 0
+        ? await manager.findBy(ChannelHeadEntity, { id: In(candidates.map((row) => row.id)) })
+        : [];
+    let recorded = 0;
+    for (const head of heads) {
+      const due = headExpiryDue(head.expiresAt, headStage(head.expiryAlertStage), now);
+      if (!due) continue;
+      await manager.update(ChannelHeadEntity, { id: head.id }, { expiryAlertStage: due });
+      await recordHeadExpiring(manager, head, due === 2, now);
+      recorded += 1;
+    }
+    return recorded;
+  });
+}
+
+function headStage(value: number): HeadExpiryStage {
+  return value >= 2 ? 2 : value === 1 ? 1 : 0;
 }
 
 function expiryStage(value: number): ApiKeyExpiryStage {

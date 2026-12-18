@@ -995,7 +995,7 @@ paths:
     post:
       operationId: registerSigningKey
       summary: Register a publisher Ed25519 public key (owner/admin, user session only)
-      description: Private keys never reach Shipmap (ADR 0004). keyId is derived from the key (ADR 0009).
+      description: "Private keys never reach Shipmap (ADR 0004). keyId is derived from the key (ADR 0009). purpose is fixed at registration: release keys sign manifests, freshness keys sign channel heads (ADR 0021); neither can do the other's job."
       requestBody:
         required: true
         content:
@@ -1011,6 +1011,91 @@ paths:
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
+  /v1/applications/{appId}/channels/{slug}/head:
+    parameters:
+      [{ $ref: '#/components/parameters/AppId' }, { $ref: '#/components/parameters/ChannelSlug' }]
+    get:
+      operationId: getChannelHead
+      summary: The channel's current signed head and how it compares to the server state (releases.read)
+      description: Users and CI API keys of the application (ADR 0021). head is null until one is stored. permittedReleases is the unsigned server view (published, promoted and not withdrawn, newest 32); inSync tells whether the head lists exactly those.
+      responses:
+        '200':
+          description: Head status.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChannelHeadStatus' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    put:
+      operationId: putChannelHead
+      summary: Store a head signed by the publisher's freshness keys (releases.publish)
+      description: >-
+        The server verifies and stores; it never signs (ADR 0021). Checked in one transaction
+        under the channel lock: one or two signatures by distinct registered, active keys of
+        purpose freshness; each verifies over the exact bytes; the bytes are canonical
+        shipmap.head.v1 (at most 16 KiB, 32 releases sorted by releaseId, expiresAt after
+        issuedAt and at most 90 days later); applicationId and channel name this application
+        and channel; sequence strictly above the stored head; issuedAt at most 5 minutes ahead;
+        not expired; every listed release exists, is published, promoted to this channel, not
+        withdrawn, with the same version and manifest digest. 422 codes invalid_head
+        (details.detail), unknown_signing_key, wrong_key_purpose, signing_key_revoked,
+        signature_invalid, head_mismatch, issued_in_future, head_expired,
+        release_not_permitted (details.problems); 409 head_sequence_not_newer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/HeadEnvelope' }
+      responses:
+        '200':
+          description: The stored head.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChannelHead' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+  /v1/applications/{appId}/channels/{slug}/heads:
+    parameters:
+      [{ $ref: '#/components/parameters/AppId' }, { $ref: '#/components/parameters/ChannelSlug' }]
+    get:
+      operationId: listChannelHeads
+      summary: Accepted heads of the channel, newest first (releases.read)
+      parameters:
+        [{ $ref: '#/components/parameters/Limit' }, { $ref: '#/components/parameters/Cursor' }]
+      responses:
+        '200':
+          description: Page of heads.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/ChannelHead' } }
+                  nextCursor: { type: [string, 'null'] }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/applications/{appId}/channels/{slug}/head-draft:
+    parameters:
+      [{ $ref: '#/components/parameters/AppId' }, { $ref: '#/components/parameters/ChannelSlug' }]
+    get:
+      operationId: getChannelHeadDraft
+      summary: An unsigned template of the permitted set (releases.publish)
+      description: Next sequence, the releases permitted now and the previous head's releases with their current status. Tooling must not trust it; the shipmap CLI re-fetches and verifies every listed manifest and derives the sequence from the previous signed head (ADR 0021).
+      responses:
+        '200':
+          description: Draft.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HeadDraft' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
   /v1/signing-keys/{signingKeyId}/revoke:
     parameters: [{ $ref: '#/components/parameters/SigningKeyId' }]
     post:
@@ -1150,7 +1235,7 @@ paths:
     post:
       operationId: publishRelease
       summary: Publish a draft with a publisher-signed manifest (releases.publish)
-      description: Verifies the Ed25519 signature over the exact manifest bytes with an active registered key, then that the bytes are canonical manifest v1 describing exactly this release and its finalized artifacts (ADR 0009). 422 codes unknown_signing_key, signing_key_revoked, signature_invalid, invalid_manifest, non_canonical_manifest, manifest_mismatch (details.problems). 409 release_not_draft, no_artifacts, artifacts_verifying (wait for verification, ADR 0015), artifacts_pending (pending or rejected artifacts).
+      description: Verifies the Ed25519 signature over the exact manifest bytes with an active registered key, then that the bytes are canonical manifest v1 describing exactly this release and its finalized artifacts (ADR 0009). 422 codes unknown_signing_key, signing_key_revoked, wrong_key_purpose (a freshness key, ADR 0021), signature_invalid, invalid_manifest, non_canonical_manifest, manifest_mismatch (details.problems). 409 release_not_draft, no_artifacts, artifacts_verifying (wait for verification, ADR 0015), artifacts_pending (pending or rejected artifacts).
       requestBody:
         required: true
         content:
@@ -1255,7 +1340,7 @@ paths:
     post:
       operationId: checkForUpdate
       summary: Resolve the update offer for this installation
-      description: Authenticated by the installation credential (smi_...). Application, channel and target come from the registration; the body only reports the running version. Only strictly newer versions with an artifact for the exact target are offered. An offer is recorded server-side once per installation and release (ADR 0016) for the offer funnel.
+      description: Authenticated by the installation credential (smi_...). Application, channel and target come from the registration; the body only reports the running version. Only strictly newer versions with an artifact for the exact target are offered. An offer is recorded server-side once per installation and release (ADR 0016) for the offer funnel. Once the channel has a signed head, every status carries it as head (ADR 0021); in freshness mode enforce only releases the head lists are offered.
       security: [{ installationAuth: [] }]
       requestBody:
         required: true
@@ -1924,6 +2009,14 @@ components:
       { name: artifactId, in: path, required: true, schema: { type: string, format: uuid } }
     SigningKeyId:
       { name: signingKeyId, in: path, required: true, schema: { type: string, format: uuid } }
+    ChannelSlug:
+      {
+        name: slug,
+        in: path,
+        required: true,
+        description: 'The channel slug, as the signed head names it.',
+        schema: { $ref: '#/components/schemas/Slug' },
+      }
     RolloutId: { name: rolloutId, in: path, required: true, schema: { type: string, format: uuid } }
     WebhookId: { name: webhookId, in: path, required: true, schema: { type: string, format: uuid } }
     IncomingWebhookId:
@@ -2209,6 +2302,7 @@ components:
           }
         downloadUrlExpiresAt: { $ref: '#/components/schemas/Timestamp' }
         currentReleaseRevoked: { type: boolean }
+        head: { $ref: '#/components/schemas/HeadEnvelope' }
     UpdateCheckResponse:
       oneOf:
         - { $ref: '#/components/schemas/UpdateOffer' }
@@ -2220,7 +2314,118 @@ components:
                 type: string,
                 enum: [up_to_date, no_eligible_update, unsupported_target, current_release_revoked],
               }
+            head: { $ref: '#/components/schemas/HeadEnvelope' }
       discriminator: { propertyName: status }
+    HeadEnvelope:
+      type: object
+      description: A signed channel head (ADR 0021). Present in update checks once the channel has one; old SDKs ignore it.
+      required: [document, signatures]
+      properties:
+        document:
+          {
+            type: string,
+            maxLength: 21846,
+            pattern: '^[A-Za-z0-9_-]+$',
+            description: 'Exact canonical shipmap.head.v1 bytes (at most 16 KiB), unpadded base64url.',
+          }
+        signatures:
+          type: array
+          minItems: 1
+          maxItems: 2
+          description: Two only while a freshness key is rotated.
+          items:
+            type: object
+            required: [keyId, signature]
+            properties:
+              keyId: { type: string, pattern: '^[0-9a-f]{32}$' }
+              signature: { type: string, minLength: 86, maxLength: 86, pattern: '^[A-Za-z0-9_-]+$' }
+    HeadRelease:
+      type: object
+      required: [releaseId, version, manifestSha256]
+      properties:
+        releaseId: { type: string, format: uuid }
+        version: { type: string }
+        manifestSha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+    ChannelHead:
+      type: object
+      required:
+        [
+          id,
+          applicationId,
+          channelId,
+          channel,
+          sequence,
+          issuedAt,
+          expiresAt,
+          documentSha256,
+          keyIds,
+          releases,
+          freshness,
+          createdAt,
+          envelope,
+        ]
+      properties:
+        id: { type: string, format: uuid }
+        applicationId: { type: string, format: uuid }
+        channelId: { type: string, format: uuid }
+        channel: { type: string }
+        sequence: { type: integer, minimum: 1 }
+        issuedAt: { $ref: '#/components/schemas/Timestamp' }
+        expiresAt: { $ref: '#/components/schemas/Timestamp' }
+        documentSha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+        keyIds: { type: array, items: { type: string } }
+        releases: { type: array, items: { $ref: '#/components/schemas/HeadRelease' } }
+        freshness:
+          {
+            type: string,
+            enum: [fresh, expiring, expired],
+            description: 'expiring means 3 days or less of validity left.',
+          }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+        envelope: { $ref: '#/components/schemas/HeadEnvelope' }
+    ChannelHeadStatus:
+      type: object
+      required: [applicationId, channelId, channel, freshnessMode, head, permittedReleases, inSync]
+      properties:
+        applicationId: { type: string, format: uuid }
+        channelId: { type: string, format: uuid }
+        channel: { type: string }
+        freshnessMode: { $ref: '#/components/schemas/FreshnessMode' }
+        head:
+          oneOf: [{ $ref: '#/components/schemas/ChannelHead' }, { type: 'null' }]
+        permittedReleases: { type: array, items: { $ref: '#/components/schemas/HeadRelease' } }
+        inSync: { type: boolean }
+    HeadDraft:
+      type: object
+      required: [applicationId, channel, sequence, releases, previous]
+      properties:
+        applicationId: { type: string, format: uuid }
+        channel: { type: string }
+        sequence: { type: integer, minimum: 1 }
+        releases: { type: array, items: { $ref: '#/components/schemas/HeadRelease' } }
+        previous:
+          oneOf:
+            - type: 'null'
+            - type: object
+              required: [sequence, expiresAt, releases]
+              properties:
+                sequence: { type: integer }
+                expiresAt: { $ref: '#/components/schemas/Timestamp' }
+                releases:
+                  type: array
+                  items:
+                    allOf:
+                      - { $ref: '#/components/schemas/HeadRelease' }
+                      - type: object
+                        required: [status, permitted]
+                        properties:
+                          status:
+                            { type: [string, 'null'], enum: [draft, published, revoked, null] }
+                          permitted: { type: boolean }
+    FreshnessMode:
+      type: string
+      enum: [off, monitor, enforce]
+      description: Server behavior only (ADR 0021); heads are served in every mode once one exists, and enforce offers only releases the current head lists. Client builds pin their own policy.
     AuthorizeUpdateRequest:
       type: object
       required: [releaseId]
@@ -2265,6 +2470,8 @@ components:
         - rollout.completed
         - rollout.cancelled
         - rollout.revoked
+        - channel_head.refresh_needed
+        - channel_head.expiring
     WebhookEndpoint:
       type: object
       required: [id, applicationId, url, description, eventTypes, enabled, createdAt, updatedAt]
@@ -2711,7 +2918,7 @@ components:
         nextCursor: { type: [string, 'null'] }
     SigningKey:
       type: object
-      required: [id, applicationId, keyId, name, publicKey, status, createdAt, revokedAt]
+      required: [id, applicationId, keyId, name, publicKey, status, purpose, createdAt, revokedAt]
       properties:
         id: { type: string, format: uuid }
         applicationId: { type: string, format: uuid }
@@ -2719,14 +2926,20 @@ components:
         name: { type: string }
         publicKey: { type: string, description: Raw 32-byte Ed25519 key, unpadded base64url. }
         status: { type: string, enum: [active, revoked] }
+        purpose: { $ref: '#/components/schemas/SigningKeyPurpose' }
         createdAt: { $ref: '#/components/schemas/Timestamp' }
         revokedAt: { type: [string, 'null'], format: date-time }
+    SigningKeyPurpose:
+      type: string
+      enum: [release, freshness]
+      description: release keys sign manifests, freshness keys sign channel heads (ADR 0021). Fixed at registration.
     CreateSigningKeyRequest:
       type: object
       required: [name, publicKey]
       properties:
         name: { $ref: '#/components/schemas/Name' }
         publicKey: { type: string, minLength: 43, maxLength: 43, pattern: '^[A-Za-z0-9_-]+$' }
+        purpose: { $ref: '#/components/schemas/SigningKeyPurpose', default: release }
     Artifact:
       type: object
       required:
@@ -2964,6 +3177,7 @@ components:
         - release.published
         - api_key.expiring
         - webhook.failing
+        - channel_head.expiring
     NotificationSettings:
       type: object
       required: [applicationId, email, emailEnabled, alerts]
@@ -3224,6 +3438,7 @@ components:
           name,
           registrationEnabled,
           updateReportingEnabled,
+          freshnessMode,
           defaultChannelId,
           createdAt,
         ]
@@ -3235,6 +3450,7 @@ components:
         registrationEnabled: { type: boolean }
         updateReportingEnabled:
           { type: boolean, description: Per-application control for update-attempt reporting. }
+        freshnessMode: { $ref: '#/components/schemas/FreshnessMode' }
         defaultChannelId: { type: [string, 'null'], format: uuid }
         createdAt: { $ref: '#/components/schemas/Timestamp' }
     CreateApplicationRequest:
@@ -3251,6 +3467,7 @@ components:
         name: { $ref: '#/components/schemas/Name' }
         registrationEnabled: { type: boolean }
         updateReportingEnabled: { type: boolean }
+        freshnessMode: { $ref: '#/components/schemas/FreshnessMode' }
         defaultChannelId:
           { type: string, format: uuid, description: Must be a channel of the same application. }
     Channel:

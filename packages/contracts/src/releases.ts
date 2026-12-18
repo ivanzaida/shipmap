@@ -25,6 +25,10 @@ const Base64Url = (length: number) =>
 
 // Signing keys ---------------------------------------------------------------
 
+/** `release` keys sign manifests; `freshness` keys sign channel heads (ADR 0021). */
+export const SigningKeyPurposeSchema = z.enum(['release', 'freshness']);
+export type SigningKeyPurpose = z.infer<typeof SigningKeyPurposeSchema>;
+
 export const SigningKeySchema = z.object({
   id: z.uuid(),
   applicationId: z.uuid(),
@@ -32,6 +36,7 @@ export const SigningKeySchema = z.object({
   name: z.string(),
   publicKey: z.string(),
   status: z.enum(['active', 'revoked']),
+  purpose: SigningKeyPurposeSchema,
   createdAt: z.iso.datetime(),
   revokedAt: z.iso.datetime().nullable(),
 });
@@ -41,6 +46,8 @@ export const CreateSigningKeyRequestSchema = z.object({
   name: z.string().trim().min(1).max(200),
   /** Raw 32-byte Ed25519 public key, unpadded base64url. */
   publicKey: Base64Url(43),
+  /** Fixed at registration. */
+  purpose: SigningKeyPurposeSchema.default('release'),
 });
 export type CreateSigningKeyRequest = z.infer<typeof CreateSigningKeyRequestSchema>;
 

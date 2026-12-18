@@ -27,6 +27,7 @@ export const AREAS: { resourceType: string; label: string }[] = [
   { resourceType: 'membership', label: 'Members' },
   { resourceType: 'application', label: 'Application' },
   { resourceType: 'channel', label: 'Channels' },
+  { resourceType: 'channel_head', label: 'Signed channel heads' },
   { resourceType: 'installation', label: 'Installations' },
   { resourceType: 'release', label: 'Releases' },
   { resourceType: 'channel_release', label: 'Releases in channels' },
@@ -60,6 +61,7 @@ export const ACTIONS: Record<string, { action: string; label: string }[]> = {
     { action: 'channel.created', label: 'Created' },
     { action: 'channel.updated', label: 'Changed' },
   ],
+  channel_head: [{ action: 'channel_head.published', label: 'Signed head published' }],
   installation: [
     { action: 'installation.channel_assigned', label: 'Moved to a channel' },
     { action: 'installation.deleted', label: 'Deleted' },
@@ -369,7 +371,11 @@ export function describe(
     'api_key.created': () => `Created API key ${name}`,
     'api_key.revoked': () => `Revoked API key ${name}`,
     'signing_key.registered': () =>
-      `Registered signing key ${name} (${text(d.keyId)?.slice(0, 8) ?? '?'}…)`,
+      `Registered ${text(d.purpose) === 'freshness' ? 'freshness' : 'signing'} key ${name} (${text(d.keyId)?.slice(0, 8) ?? '?'}…)`,
+    'channel_head.published': () => {
+      const count = num(d.releaseCount);
+      return `Published signed head #${num(d.sequence) ?? '?'} of ${text(d.channel) ?? channel(d.channelId)}, listing ${count ?? '?'} release${count === 1 ? '' : 's'}, valid until ${text(d.expiresAt) ? formatDay(text(d.expiresAt) ?? '') : '?'}`;
+    },
     'signing_key.revoked': () => `Revoked signing key ${text(d.keyId)?.slice(0, 8) ?? '?'}…`,
     'webhook.created': () => `Added a webhook to ${text(d.host) ?? '?'}`,
     'webhook.updated': () => `Changed the webhook to ${text(after.host) ?? '?'}${changes}`,

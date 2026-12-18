@@ -784,3 +784,570 @@ async fn stops_reading_an_unbounded_response_at_the_limit() {
         .expect("join");
     assert!(sent < 64 * 1024 * 1024, "the client kept reading");
 }
+
+// Metadata freshness (ADR 0021) ---------------------------------------------
+
+mod freshness {
+    use super::*;
+    use shipmap_sdk::{FreshnessFailure, FreshnessPolicy, FreshnessResult};
+    use shipmap_updater::head::{canonical_head_bytes, format_rfc3339, HeadRelease, HeadV1};
+    use std::sync::{Arc, Mutex};
+
+    const CHANNEL: &str = "stable";
+    const DAY: u64 = 86_400;
+
+    fn now() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after 1970")
+            .as_secs()
+    }
+
+    fn release_key() -> SigningKey {
+        SigningKey::from_bytes(&[7; 32])
+    }
+
+    fn freshness_key(seed: u8) -> SigningKey {
+        SigningKey::from_bytes(&[seed; 32])
+    }
+
+    fn fresh_config(
+        endpoint: &str,
+        data_dir: &std::path::Path,
+        policy: FreshnessPolicy,
+        freshness: &SigningKey,
+    ) -> ShipmapConfig {
+        let mut config = config(endpoint, &release_key(), data_dir, Version::new(1, 0, 0));
+        config.channel = Some(CHANNEL.into());
+        config.freshness = policy;
+        config.freshness_keys = vec![TrustedKey::from_bytes(freshness.verifying_key().to_bytes())];
+        config
+    }
+
+    /// The manifest bytes an offer body carries.
+    fn manifest_of(offer: &serde_json::Value) -> Vec<u8> {
+        URL_SAFE_NO_PAD
+            .decode(offer["manifest"].as_str().expect("manifest"))
+            .expect("base64url")
+    }
+
+    fn listing(offer: &serde_json::Value) -> HeadRelease {
+        HeadRelease {
+            manifest_sha256: sha256_hex(&manifest_of(offer)),
+            release_id: RELEASE.into(),
+            version: offer["version"].as_str().expect("version").into(),
+        }
+    }
+
+    struct Head {
+        sequence: u64,
+        issued: u64,
+        expires: u64,
+        channel: &'static str,
+        releases: Vec<HeadRelease>,
+    }
+
+    impl Head {
+        fn fresh(sequence: u64, releases: Vec<HeadRelease>) -> Self {
+            let issued = now() - 3600;
+            Self {
+                sequence,
+                issued,
+                expires: issued + 14 * DAY,
+                channel: CHANNEL,
+                releases,
+            }
+        }
+
+        fn signed(&self, signer: &SigningKey) -> serde_json::Value {
+            let document = canonical_head_bytes(&HeadV1 {
+                application_id: APP.into(),
+                channel: self.channel.into(),
+                expires_at: format_rfc3339(self.expires),
+                issued_at: format_rfc3339(self.issued),
+                releases: self.releases.clone(),
+                schema: "shipmap.head.v1".into(),
+                sequence: self.sequence,
+            })
+            .expect("canonical head");
+            json!({
+                "document": URL_SAFE_NO_PAD.encode(&document),
+                "signatures": [{
+                    "keyId": TrustedKey::from_bytes(signer.verifying_key().to_bytes()).key_id(),
+                    "signature": URL_SAFE_NO_PAD.encode(signer.sign(&document).to_bytes()),
+                }],
+            })
+        }
+    }
+
+    fn with_head(mut body: serde_json::Value, head: serde_json::Value) -> serde_json::Value {
+        body["head"] = head;
+        body
+    }
+
+    /// An update-check answer the test changes between checks.
+    #[derive(Clone)]
+    struct Answer(Arc<Mutex<serde_json::Value>>);
+
+    impl Answer {
+        fn set(&self, body: serde_json::Value) {
+            *self.0.lock().expect("answer lock") = body;
+        }
+    }
+
+    impl wiremock::Respond for Answer {
+        fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+            ResponseTemplate::new(200).set_body_json(self.0.lock().expect("answer lock").clone())
+        }
+    }
+
+    async fn mock_switchable(server: &MockServer) -> Answer {
+        let answer = Answer(Arc::new(Mutex::new(json!({ "status": "up_to_date" }))));
+        Mock::given(method("POST"))
+            .and(path("/v1/client/installations"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                "installationId": "0f8fad5b-d9cb-469f-a165-70867728950e",
+                "credential": CREDENTIAL,
+                "channel": { "id": "11111111-1111-4111-8111-111111111111", "slug": CHANNEL }
+            })))
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/client/updates/check"))
+            .respond_with(answer.clone())
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/client/updates/authorize"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "authorized": true,
+                "releaseId": RELEASE,
+                "downloadUrl": format!("{}/download", server.uri()),
+                "downloadUrlExpiresAt": "2026-12-15T10:05:00Z"
+            })))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/download"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(ARTIFACT.to_vec()))
+            .mount(server)
+            .await;
+        answer
+    }
+
+    fn stale(check: Result<UpdateCheck, SdkError>) -> FreshnessFailure {
+        match check.expect("check") {
+            UpdateCheck::MetadataStale { reason } => reason,
+            other => panic!("expected stale metadata, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn enforce_installs_an_offer_listed_in_a_fresh_head() {
+        let server = MockServer::start().await;
+        let answer = mock_switchable(&server).await;
+        let offer = offer_body(&release_key(), &release_key(), &server.uri(), "2.0.0");
+        let freshness = freshness_key(21);
+        answer.set(with_head(
+            offer.clone(),
+            Head::fresh(5, vec![listing(&offer)]).signed(&freshness),
+        ));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (uri, data) = (server.uri(), dir.path().to_path_buf());
+        blocking(move || {
+            let (client, _) = ShipmapClient::initialize(fresh_config(
+                &uri,
+                &data,
+                FreshnessPolicy::Enforce,
+                &freshness,
+            ))
+            .expect("init");
+            assert_eq!(
+                client.freshness_status().last_result,
+                FreshnessResult::NotChecked
+            );
+            let UpdateCheck::Available(offer) = client.check_for_update().expect("check") else {
+                panic!("expected an offer");
+            };
+            let artifact = client.download(&offer, &data).expect("verified download");
+            assert_eq!(std::fs::read(artifact.path()).expect("artifact"), ARTIFACT);
+
+            let status = client.freshness_status();
+            assert!(matches!(
+                status.last_result,
+                FreshnessResult::Verified { sequence: 5, .. }
+            ));
+            assert_eq!(status.floor_sequence, Some(5));
+            assert_eq!(status.days_since_last_valid_head, Some(0));
+            assert!(status.newer_version_in_head);
+            // The floor is in the state file, written atomically with the rest.
+            let saved = shipmap_sdk::state::load(&data).expect("state");
+            assert_eq!(saved.head_floor.map(|floor| floor.sequence), Some(5));
+            assert_eq!(saved.head_seen_channel.as_deref(), Some(CHANNEL));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn enforce_refuses_missing_expired_unlisted_foreign_and_older_heads() {
+        let server = MockServer::start().await;
+        let answer = mock_switchable(&server).await;
+        let offer = offer_body(&release_key(), &release_key(), &server.uri(), "2.0.0");
+        let freshness = freshness_key(21);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (uri, data) = (server.uri(), dir.path().to_path_buf());
+        blocking(move || {
+            let (client, _) = ShipmapClient::initialize(fresh_config(
+                &uri,
+                &data,
+                FreshnessPolicy::Enforce,
+                &freshness,
+            ))
+            .expect("init");
+            let listed = vec![listing(&offer)];
+
+            // No head at all: neither the offer nor "up to date" is trusted.
+            answer.set(offer.clone());
+            assert_eq!(
+                stale(client.check_for_update()),
+                FreshnessFailure::HeadMissing
+            );
+            answer.set(json!({ "status": "up_to_date" }));
+            assert_eq!(
+                stale(client.check_for_update()),
+                FreshnessFailure::HeadMissing
+            );
+            answer.set(json!({ "status": "current_release_revoked" }));
+            assert_eq!(
+                stale(client.check_for_update()),
+                FreshnessFailure::HeadMissing
+            );
+
+            // Expired.
+            let mut expired = Head::fresh(5, listed.clone());
+            expired.issued = now() - 20 * DAY;
+            expired.expires = now() - DAY;
+            answer.set(with_head(offer.clone(), expired.signed(&freshness)));
+            assert_eq!(
+                stale(client.check_for_update()),
+                FreshnessFailure::HeadExpired
+            );
+
+            // A validly signed offer the head does not list.
+            answer.set(with_head(
+                offer.clone(),
+                Head::fresh(5, vec![]).signed(&freshness),
+            ));
+            assert_eq!(
+                stale(client.check_for_update()),
+                FreshnessFailure::OfferNotInHead
+            );
+
+            // Signed by the release key (role confusion) or for another channel.
+            answer.set(with_head(
+                offer.clone(),
+                Head::fresh(5, listed.clone()).signed(&release_key()),
+            ));
+            assert_eq!(
+                stale(client.check_for_update()),
+                FreshnessFailure::HeadInvalid
+            );
+            let mut beta = Head::fresh(5, listed.clone());
+            beta.channel = "beta";
+            answer.set(with_head(offer.clone(), beta.signed(&freshness)));
+            assert_eq!(
+                stale(client.check_for_update()),
+                FreshnessFailure::HeadInvalid
+            );
+            assert_eq!(
+                client.freshness_status().last_result,
+                FreshnessResult::Failed(FreshnessFailure::HeadInvalid)
+            );
+
+            // Nothing failing above moved the floor; a valid head does.
+            answer.set(with_head(
+                json!({ "status": "up_to_date" }),
+                Head::fresh(9, listed.clone()).signed(&freshness),
+            ));
+            assert!(matches!(
+                client.check_for_update(),
+                Ok(UpdateCheck::UpToDate)
+            ));
+            // An older head is then a rollback, even if it lists the offer.
+            answer.set(with_head(
+                offer.clone(),
+                Head::fresh(8, listed.clone()).signed(&freshness),
+            ));
+            assert_eq!(
+                stale(client.check_for_update()),
+                FreshnessFailure::HeadRollback
+            );
+            // A different document with the same sequence is equivocation.
+            answer.set(with_head(
+                offer.clone(),
+                Head::fresh(9, vec![]).signed(&freshness),
+            ));
+            assert_eq!(
+                stale(client.check_for_update()),
+                FreshnessFailure::HeadRollback
+            );
+            assert_eq!(client.freshness_status().floor_sequence, Some(9));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn monitor_records_but_never_blocks_and_ratchets_on_a_seen_head() {
+        let server = MockServer::start().await;
+        let answer = mock_switchable(&server).await;
+        let offer = offer_body(&release_key(), &release_key(), &server.uri(), "2.0.0");
+        let freshness = freshness_key(21);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (uri, data) = (server.uri(), dir.path().to_path_buf());
+        blocking(move || {
+            let (client, _) = ShipmapClient::initialize(fresh_config(
+                &uri,
+                &data,
+                FreshnessPolicy::Monitor,
+                &freshness,
+            ))
+            .expect("init");
+
+            // Before the publisher signs heads: nothing to check, nothing blocked.
+            answer.set(offer.clone());
+            assert!(matches!(
+                client.check_for_update(),
+                Ok(UpdateCheck::Available(_))
+            ));
+            assert_eq!(
+                client.freshness_status().last_result,
+                FreshnessResult::NotPresent
+            );
+
+            // An unlisted offer is still offered, but recorded.
+            answer.set(with_head(
+                offer.clone(),
+                Head::fresh(3, vec![]).signed(&freshness),
+            ));
+            assert!(matches!(
+                client.check_for_update(),
+                Ok(UpdateCheck::Available(_))
+            ));
+            assert_eq!(
+                client.freshness_status().last_result,
+                FreshnessResult::Failed(FreshnessFailure::OfferNotInHead)
+            );
+
+            answer.set(with_head(
+                json!({ "status": "up_to_date" }),
+                Head::fresh(3, vec![]).signed(&freshness),
+            ));
+            assert!(matches!(
+                client.check_for_update(),
+                Ok(UpdateCheck::UpToDate)
+            ));
+            assert!(matches!(
+                client.freshness_status().last_result,
+                FreshnessResult::Verified { sequence: 3, .. }
+            ));
+            assert!(!client.freshness_status().newer_version_in_head);
+
+            // Once a head was seen, omitting it is recorded as missing.
+            answer.set(json!({ "status": "up_to_date" }));
+            assert!(matches!(
+                client.check_for_update(),
+                Ok(UpdateCheck::UpToDate)
+            ));
+            assert_eq!(
+                client.freshness_status().last_result,
+                FreshnessResult::Failed(FreshnessFailure::HeadMissing)
+            );
+        })
+        .await;
+
+        // The ratchet survives a restart.
+        let (uri, data) = (server.uri(), dir.path().to_path_buf());
+        let freshness = freshness_key(21);
+        blocking(move || {
+            let (client, _) = ShipmapClient::initialize(fresh_config(
+                &uri,
+                &data,
+                FreshnessPolicy::Monitor,
+                &freshness,
+            ))
+            .expect("init");
+            assert!(matches!(
+                client.check_for_update(),
+                Ok(UpdateCheck::UpToDate)
+            ));
+            assert_eq!(
+                client.freshness_status().last_result,
+                FreshnessResult::Failed(FreshnessFailure::HeadMissing)
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_floor_survives_restarts_and_resets_when_freshness_keys_change() {
+        let server = MockServer::start().await;
+        let answer = mock_switchable(&server).await;
+        let old_key = freshness_key(21);
+        let new_key = freshness_key(22);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let up_to_date = || json!({ "status": "up_to_date" });
+
+        // A (stolen) key fast-forwards the sequence.
+        answer.set(with_head(
+            up_to_date(),
+            Head::fresh(1_000_000, vec![]).signed(&old_key),
+        ));
+        let (uri, data, signer) = (server.uri(), dir.path().to_path_buf(), old_key.clone());
+        let check = answer.clone();
+        blocking(move || {
+            let (client, _) = ShipmapClient::initialize(fresh_config(
+                &uri,
+                &data,
+                FreshnessPolicy::Enforce,
+                &signer,
+            ))
+            .expect("init");
+            assert!(matches!(
+                client.check_for_update(),
+                Ok(UpdateCheck::UpToDate)
+            ));
+            drop(client);
+
+            // Restart with the same pins: the legitimate low sequence is refused.
+            check.set(with_head(
+                up_to_date(),
+                Head::fresh(4, vec![]).signed(&signer),
+            ));
+            let (client, _) = ShipmapClient::initialize(fresh_config(
+                &uri,
+                &data,
+                FreshnessPolicy::Enforce,
+                &signer,
+            ))
+            .expect("init");
+            assert_eq!(client.freshness_status().floor_sequence, Some(1_000_000));
+            assert_eq!(
+                stale(client.check_for_update()),
+                FreshnessFailure::HeadRollback
+            );
+        })
+        .await;
+
+        // A build pinning the replacement key discards that floor.
+        answer.set(with_head(
+            up_to_date(),
+            Head::fresh(4, vec![]).signed(&new_key),
+        ));
+        let (uri, data) = (server.uri(), dir.path().to_path_buf());
+        blocking(move || {
+            let (client, _) = ShipmapClient::initialize(fresh_config(
+                &uri,
+                &data,
+                FreshnessPolicy::Enforce,
+                &new_key,
+            ))
+            .expect("init");
+            assert_eq!(client.freshness_status().floor_sequence, None);
+            assert!(matches!(
+                client.check_for_update(),
+                Ok(UpdateCheck::UpToDate)
+            ));
+            assert_eq!(client.freshness_status().floor_sequence, Some(4));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn off_ignores_heads_so_answers_carrying_them_still_work() {
+        // The current SDK with freshness off stands in for SDKs that predate
+        // ADR 0021: an added `head` field, even a malformed one, changes nothing.
+        let server = MockServer::start().await;
+        let answer = mock_switchable(&server).await;
+        let offer = offer_body(&release_key(), &release_key(), &server.uri(), "2.0.0");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (uri, data) = (server.uri(), dir.path().to_path_buf());
+        blocking(move || {
+            let (client, _) = ShipmapClient::initialize(config(
+                &uri,
+                &release_key(),
+                &data,
+                Version::new(1, 0, 0),
+            ))
+            .expect("init");
+            answer.set(with_head(
+                offer.clone(),
+                Head::fresh(1, vec![listing(&offer)]).signed(&freshness_key(21)),
+            ));
+            assert!(matches!(
+                client.check_for_update(),
+                Ok(UpdateCheck::Available(_))
+            ));
+            answer.set(with_head(offer, json!({ "document": 5, "extra": true })));
+            assert!(matches!(
+                client.check_for_update(),
+                Ok(UpdateCheck::Available(_))
+            ));
+            answer.set(with_head(
+                json!({ "status": "up_to_date" }),
+                json!("garbage"),
+            ));
+            assert!(matches!(
+                client.check_for_update(),
+                Ok(UpdateCheck::UpToDate)
+            ));
+            assert_eq!(
+                client.freshness_status().last_result,
+                FreshnessResult::NotChecked
+            );
+        })
+        .await;
+    }
+
+    #[test]
+    fn a_freshness_policy_needs_a_pinned_channel_and_separate_keys() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let freshness = freshness_key(21);
+        let base = fresh_config(
+            "https://updates.example.com",
+            dir.path(),
+            FreshnessPolicy::Enforce,
+            &freshness,
+        );
+        assert!(ShipmapClient::initialize(base.clone()).is_ok());
+
+        let mut no_channel = base.clone();
+        no_channel.channel = None;
+        assert!(matches!(
+            ShipmapClient::initialize(no_channel.clone()),
+            Err(SdkError::InvalidConfig(_))
+        ));
+        no_channel.freshness = FreshnessPolicy::Monitor;
+        assert!(matches!(
+            ShipmapClient::initialize(no_channel.clone()),
+            Err(SdkError::InvalidConfig(_))
+        ));
+        no_channel.freshness = FreshnessPolicy::Off;
+        assert!(ShipmapClient::initialize(no_channel).is_ok());
+
+        let mut no_keys = base.clone();
+        no_keys.freshness_keys.clear();
+        assert!(matches!(
+            ShipmapClient::initialize(no_keys),
+            Err(SdkError::InvalidConfig(_))
+        ));
+
+        let mut shared = base;
+        shared.freshness_keys.push(TrustedKey::from_bytes(
+            release_key().verifying_key().to_bytes(),
+        ));
+        assert!(matches!(
+            ShipmapClient::initialize(shared),
+            Err(SdkError::InvalidConfig(_))
+        ));
+    }
+}

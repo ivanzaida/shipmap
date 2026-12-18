@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { HeadEnvelopeSchema } from './heads';
 import { ArchSchema, PackageTypeSchema, PlatformSchema, Sha256HexSchema } from './releases';
 
 const VersionText = z.string().min(1).max(128);
@@ -68,15 +69,19 @@ export const UpdateOfferSchema = z.object({
   downloadUrlExpiresAt: z.iso.datetime(),
   /** The installation runs a revoked release; this offer is the recovery. */
   currentReleaseRevoked: z.boolean(),
+  /** The channel's current signed head, in every status once one exists (ADR 0021). */
+  head: HeadEnvelopeSchema.optional(),
 });
 export type UpdateOffer = z.infer<typeof UpdateOfferSchema>;
 
+const head = { head: HeadEnvelopeSchema.optional() };
+
 export const UpdateCheckResponseSchema = z.discriminatedUnion('status', [
   UpdateOfferSchema,
-  z.object({ status: z.literal('up_to_date') }),
-  z.object({ status: z.literal('no_eligible_update') }),
-  z.object({ status: z.literal('unsupported_target') }),
-  z.object({ status: z.literal('current_release_revoked') }),
+  z.object({ status: z.literal('up_to_date'), ...head }),
+  z.object({ status: z.literal('no_eligible_update'), ...head }),
+  z.object({ status: z.literal('unsupported_target'), ...head }),
+  z.object({ status: z.literal('current_release_revoked'), ...head }),
 ]);
 export type UpdateCheckResponse = z.infer<typeof UpdateCheckResponseSchema>;
 
