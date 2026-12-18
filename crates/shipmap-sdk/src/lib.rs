@@ -20,7 +20,8 @@ pub use config::ShipmapConfig;
 pub use context::UpdateContext;
 pub use error::SdkError;
 pub use shipmap_updater::{
-    InstallError, MacAppBundleAdapter, MacPkgAdapter, MsiUi, PlatformAdapter, Target, TrustedKey,
+    InstallError, LinuxAppImageAdapter, LinuxPackageAdapter, LinuxTarballAdapter,
+    MacAppBundleAdapter, MacPkgAdapter, MsiUi, PlatformAdapter, Target, TrustedKey,
     VerifiedArtifact, WindowsMsiAdapter,
 };
 

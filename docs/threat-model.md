@@ -125,6 +125,17 @@ publish, promote, revoke), manual rollouts and the public client protocol
   must pass `pkgutil --check-signature` and is installed by the user through
   Installer. The bundle swap runs a fixed `/bin/sh` script that takes every
   path as a quoted positional parameter.
+- Linux (ADR 0014): there is no platform code-signing check, so the manifest
+  signature and SHA-256 are the only integrity check and a leaked Shipmap
+  signing key alone is enough to replace a Linux application. AppImage and
+  `tar-gz` updates are streamed through the SHA-256 check into the staged file
+  or into `tar`'s input, so the installed bytes are exactly the verified ones;
+  a `tar-gz` must hold one top-level directory and GNU tar refuses `..`
+  members. `deb` / `rpm` packages are installed as root only through `pkexec`
+  after the user authenticates, never silently, with apt's `--no-remove`; the
+  package manager reads the file after re-verification, as for MSI. The swap
+  helper is a fixed `/bin/sh` script with quoted positional parameters, and
+  nothing is swapped into a directory the user cannot write.
 - The installation credential is stored in an app-scoped file (ADR 0010), not
   the OS credential store.
 - Manifest signatures do not expire; there is no TUF-style freshness. A

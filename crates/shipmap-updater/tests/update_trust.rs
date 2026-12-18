@@ -8,9 +8,9 @@ use semver::Version;
 use sha2::{Digest, Sha256};
 use shipmap_updater::manifest::{canonical_manifest_bytes, ManifestArtifact, ManifestV1};
 use shipmap_updater::{
-    download_verified, verify_offer, InstallError, MacAppBundleAdapter, MacPkgAdapter, MsiUi,
-    PlatformAdapter, Target, TrustedKey, UntrustedOffer, UpdateError, VerificationPolicy,
-    WindowsMsiAdapter,
+    download_verified, verify_offer, InstallError, LinuxAppImageAdapter, LinuxPackageAdapter,
+    LinuxTarballAdapter, MacAppBundleAdapter, MacPkgAdapter, MsiUi, PlatformAdapter, Target,
+    TrustedKey, UntrustedOffer, UpdateError, VerificationPolicy, WindowsMsiAdapter,
 };
 use std::path::Path;
 use wiremock::matchers::{method, path};
@@ -446,6 +446,334 @@ async fn macos_adapters_refuse_to_run_elsewhere() {
             bundle_adapter(dir.path()).install(&artifact)
         };
         assert!(matches!(result, Err(InstallError::UnsupportedPlatform)));
+    }
+}
+
+fn appimage_adapter(dir: &Path) -> LinuxAppImageAdapter {
+    LinuxAppImageAdapter {
+        appimage_path: dir.join("Desk.AppImage"),
+        wait_for_pid: std::process::id(),
+        relaunch: false,
+    }
+}
+
+fn tarball_adapter(dir: &Path) -> LinuxTarballAdapter {
+    LinuxTarballAdapter {
+        install_dir: dir.join("desk"),
+        wait_for_pid: std::process::id(),
+        relaunch: None,
+    }
+}
+
+fn install_on_linux(
+    package_type: &str,
+    artifact: &shipmap_updater::VerifiedArtifact,
+    dir: &Path,
+) -> Result<(), InstallError> {
+    match package_type {
+        "appimage" => appimage_adapter(dir).install(artifact),
+        "tar-gz" => tarball_adapter(dir).install(artifact),
+        _ => LinuxPackageAdapter.install(artifact),
+    }
+}
+
+const LINUX_TYPES: [&str; 4] = ["appimage", "tar-gz", "deb", "rpm"];
+
+#[tokio::test]
+async fn linux_adapters_never_install_a_file_replaced_after_download() {
+    for package_type in LINUX_TYPES {
+        let server = serve(ARTIFACT.to_vec(), 200).await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let artifact = download_for(
+            format!("{}/artifact", server.uri()),
+            dir.path().to_path_buf(),
+            target_for("linux", package_type),
+        )
+        .await
+        .expect("verified download");
+        let mut evil = ARTIFACT.to_vec();
+        evil[3] ^= 0x20;
+        std::fs::write(artifact.path(), evil).expect("tamper");
+        let result = install_on_linux(package_type, &artifact, dir.path());
+        assert!(
+            matches!(
+                result,
+                Err(InstallError::Verification(UpdateError::DigestMismatch))
+            ),
+            "{package_type}: {result:?}"
+        );
+        // Nothing was staged next to the installed application.
+        assert_eq!(
+            files_in(dir.path()).len(),
+            1,
+            "{package_type}: {:?}",
+            files_in(dir.path())
+        );
+    }
+}
+
+#[tokio::test]
+async fn linux_adapters_refuse_package_types_they_do_not_install() {
+    let server = serve(ARTIFACT.to_vec(), 200).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let msi = download(
+        format!("{}/artifact", server.uri()),
+        dir.path().to_path_buf(),
+    )
+    .await
+    .expect("verified download");
+    for package_type in LINUX_TYPES {
+        assert!(
+            matches!(
+                install_on_linux(package_type, &msi, dir.path()),
+                Err(InstallError::WrongPackageType { .. })
+            ),
+            "{package_type}"
+        );
+    }
+
+    for package_type in LINUX_TYPES {
+        let artifact = download_for(
+            format!("{}/artifact", server.uri()),
+            dir.path().to_path_buf(),
+            target_for("linux", package_type),
+        )
+        .await
+        .expect("verified download");
+        let msi_adapter = WindowsMsiAdapter {
+            ui: MsiUi::Quiet,
+            log_path: dir.path().join("install.log"),
+        };
+        let mut results = vec![
+            ("msi", msi_adapter.install(&artifact)),
+            ("bundle", bundle_adapter(dir.path()).install(&artifact)),
+            ("pkg", MacPkgAdapter.install(&artifact)),
+        ];
+        if package_type != "appimage" {
+            results.push(("appimage", appimage_adapter(dir.path()).install(&artifact)));
+        }
+        if package_type != "tar-gz" {
+            results.push(("tar-gz", tarball_adapter(dir.path()).install(&artifact)));
+        }
+        if matches!(package_type, "appimage" | "tar-gz") {
+            results.push(("deb or rpm", LinuxPackageAdapter.install(&artifact)));
+        }
+        for (adapter, result) in results {
+            assert!(
+                matches!(result, Err(InstallError::WrongPackageType { .. })),
+                "{adapter} with {package_type}: {result:?}"
+            );
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+#[tokio::test]
+async fn linux_adapters_refuse_to_run_elsewhere() {
+    let server = serve(ARTIFACT.to_vec(), 200).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    for package_type in LINUX_TYPES {
+        let artifact = download_for(
+            format!("{}/artifact", server.uri()),
+            dir.path().to_path_buf(),
+            target_for("linux", package_type),
+        )
+        .await
+        .expect("verified download");
+        let result = install_on_linux(package_type, &artifact, dir.path());
+        assert!(
+            matches!(result, Err(InstallError::UnsupportedPlatform)),
+            "{package_type}: {result:?}"
+        );
+    }
+}
+
+/// End-to-end installs with the real swap helper; Linux only.
+#[cfg(target_os = "linux")]
+mod linux_install {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    const APPIMAGE: &[u8] = b"\x7fELF\x02\x01\x01\x00AI\x02\x00\x00\x00\x00\x00 Desk 2.0.0";
+
+    async fn download_body(
+        body: Vec<u8>,
+        target: Target,
+        directory: PathBuf,
+    ) -> shipmap_updater::VerifiedArtifact {
+        let server = serve(body.clone(), 200).await;
+        let url = format!("{}/artifact", server.uri());
+        tokio::task::spawn_blocking(move || {
+            let key = signing_key(1);
+            let keys = [trusted(&key)];
+            let installed = Version::new(1, 0, 0);
+            let verified = verify_offer(
+                &offer(&key, &manifest_for("2.0.0", &body, &target)),
+                &policy(&keys, &target, &installed),
+            )
+            .expect("valid offer");
+            download_verified(
+                &reqwest::blocking::Client::new(),
+                &url,
+                &verified,
+                &directory,
+            )
+            .expect("verified download")
+        })
+        .await
+        .expect("blocking download")
+    }
+
+    fn exited_pid() -> u32 {
+        let mut child = Command::new("true").spawn().expect("spawn true");
+        let pid = child.id();
+        child.wait().expect("wait");
+        pid
+    }
+
+    fn eventually(condition: impl Fn() -> bool) -> bool {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(10) {
+            if condition() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        condition()
+    }
+
+    #[tokio::test]
+    async fn replaces_the_appimage_after_the_application_exits() {
+        let downloads = tempfile::tempdir().expect("tempdir");
+        let apps = tempfile::tempdir().expect("tempdir");
+        let installed = apps.path().join("Desk.AppImage");
+        std::fs::write(&installed, b"Desk 1.0.0").expect("installed");
+        std::fs::set_permissions(&installed, std::fs::Permissions::from_mode(0o750)).expect("mode");
+        let artifact = download_body(
+            APPIMAGE.to_vec(),
+            target_for("linux", "appimage"),
+            downloads.path().to_path_buf(),
+        )
+        .await;
+        LinuxAppImageAdapter {
+            appimage_path: installed.clone(),
+            wait_for_pid: exited_pid(),
+            relaunch: false,
+        }
+        .install(&artifact)
+        .expect("install");
+        assert!(eventually(|| {
+            std::fs::read(&installed).is_ok_and(|bytes| bytes == APPIMAGE)
+                && files_in(apps.path()) == ["Desk.AppImage"]
+        }));
+        let mode = std::fs::metadata(&installed)
+            .expect("metadata")
+            .permissions();
+        assert_eq!(mode.mode() & 0o777, 0o750);
+    }
+
+    #[tokio::test]
+    async fn refuses_an_update_that_is_not_an_appimage() {
+        let downloads = tempfile::tempdir().expect("tempdir");
+        let apps = tempfile::tempdir().expect("tempdir");
+        let installed = apps.path().join("Desk.AppImage");
+        std::fs::write(&installed, b"Desk 1.0.0").expect("installed");
+        let artifact = download_body(
+            ARTIFACT.to_vec(),
+            target_for("linux", "appimage"),
+            downloads.path().to_path_buf(),
+        )
+        .await;
+        let result = LinuxAppImageAdapter {
+            appimage_path: installed.clone(),
+            wait_for_pid: exited_pid(),
+            relaunch: false,
+        }
+        .install(&artifact);
+        assert!(matches!(result, Err(InstallError::InvalidBundle(_))));
+        assert_eq!(std::fs::read(&installed).expect("kept"), b"Desk 1.0.0");
+        assert_eq!(files_in(apps.path()), ["Desk.AppImage"]);
+    }
+
+    /// A gzip tarball holding `desk-2/bin/desk`, built with the system tar.
+    fn tarball(root: &Path) -> Vec<u8> {
+        let source = root.join("source");
+        std::fs::create_dir_all(source.join("desk-2/bin")).expect("tree");
+        std::fs::write(source.join("desk-2/bin/desk"), "2").expect("program");
+        let archive = root.join("desk.tar.gz");
+        let status = Command::new("tar")
+            .arg("-c")
+            .arg("-z")
+            .arg("-f")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&source)
+            .arg("desk-2")
+            .status()
+            .expect("run tar");
+        assert!(status.success());
+        std::fs::read(archive).expect("archive")
+    }
+
+    fn installed_tree(apps: &Path) -> PathBuf {
+        let install_dir = apps.join("desk");
+        std::fs::create_dir_all(install_dir.join("bin")).expect("installed");
+        std::fs::write(install_dir.join("bin/desk"), "1").expect("old program");
+        install_dir
+    }
+
+    #[tokio::test]
+    async fn replaces_the_installation_directory_after_the_application_exits() {
+        let work = tempfile::tempdir().expect("tempdir");
+        let downloads = tempfile::tempdir().expect("tempdir");
+        let apps = tempfile::tempdir().expect("tempdir");
+        let install_dir = installed_tree(apps.path());
+        let artifact = download_body(
+            tarball(work.path()),
+            target_for("linux", "tar-gz"),
+            downloads.path().to_path_buf(),
+        )
+        .await;
+        LinuxTarballAdapter {
+            install_dir: install_dir.clone(),
+            wait_for_pid: exited_pid(),
+            relaunch: None,
+        }
+        .install(&artifact)
+        .expect("install");
+        assert!(eventually(|| {
+            std::fs::read_to_string(install_dir.join("bin/desk")).is_ok_and(|v| v == "2")
+                && files_in(apps.path()) == ["desk"]
+        }));
+    }
+
+    #[tokio::test]
+    async fn refuses_a_tree_without_the_relaunched_program() {
+        let work = tempfile::tempdir().expect("tempdir");
+        let downloads = tempfile::tempdir().expect("tempdir");
+        let apps = tempfile::tempdir().expect("tempdir");
+        let install_dir = installed_tree(apps.path());
+        let artifact = download_body(
+            tarball(work.path()),
+            target_for("linux", "tar-gz"),
+            downloads.path().to_path_buf(),
+        )
+        .await;
+        let result = LinuxTarballAdapter {
+            relaunch: Some(install_dir.join("bin/other")),
+            install_dir: install_dir.clone(),
+            wait_for_pid: exited_pid(),
+        }
+        .install(&artifact);
+        assert!(matches!(result, Err(InstallError::InvalidBundle(_))));
+        assert_eq!(
+            std::fs::read_to_string(install_dir.join("bin/desk")).expect("kept"),
+            "1"
+        );
+        assert_eq!(files_in(apps.path()), ["desk"]);
     }
 }
 
