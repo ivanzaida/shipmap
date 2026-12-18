@@ -61,7 +61,7 @@ fn pinned_keys() -> Result<Vec<TrustedKey>, Box<dyn std::error::Error>> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = std::env::temp_dir().join("shipmap-integration-example");
-    let config = ShipmapConfig::new(
+    let mut config = ShipmapConfig::new(
         std::env::var("SHIPMAP_ENDPOINT").unwrap_or_else(|_| "https://updates.example.com".into()),
         std::env::var("SHIPMAP_APP_ID").unwrap_or_default(),
         Version::parse(env!("CARGO_PKG_VERSION"))?,
@@ -69,6 +69,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         pinned_keys()?,
         &data_dir,
     );
+    // Name the build's channel instead of leaving the choice to the server
+    // (ADR 0021). It is sent only at registration.
+    config.channel = Some("stable".into());
 
     // No network I/O here.
     let (client, report) = ShipmapClient::initialize(config)?;

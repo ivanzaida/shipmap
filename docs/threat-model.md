@@ -171,6 +171,13 @@ publish, promote, revoke), manual rollouts and the public client protocol
 - Manifest signatures do not expire; there is no TUF-style freshness. A
   compromised server can withhold updates or replay an older still-valid
   offer, which the client rejects if it is not newer than what it runs.
+  Channel membership and revocation are not signed either, so such a server
+  can offer another channel's or a revoked release that is newer than the
+  running one. ADR 0021 (Proposed) evaluates closing this with a signed,
+  expiring channel head; applications should name their `channel`.
+- The SDK reads at most `max_response_size` bytes (default 1 MiB) of an API
+  response and refuses larger ones without buffering them; artifact downloads
+  stop at the signed size and `max_artifact_size`.
 
 ## M5 controls and residual risks
 

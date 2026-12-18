@@ -15,6 +15,10 @@ pub enum SdkError {
     Http { status: u16, code: String },
     #[error("unexpected server response: {0}")]
     Protocol(String),
+    /// The server sent a response body larger than `max_response_size`; it
+    /// was not read further (ADR 0021).
+    #[error("server response larger than {limit} bytes")]
+    ResponseTooLarge { limit: u64 },
     #[error("update rejected: {0}")]
     Update(#[from] UpdateError),
     #[error("the update is no longer authorized: {0}")]

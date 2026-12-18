@@ -686,3 +686,101 @@ async fn sends_the_enrollment_token_only_at_registration() {
     let state = std::fs::read_to_string(dir.path().join("shipmap-state.json")).expect("state");
     assert!(!state.contains(ENROLLMENT_TOKEN));
 }
+
+#[tokio::test]
+async fn refuses_api_responses_larger_than_the_limit() {
+    let server = MockServer::start().await;
+    let key = SigningKey::from_bytes(&[7; 32]);
+    mock_api(
+        &server,
+        offer_body(&key, &key, &server.uri(), "2.0.0"),
+        ARTIFACT,
+    )
+    .await;
+    // Registration is expected once per server.
+    let tight_server = MockServer::start().await;
+    mock_api(
+        &tight_server,
+        offer_body(&key, &key, &tight_server.uri(), "2.0.0"),
+        ARTIFACT,
+    )
+    .await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let small = tempfile::tempdir().expect("tempdir");
+    let (uri, tight_uri, data, small_data) = (
+        server.uri(),
+        tight_server.uri(),
+        dir.path().to_path_buf(),
+        small.path().to_path_buf(),
+    );
+    blocking(move || {
+        // The default limit (1 MiB) leaves room for Shipmap's answers.
+        let (client, _) =
+            ShipmapClient::initialize(config(&uri, &key, &data, Version::new(1, 0, 0)))
+                .expect("init");
+        assert!(matches!(
+            client.check_for_update(),
+            Ok(UpdateCheck::Available(_))
+        ));
+        // The registration answer (about 200 bytes) exceeds a 64-byte limit.
+        let mut tight = config(&tight_uri, &key, &small_data, Version::new(1, 0, 0));
+        tight.max_response_size = 64;
+        let (client, _) = ShipmapClient::initialize(tight).expect("init");
+        assert!(matches!(
+            client.check_for_update(),
+            Err(SdkError::ResponseTooLarge { limit: 64 })
+        ));
+    })
+    .await;
+}
+
+/// A server that streams an endless body without a length is cut off at the
+/// limit instead of being buffered until the request timeout.
+#[tokio::test]
+async fn stops_reading_an_unbounded_response_at_the_limit() {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let uri = format!("http://{}", listener.local_addr().expect("addr"));
+    let streamer = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().expect("accept");
+        let mut request = [0_u8; 4096];
+        let _ = socket.read(&mut request);
+        let _ = socket.write_all(
+            b"HTTP/1.1 201 Created\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\n\r\n",
+        );
+        let chunk = [b' '; 16 * 1024];
+        let mut sent = 0_usize;
+        // Far more than the limit; the client hangs up long before the end.
+        while sent < 64 * 1024 * 1024 {
+            let header = format!("{:x}\r\n", chunk.len());
+            if socket.write_all(header.as_bytes()).is_err()
+                || socket.write_all(&chunk).is_err()
+                || socket.write_all(b"\r\n").is_err()
+            {
+                break;
+            }
+            sent += chunk.len();
+        }
+        sent
+    });
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path().to_path_buf();
+    let started = Instant::now();
+    let result = blocking(move || {
+        let mut config = config(&uri, &key, &data, Version::new(1, 0, 0));
+        config.max_response_size = 32 * 1024;
+        let (client, _) = ShipmapClient::initialize(config).expect("init");
+        client.check_for_update()
+    })
+    .await;
+    assert!(matches!(
+        result,
+        Err(SdkError::ResponseTooLarge { limit: 32768 })
+    ));
+    assert!(started.elapsed() < Duration::from_secs(3));
+    let sent = tokio::task::spawn_blocking(move || streamer.join().expect("streamer"))
+        .await
+        .expect("join");
+    assert!(sent < 64 * 1024 * 1024, "the client kept reading");
+}

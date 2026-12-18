@@ -19,6 +19,7 @@ use shipmap_updater::{
     download_verified, verify_offer, UntrustedOffer, UpdateError, VerificationPolicy,
     VerifiedArtifact, VerifiedOffer,
 };
+use std::io::Read;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
@@ -600,7 +601,7 @@ impl ShipmapClient {
             let retry_after = self.defer_registration(retry_after)?;
             return Err(SdkError::RegistrationDeferred { retry_after });
         }
-        let registered: RegisterResponse = parse_response(response)?;
+        let registered: RegisterResponse = parse_response(response, self.config.max_response_size)?;
         self.adopt_registration(registered.installation_id, registered.credential.clone())?;
         Ok(registered.credential)
     }
@@ -625,7 +626,7 @@ impl ShipmapClient {
                 self.forget_registration()?;
                 continue;
             }
-            return parse_response(response);
+            return parse_response(response, self.config.max_response_size);
         }
         Err(SdkError::Protocol(
             "installation credential rejected twice".into(),
@@ -649,11 +650,41 @@ fn os_secret_store(_config: &ShipmapConfig) -> Option<Box<dyn SecretStore>> {
     None
 }
 
+/// Reads at most `limit` bytes of a response body; a larger body (declared or
+/// actual) is refused without buffering the rest.
+fn read_capped(response: reqwest::blocking::Response, limit: u64) -> Result<Vec<u8>, SdkError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit)
+    {
+        return Err(SdkError::ResponseTooLarge { limit });
+    }
+    let mut bytes = Vec::new();
+    let read = response
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes);
+    if let Err(error) = read {
+        // A transport failure mid-body stays a (retryable) network error.
+        return Err(match error.into_inner() {
+            Some(inner) => match inner.downcast::<reqwest::Error>() {
+                Ok(transport) => SdkError::Network(*transport),
+                Err(other) => SdkError::Protocol(format!("reading the response failed: {other}")),
+            },
+            None => SdkError::Protocol("reading the response failed".into()),
+        });
+    }
+    if bytes.len() as u64 > limit {
+        return Err(SdkError::ResponseTooLarge { limit });
+    }
+    Ok(bytes)
+}
+
 fn parse_response<T: DeserializeOwned>(
     response: reqwest::blocking::Response,
+    limit: u64,
 ) -> Result<T, SdkError> {
     let status = response.status();
-    let bytes = response.bytes()?;
+    let bytes = read_capped(response, limit)?;
     if !status.is_success() {
         let code = serde_json::from_slice::<ErrorBody>(&bytes)
             .map(|error| error.code)

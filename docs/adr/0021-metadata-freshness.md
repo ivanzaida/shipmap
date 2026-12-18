@@ -247,7 +247,10 @@ A) when a trigger in "Revisit triggers" fires. Until this ADR is accepted,
 option C remains the behavior.
 
 Independent of the choice, two small changes are worth doing now because they
-close real gaps cheaply and need no new format:
+close real gaps cheaply and need no new format (both done 2026-12-18:
+`ShipmapConfig::max_response_size`, default 1 MiB, refuses larger bodies
+without buffering them; `ShipmapConfig::channel` and the SDK example and
+README now say to name the channel):
 
 1. Cap response bodies in the SDK (`parse_response` and the offer path), for
    example 1 MiB for API JSON, with a configurable limit.

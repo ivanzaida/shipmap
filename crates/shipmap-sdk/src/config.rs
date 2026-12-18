@@ -54,7 +54,11 @@ pub struct ShipmapConfig {
     /// App-scoped directory for SDK state and downloads.
     pub data_dir: PathBuf,
     /// Public channel to join at registration; `None` uses the default (or
-    /// the enrollment token's channel).
+    /// the enrollment token's channel). Set it to the channel the build is
+    /// meant for rather than leaving the choice to the server (ADR 0021). It
+    /// is not re-checked afterwards: offers are not signed per channel, so it
+    /// does not stop a compromised server from offering another channel's
+    /// release.
     pub channel: Option<String>,
     /// Enrollment token for a private channel, used only at registration.
     pub enrollment_token: Option<EnrollmentToken>,
@@ -67,6 +71,10 @@ pub struct ShipmapConfig {
     pub download_timeout: Duration,
     /// Largest artifact the SDK will download, whatever the manifest says.
     pub max_artifact_size: u64,
+    /// Largest API response body the SDK reads (registration, update check,
+    /// authorization, reports). Shipmap's answers are small JSON; a server
+    /// that sends more is refused instead of being buffered (ADR 0021).
+    pub max_response_size: u64,
     /// Report built-in update lifecycle states (download, verification,
     /// install) to Shipmap. Set to `false` to honor a user opt-out; nothing
     /// else is ever reported (ADR 0006).
@@ -102,6 +110,7 @@ impl ShipmapConfig {
             request_timeout: Duration::from_secs(15),
             download_timeout: Duration::from_secs(30 * 60),
             max_artifact_size: 4 * 1024 * 1024 * 1024,
+            max_response_size: 1024 * 1024,
             report_update_attempts: true,
             #[cfg(feature = "os-credential-store")]
             use_os_credential_store: true,

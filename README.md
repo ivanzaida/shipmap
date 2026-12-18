@@ -462,7 +462,11 @@ cargo test --workspace
   the macOS Keychain or the Linux Secret Service instead, and an existing file
   credential moves there on first use. If the store fails, the credential
   stays in the file. `ShipmapClient::credential_storage()` reports where it
-  is, so the host can log a fallback (ADR 0017).
+  is, so the host can log a fallback (ADR 0017). Set `channel` to the channel
+  the build is meant for instead of leaving it to the server's default; it is
+  sent only at registration, and offers are not yet bound to a channel by a
+  signature (ADR 0021). API responses larger than `max_response_size`
+  (default 1 MiB) are refused without being read further.
 - `shipmap-updater` — offer verification, bounded verified downloads and the
   installer adapters: Windows MSI (ADR 0010), and on macOS a signed `.app`
   bundle in a `zip` or `app-tar-gz` (replaced after the application exits,
