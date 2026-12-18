@@ -517,3 +517,166 @@ async fn reports_verification_failures_and_honors_the_opt_out() {
     );
     assert!(reported_states(&quiet).await.is_empty());
 }
+
+const ENROLLMENT_TOKEN: &str =
+    "sme_0f8fad5bd9cb469fa16570867728950e_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+
+async fn registration_requests(server: &MockServer) -> Vec<serde_json::Value> {
+    server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|request| request.url.path() == "/v1/client/installations")
+        .map(|request| serde_json::from_slice(&request.body).expect("json body"))
+        .collect()
+}
+
+#[tokio::test]
+async fn backs_off_after_a_refused_registration_across_restarts() {
+    let server = MockServer::start().await;
+    let key = SigningKey::from_bytes(&[7; 32]);
+    Mock::given(method("POST"))
+        .and(path("/v1/client/installations"))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .insert_header("Retry-After", "120")
+                .set_body_json(json!({
+                    "code": "registration_quota_exceeded",
+                    "message": "x",
+                    "requestId": "r"
+                })),
+        )
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (uri, data) = (server.uri(), dir.path().to_path_buf());
+    let (uri2, data2, key2) = (uri.clone(), data.clone(), key.clone());
+
+    blocking(move || {
+        let (client, report) =
+            ShipmapClient::initialize(config(&uri, &key, &data, Version::new(1, 0, 0)))
+                .expect("startup is unaffected");
+        assert_eq!(report, LaunchReport::NoPendingUpdate);
+        let error = client.check_for_update().expect_err("deferred");
+        let wait = error.retry_after().expect("a retry time");
+        assert!(matches!(error, SdkError::RegistrationDeferred { .. }));
+        assert!(
+            wait >= Duration::from_secs(120) && wait <= Duration::from_secs(150),
+            "{wait:?}"
+        );
+        // Further calls fail fast without asking the server again.
+        assert!(matches!(
+            client.check_for_update(),
+            Err(SdkError::RegistrationDeferred { .. })
+        ));
+        assert_eq!(client.flush_reports().ok(), Some(0));
+        drop(client);
+        // A restart remembers the deferral.
+        let (client, _) =
+            ShipmapClient::initialize(config(&uri, &key, &data, Version::new(1, 0, 0)))
+                .expect("init");
+        assert!(matches!(
+            client.check_for_update(),
+            Err(SdkError::RegistrationDeferred { .. })
+        ));
+    })
+    .await;
+    assert_eq!(registration_requests(&server).await.len(), 1);
+
+    // Once the time has passed, registration is tried again and succeeds.
+    let mut state = shipmap_sdk::state::load(&data2).expect("state");
+    assert_eq!(state.registration_refusals, 1);
+    state.registration_retry_at_unix = Some(1);
+    shipmap_sdk::state::save(&data2, &state).expect("save");
+    server.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/client/installations"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "installationId": "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "credential": CREDENTIAL,
+            "channel": { "id": "11111111-1111-4111-8111-111111111111", "slug": "stable" }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/client/updates/check"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "up_to_date" })))
+        .mount(&server)
+        .await;
+    let data3 = data2.clone();
+    blocking(move || {
+        let (client, _) =
+            ShipmapClient::initialize(config(&uri2, &key2, &data2, Version::new(1, 0, 0)))
+                .expect("init");
+        assert!(matches!(
+            client.check_for_update(),
+            Ok(UpdateCheck::UpToDate)
+        ));
+    })
+    .await;
+    let state = shipmap_sdk::state::load(&data3).expect("state");
+    assert_eq!(state.registration_retry_at_unix, None);
+    assert_eq!(state.registration_refusals, 0);
+}
+
+#[tokio::test]
+async fn ignores_a_deferral_beyond_the_cap() {
+    let server = MockServer::start().await;
+    let key = SigningKey::from_bytes(&[7; 32]);
+    mock_api(&server, json!({ "status": "up_to_date" }), ARTIFACT).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    // Written under a clock far in the future.
+    std::fs::write(
+        dir.path().join("shipmap-state.json"),
+        r#"{"credential":null,"installationId":null,"registrationRetryAtUnix":99999999999,"registrationRefusals":4}"#,
+    )
+    .expect("state");
+    let (uri, data) = (server.uri(), dir.path().to_path_buf());
+    blocking(move || {
+        let (client, _) =
+            ShipmapClient::initialize(config(&uri, &key, &data, Version::new(1, 0, 0)))
+                .expect("init");
+        assert!(matches!(
+            client.check_for_update(),
+            Ok(UpdateCheck::UpToDate)
+        ));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sends_the_enrollment_token_only_at_registration() {
+    let server = MockServer::start().await;
+    let key = SigningKey::from_bytes(&[7; 32]);
+    mock_api(&server, json!({ "status": "up_to_date" }), ARTIFACT).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (uri, data) = (server.uri(), dir.path().to_path_buf());
+    blocking(move || {
+        let mut config = config(&uri, &key, &data, Version::new(1, 0, 0));
+        config.enrollment_token = Some(ENROLLMENT_TOKEN.into());
+        assert!(!format!("{config:?}").contains(ENROLLMENT_TOKEN));
+        let (client, _) = ShipmapClient::initialize(config).expect("init");
+        assert!(matches!(
+            client.check_for_update(),
+            Ok(UpdateCheck::UpToDate)
+        ));
+        assert!(matches!(
+            client.check_for_update(),
+            Ok(UpdateCheck::UpToDate)
+        ));
+    })
+    .await;
+    let registrations = registration_requests(&server).await;
+    assert_eq!(registrations.len(), 1);
+    assert_eq!(registrations[0]["enrollmentToken"], ENROLLMENT_TOKEN);
+    for request in server.received_requests().await.unwrap_or_default() {
+        if request.url.path() != "/v1/client/installations" {
+            let text = String::from_utf8_lossy(&request.body).into_owned();
+            assert!(!text.contains(ENROLLMENT_TOKEN), "{}", request.url);
+        }
+    }
+    let state = std::fs::read_to_string(dir.path().join("shipmap-state.json")).expect("state");
+    assert!(!state.contains(ENROLLMENT_TOKEN));
+}

@@ -179,6 +179,16 @@ API and by database triggers.
   `POST /v1/client/updates/authorize` right before installing. Clients must
   verify the manifest with a pinned key and the artifact's SHA-256 before
   installing anything.
+- Private channels can take new installations directly with an enrollment
+  token (ADR 0016): an owner or admin creates one with
+  `POST /v1/channels/:channelId/enrollment-tokens` (`name`, optional
+  `expiresInDays` and `maxUses`; the `sme_…` token is shown once), lists them
+  with `GET /v1/applications/:appId/enrollment-tokens` and revokes them with
+  `POST /v1/enrollment-tokens/:id/revoke`. The SDK sends it at registration
+  from `ShipmapConfig::enrollment_token`. Registration is also capped per
+  application per day (`REGISTRATION_QUOTA_PER_APPLICATION_PER_DAY`); a
+  refused client gets 429 with `Retry-After` and the SDK backs off
+  (`SdkError::RegistrationDeferred`) without affecting startup.
 
 ## Automatic rollouts (M6)
 
@@ -259,6 +269,12 @@ or turn reporting off per application with
 deletes raw reports after `TELEMETRY_RAW_RETENTION_DAYS` (90) and attempts
 after `UPDATE_ATTEMPT_RETENTION_DAYS` (365).
 
+The server records its own offers, one row per installation and release
+(ADR 0016), and `GET /v1/applications/:appId/metrics/funnel` returns the
+offer → install funnel: installations offered a release in the window and how
+many of exactly those started, installed or only failed it. The dashboard does
+not show the funnel or enrollment tokens yet.
+
 ## Crash-reporting tools (ADR 0011)
 
 Shipmap does not collect crashes. It helps the crash tool you already run:
@@ -305,6 +321,9 @@ Webhooks go only to public `https` URLs unless the instance sets
 - Update reports are capped per application at
   `UPDATE_REPORT_QUOTA_PER_APPLICATION_PER_DAY` (default 500000 per 24 hours)
   in addition to the per-installation rate limit.
+- New installations are capped per application at
+  `REGISTRATION_QUOTA_PER_APPLICATION_PER_DAY` (default 50000 per 24 hours)
+  in addition to the per-IP registration rate limit (ADR 0016).
 
 ## Root commands
 

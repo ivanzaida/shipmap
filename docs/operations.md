@@ -52,7 +52,15 @@ never from committed files. Telemetry retention is set on the worker with
 `TELEMETRY_RAW_RETENTION_DAYS` (default 90) and
 `UPDATE_ATTEMPT_RETENTION_DAYS` (default 365). The API caps valid update
 reports per application with `UPDATE_REPORT_QUOTA_PER_APPLICATION_PER_DAY`
-(default 500000 per 24 hours); raise it for very large fleets. Outbound
+(default 500000 per 24 hours); raise it for very large fleets.
+New installations are capped per application with
+`REGISTRATION_QUOTA_PER_APPLICATION_PER_DAY` (default 50000 per 24 hours,
+ADR 0016); when it is used up, registration answers 429
+`registration_quota_exceeded` with `Retry-After`, existing installations keep
+updating and the SDK retries later. Raise it before a launch or a mass
+deployment that installs more than that in a day. The worker deletes offer
+records (`update_offers`) with the same `UPDATE_ATTEMPT_RETENTION_DAYS` as
+update attempts. Outbound
 webhooks (ADR 0011) are delivered by the worker every
 `WEBHOOK_DELIVERY_INTERVAL_SECONDS` (10); finished deliveries are kept
 `WEBHOOK_DELIVERY_RETENTION_DAYS` (30). `WEBHOOK_ALLOW_PRIVATE_TARGETS` and

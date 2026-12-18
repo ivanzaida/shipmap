@@ -108,6 +108,8 @@ export const InstallationSchema = z.object({
   packageType: PackageTypeSchema,
   currentVersion: z.string(),
   sdkVersion: z.string().nullable(),
+  /** The enrollment token it registered with, if any (ADR 0016). */
+  enrollmentTokenId: z.uuid().nullable(),
   createdAt: z.iso.datetime(),
   lastSeenAt: z.iso.datetime(),
 });
@@ -153,5 +155,7 @@ export const InstallationQuerySchema = PageQuerySchema.extend({
   version: z.string().min(1).max(128).optional(),
   /** One installation by its ID, e.g. the one the SDK reports on a user's machine. */
   id: z.uuid().optional(),
+  /** Installations enrolled with this token (ADR 0016). */
+  enrollmentTokenId: z.uuid().optional(),
 });
 export type InstallationQuery = z.infer<typeof InstallationQuerySchema>;

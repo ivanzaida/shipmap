@@ -11,6 +11,88 @@ Everything passes against real PostgreSQL and RustFS; the automatic rollout
 path was additionally exercised end to end with the real worker and checked
 in a browser. Remaining gaps are listed under "Not verified / known gaps".
 
+## Completed after M6: enrollment tokens, registration quota and offers (ADR 0016)
+
+- **Enrollment tokens:** owners and admins (`credentials.manage`, user
+  sessions) create `sme_…` tokens per private channel with an optional expiry
+  (`expiresInDays`) and use limit (`maxUses`), shown once and stored as
+  SHA-256; list them per application (filter by channel) and revoke them
+  idempotently. Creation and revocation are audited. Registration accepts
+  `enrollmentToken` and places the installation in the token's channel; the
+  use is counted by a conditional `UPDATE` in the registration transaction.
+  Every unusable token is 403 `invalid_enrollment_token`. Installations record
+  `enrollmentTokenId` (list filter `enrollmentTokenId`).
+- **Registration quota:** `REGISTRATION_QUOTA_PER_APPLICATION_PER_DAY`
+  (default 50000), charged after validation; 429
+  `registration_quota_exceeded`. Both registration 429s now send
+  `Retry-After` (`RateLimiter.secondsUntilReset`).
+- **Offers:** a check that returns an offer upserts `update_offers` (one row
+  per installation and release, `last_offered_at` throttled by
+  `LAST_SEEN_WRITE_INTERVAL_SECONDS`, first rollout kept); `authorize` does
+  not record. `GET /v1/applications/:appId/metrics/funnel` returns offered →
+  started → succeeded / failed installations from the attempt projection.
+  Check completion is deliberately not recorded beyond `last_seen_at`
+  (ADR 0016 §3). The worker's retention also deletes old offer rows.
+- **Schema:** migration `AddEnrollmentAndOffers1798090000000`
+  (`enrollment_tokens`, `installations.enrollment_token_id`, `update_offers`).
+- **SDK:** `ShipmapConfig::enrollment_token` (`EnrollmentToken`, redacted
+  `Debug`, sent only at registration). A 429 at registration stores a retry
+  time in the state file (`Retry-After` plus up to 25 % jitter, or 5 min–6 h
+  backoff; capped at 30 h) and returns `SdkError::RegistrationDeferred`
+  without network I/O until then; startup is unaffected. The e2e example reads
+  `SHIPMAP_ENROLLMENT_TOKEN`.
+- **Not done here:** dashboard screens (enrollment tokens, funnel); the CLI
+  needs no change because API keys cannot manage enrollment tokens.
+
+## Enrollment and registration quota verification performed
+
+- All AGENTS.md commands pass on 2026-12-18 against real PostgreSQL (a scratch
+  database), RustFS, Redis and Mailpit, with `TEST_RUST_E2E=1`: lint,
+  format, typecheck, build, `cargo fmt`, `cargo clippy -D warnings`,
+  `cargo test --workspace`. `npm test` results: domain 221, contracts 9,
+  database 43, API 192 (21 suites), worker 20.
+- `m11-enrollment.integration.test.ts` (12 tests):
+  - Tokens are created by owners and admins only. Public channels, publishers,
+    API keys and bad input are refused. The token is shown once and its hash
+    is stored.
+  - Registration with a token lands in the private channel and counts each
+    use.
+  - These are all refused alike, and none of the refusals spends a use:
+    - malformed, wrong prefix, wrong secret and unknown tokens;
+    - another application in the same tenant and in another tenant;
+    - used-up, expired and revoked tokens.
+  - Eight concurrent registrations against `maxUses: 3` give exactly 3
+    installations.
+  - The token is not a bearer credential, cannot pick another channel and
+    does not bypass `registrationEnabled`.
+  - Revocation is idempotent and audited without the secret.
+  - Cross-tenant probes on every new route return 404.
+  - The quota counts only valid registrations; a 429 carries `Retry-After`;
+    token registrations count too and keep their use.
+  - Offer rows: one per installation and release, throttled, with the
+    rollout. They are not written by `authorize` or by up-to-date checks.
+  - Funnel: nested counts, filters and window; a stray installation that was
+    never offered is excluded.
+  - Retention deletes offer rows.
+- `m3`: the per-IP 429 now carries `Retry-After`. Rate-limiter unit tests and
+  the real-Redis test cover `secondsUntilReset`; env tests cover the quota
+  variable.
+- SDK (`client_flow.rs`, 3 new tests):
+  - Deferral after a 429 survives a restart, makes no further requests and
+    clears after a successful registration.
+  - A deferral past the cap is ignored.
+  - The token is sent only at registration and never appears in `Debug`, in
+    other requests or in the state file.
+  - `backoff.rs` unit tests cover the delay bounds.
+- Rust e2e (`m4.e2e.test.ts`, new case), real API and SDK binary:
+  - The token enrolls into a private channel; the client installs 2.0.0 and
+    confirms it.
+  - The funnel shows both installations offered 2.0.0 as installed.
+  - The single-use token then refuses a second installation.
+- **Not verified:** the migration's `down` on a populated database; funnel
+  query cost at fleet scale (indexed, exercised at test scale only); dashboard
+  screens (none yet).
+
 ## Completed after M6: macOS updater adapters (ADR 0013)
 
 - **`MacAppBundleAdapter`** (`zip`, `app-tar-gz`): reads the installed
@@ -966,11 +1048,11 @@ Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
 - Rollouts: a policy cannot be edited after start (cancel and start a new
   rollout); the scheduler polls (default 60 s) instead of using delayed jobs,
   which is enough at MVP scale.
-- Installations: private channels have no scoped enrollment tokens (only
-  admin assignment); registration has a per-IP rate limit but no
-  per-application cap.
-- Telemetry: the server does not record `update.check.completed` /
-  `update.offered` itself; metrics are computed on demand from indexed
+- Installations: enrollment tokens and the registration quota have no
+  dashboard screens yet (API only, ADR 0016).
+- Telemetry: by decision (ADR 0016) the server records offers but not check
+  completions (only the throttled `last_seen_at`); the funnel covers only
+  offers made after the change. Metrics are computed on demand from indexed
   PostgreSQL tables and were only exercised at test scale.
 - Artifacts: finalize hashes the artifact inside the API request (fine for the
   4 GiB default bound; a worker job would suit very large files). There is no
@@ -1000,6 +1082,9 @@ Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
 - Update-only telemetry; no product analytics, custom events or crash
   reporting: ADR 0006.
 - Shipmap never participates in the build pipeline: ADR 0007.
+- Enrollment tokens for private channels, a per-application registration
+  quota and server-recorded offers with an offer → install funnel; no
+  check-completion events: ADR 0016.
 - Dependency choices: TypeScript 5.9 with ts-jest/Jest 29 (ts-jest does not yet
   support TypeScript 6/7), NestJS 11, ESLint 10, React 19, Vite 7, MUI 7,
   TanStack Query 5, Zod 4, TypeORM 0.3, clap 4. Version ranges are pinned in
@@ -1034,5 +1119,5 @@ None. In this development environment, builds that spawn native tools need
    end-to-end suite in GitHub Actions; evaluating TUF for metadata freshness.
 2. Follow-ups: user disabling, and password reset while email is off (both
    need an instance-level administrator role, which does not exist yet); moving large-artifact hashing
-   to the worker; a per-application installation registration cap; running
-   the workflow on GitHub.
+   to the worker; running the workflow on GitHub; dashboard screens for
+   enrollment tokens and the offer funnel (ADR 0016).

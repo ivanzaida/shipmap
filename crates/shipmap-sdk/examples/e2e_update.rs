@@ -6,7 +6,8 @@
 //! second launch with the new version confirms the update.
 //!
 //! Environment: SHIPMAP_ENDPOINT, SHIPMAP_APP_ID, SHIPMAP_PUBLIC_KEY,
-//! SHIPMAP_DATA_DIR, SHIPMAP_CURRENT_VERSION, SHIPMAP_CHANNEL (optional).
+//! SHIPMAP_DATA_DIR, SHIPMAP_CURRENT_VERSION, SHIPMAP_CHANNEL (optional),
+//! SHIPMAP_ENROLLMENT_TOKEN (optional, ADR 0016).
 
 use semver::Version;
 use serde_json::json;
@@ -44,6 +45,9 @@ fn run() -> Result<serde_json::Value, String> {
     );
     config.allow_insecure_loopback = true;
     config.channel = std::env::var("SHIPMAP_CHANNEL").ok();
+    config.enrollment_token = std::env::var("SHIPMAP_ENROLLMENT_TOKEN")
+        .ok()
+        .map(Into::into);
 
     let (client, report) = ShipmapClient::initialize(config).map_err(|e| e.to_string())?;
     let launch = match &report {

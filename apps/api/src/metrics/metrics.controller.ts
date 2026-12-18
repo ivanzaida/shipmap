@@ -3,6 +3,7 @@ import {
   MetricsWindowQuerySchema,
   UpdateMetricsQuerySchema,
   type MetricsOverview,
+  type UpdateFunnel,
   type UpdateMetrics,
 } from '@shipmap/contracts';
 import { CurrentActor, type Actor } from '../auth/current.decorator';
@@ -38,6 +39,21 @@ export class MetricsController {
   ): Promise<UpdateMetrics> {
     const input = parseInput(UpdateMetricsQuerySchema, query);
     return this.metrics.updates(actor, appId, input.windowDays, {
+      releaseId: input.releaseId,
+      rolloutId: input.rolloutId,
+    });
+  }
+
+  /** Offer → install funnel (ADR 0016). */
+  @Get('funnel')
+  @Header('Cache-Control', 'no-store')
+  funnel(
+    @CurrentActor() actor: Actor,
+    @Param('appId', uuidParam('appId')) appId: string,
+    @Query() query: unknown,
+  ): Promise<UpdateFunnel> {
+    const input = parseInput(UpdateMetricsQuerySchema, query);
+    return this.metrics.funnel(actor, appId, input.windowDays, {
       releaseId: input.releaseId,
       rolloutId: input.rolloutId,
     });

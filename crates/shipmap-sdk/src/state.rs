@@ -86,6 +86,17 @@ pub struct SdkState {
     pub active_attempt: Option<ActiveAttempt>,
     #[serde(default)]
     pub report_queue: Vec<QueuedReport>,
+    /// Earliest time (Unix seconds) to try registering again after the
+    /// server refused with 429 (ADR 0016).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_retry_at_unix: Option<u64>,
+    /// Consecutive refused registrations, for backoff without `Retry-After`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub registration_refusals: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 impl SdkState {

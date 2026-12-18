@@ -24,4 +24,17 @@ describe('InMemoryRateLimiter', () => {
       await expect(limiter.consume('k', 10, 60, cost)).rejects.toThrow(RangeError);
     }
   });
+
+  it('reports the seconds left in the current window', async () => {
+    let now = 0;
+    const limiter = new InMemoryRateLimiter(() => now);
+    expect(await limiter.secondsUntilReset('k')).toBeNull();
+    await limiter.consume('k', 1, 60);
+    now = 500;
+    expect(await limiter.secondsUntilReset('k')).toBe(60);
+    now = 59_001;
+    expect(await limiter.secondsUntilReset('k')).toBe(1);
+    now = 60_000;
+    expect(await limiter.secondsUntilReset('k')).toBeNull();
+  });
 });

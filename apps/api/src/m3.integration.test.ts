@@ -361,6 +361,10 @@ describeIntegration('M3 client protocol and manual rollouts (HTTP + PostgreSQL +
         })
         .expect(429);
       expect(response.body).toMatchObject({ code: 'rate_limited' });
+      // Clients learn when the per-IP window ends (ADR 0016).
+      const retryAfter = Number(response.headers['retry-after']);
+      expect(retryAfter).toBeGreaterThan(0);
+      expect(retryAfter).toBeLessThanOrEqual(3600);
     });
 
     it('keeps client and administrative credentials apart', async () => {

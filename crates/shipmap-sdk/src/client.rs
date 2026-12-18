@@ -2,6 +2,7 @@
 //! verified downloads. Construction never touches the network, so the host
 //! application's startup never waits on Shipmap.
 
+use crate::backoff::{registration_retry_delay, MAX_REGISTRATION_DEFERRAL};
 use crate::config::ShipmapConfig;
 use crate::context::UpdateContext;
 use crate::error::SdkError;
@@ -19,6 +20,7 @@ use shipmap_updater::{
 };
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
+use std::time::Duration;
 
 /// What the previous launch's pending update turned into.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -440,9 +442,30 @@ impl ShipmapClient {
         })
     }
 
+    /// Time left before the next registration may be tried, if the server
+    /// refused one. A stored time beyond the deferral cap is ignored.
+    fn registration_wait(&self, now: u64) -> Option<Duration> {
+        let retry_at = self.lock_state().registration_retry_at_unix?;
+        let wait = Duration::from_secs(retry_at.checked_sub(now)?);
+        (!wait.is_zero() && wait <= MAX_REGISTRATION_DEFERRAL).then_some(wait)
+    }
+
+    /// Records a refused registration and returns how long to wait.
+    fn defer_registration(&self, retry_after: Option<Duration>) -> Result<Duration, SdkError> {
+        let mut state = self.lock_state();
+        state.registration_refusals = state.registration_refusals.saturating_add(1);
+        let delay = registration_retry_delay(retry_after, state.registration_refusals);
+        state.registration_retry_at_unix = Some(now_unix().saturating_add(delay.as_secs()));
+        state::save(&self.config.data_dir, &state)?;
+        Ok(delay)
+    }
+
     fn ensure_registered(&self) -> Result<String, SdkError> {
         if let Some(credential) = self.lock_state().credential.clone() {
             return Ok(credential);
+        }
+        if let Some(retry_after) = self.registration_wait(now_unix()) {
+            return Err(SdkError::RegistrationDeferred { retry_after });
         }
         let mut body = json!({
             "applicationId": self.config.application_id,
@@ -455,15 +478,31 @@ impl ShipmapClient {
         if let Some(channel) = &self.config.channel {
             body["channel"] = json!(channel);
         }
+        if let Some(token) = &self.config.enrollment_token {
+            body["enrollmentToken"] = json!(token.expose());
+        }
         let response = self
             .http
             .post(format!("{}/v1/client/installations", self.base))
             .json(&body)
             .send()?;
+        if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            // Quota or rate limit: back off instead of failing or retrying hot.
+            let retry_after = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.trim().parse::<u64>().ok())
+                .map(Duration::from_secs);
+            let retry_after = self.defer_registration(retry_after)?;
+            return Err(SdkError::RegistrationDeferred { retry_after });
+        }
         let registered: RegisterResponse = parse_response(response)?;
         let mut state = self.lock_state();
         state.installation_id = Some(registered.installation_id);
         state.credential = Some(registered.credential.clone());
+        state.registration_retry_at_unix = None;
+        state.registration_refusals = 0;
         state::save(&self.config.data_dir, &state)?;
         self.set_context_installation(state.installation_id.clone());
         Ok(registered.credential)

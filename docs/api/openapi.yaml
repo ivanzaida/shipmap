@@ -532,6 +532,60 @@ paths:
               schema: { $ref: '#/components/schemas/ApiKey' }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+  /v1/applications/{appId}/enrollment-tokens:
+    parameters: [{ $ref: '#/components/parameters/AppId' }]
+    get:
+      operationId: listEnrollmentTokens
+      summary: Enrollment tokens of an application, without secrets (credentials.manage, user session)
+      description: ADR 0016. Oldest first; status is derived from revocation, expiry and uses at response time.
+      parameters:
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Cursor' }
+        - { name: channelId, in: query, required: false, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Page of enrollment tokens.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EnrollmentTokenPage' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/channels/{channelId}/enrollment-tokens:
+    parameters: [{ $ref: '#/components/parameters/ChannelId' }]
+    post:
+      operationId: createEnrollmentToken
+      summary: Create an enrollment token for a private channel (credentials.manage, user session)
+      description: ADR 0016. The token (sme_...) is returned only in this response; Shipmap stores only its SHA-256 hash. Public channels are refused with 422 channel_not_private. Audited as enrollment_token.created.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateEnrollmentTokenRequest' }
+      responses:
+        '201':
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreateEnrollmentTokenResponse' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+  /v1/enrollment-tokens/{enrollmentTokenId}/revoke:
+    parameters: [{ $ref: '#/components/parameters/EnrollmentTokenId' }]
+    post:
+      operationId: revokeEnrollmentToken
+      summary: Revoke an enrollment token (idempotent, credentials.manage, user session)
+      description: Stops new registrations with the token at once; installations it already enrolled stay in their channel. Audited as enrollment_token.revoked.
+      responses:
+        '200':
+          description: The revoked token.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EnrollmentToken' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
   /v1/organizations/{orgId}/audit:
     parameters: [{ $ref: '#/components/parameters/OrgId' }]
     get:
@@ -805,7 +859,7 @@ paths:
     post:
       operationId: registerInstallation
       summary: Register a desktop installation (public, rate limited)
-      description: Uses the public application id. Only the default channel or a public channel may be chosen; missing and private channels both return 422 channel_not_selectable. 403 registration_disabled. Rate limited per client IP and application.
+      description: Uses the public application id. Only the default channel or a public channel may be chosen; missing and private channels both return 422 channel_not_selectable. With an enrollmentToken (ADR 0016) the installation joins the token's private channel; channel, if also sent, must name that channel. Unknown, malformed, revoked, expired, used-up and other applications' tokens all return 403 invalid_enrollment_token. 403 registration_disabled (a token does not bypass it). Rate limited per client IP and application (429 rate_limited) and capped per application per day (429 registration_quota_exceeded); both 429s carry Retry-After in seconds.
       security: []
       requestBody:
         required: true
@@ -823,12 +877,20 @@ paths:
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
         '422': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+        '429':
+          description: Rate limited or the application's daily registration quota is used up.
+          headers:
+            Retry-After:
+              description: Seconds until the limit's window resets.
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
   /v1/client/updates/check:
     post:
       operationId: checkForUpdate
       summary: Resolve the update offer for this installation
-      description: Authenticated by the installation credential (smi_...). Application, channel and target come from the registration; the body only reports the running version. Only strictly newer versions with an artifact for the exact target are offered.
+      description: Authenticated by the installation credential (smi_...). Application, channel and target come from the registration; the body only reports the running version. Only strictly newer versions with an artifact for the exact target are offered. An offer is recorded server-side once per installation and release (ADR 0016) for the offer funnel.
       security: [{ installationAuth: [] }]
       requestBody:
         required: true
@@ -1324,6 +1386,11 @@ paths:
           required: false
           description: One installation by its ID (the SDK's installation_id()). An ID of another application matches nothing.
           schema: { type: string, format: uuid }
+        - name: enrollmentTokenId
+          in: query
+          required: false
+          description: Installations enrolled with this token (ADR 0016).
+          schema: { type: string, format: uuid }
       responses:
         '200':
           description: Page of installations.
@@ -1414,6 +1481,25 @@ paths:
         '400': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+  /v1/applications/{appId}/metrics/funnel:
+    parameters:
+      - { $ref: '#/components/parameters/AppId' }
+      - { $ref: '#/components/parameters/WindowDays' }
+      - { name: releaseId, in: query, required: false, schema: { type: string, format: uuid } }
+      - { name: rolloutId, in: query, required: false, schema: { type: string, format: uuid } }
+    get:
+      operationId: getUpdateFunnel
+      summary: Offer → install funnel (metrics.read, user session)
+      description: ADR 0016. Distinct installations the server offered a release during the window, and how many of exactly those started an attempt, succeeded or only failed (from the attempt projection). Rates are against offered and null when it is zero.
+      responses:
+        '200':
+          description: Funnel.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UpdateFunnel' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
     bearerAuth:
@@ -1441,6 +1527,8 @@ components:
       { name: incomingWebhookId, in: path, required: true, schema: { type: string, format: uuid } }
     InstallationId:
       { name: installationId, in: path, required: true, schema: { type: string, format: uuid } }
+    EnrollmentTokenId:
+      { name: enrollmentTokenId, in: path, required: true, schema: { type: string, format: uuid } }
     WindowDays:
       {
         name: windowDays,
@@ -1642,7 +1730,16 @@ components:
         currentVersion: { type: string, maxLength: 128 }
         sdkVersion: { type: string, maxLength: 64 }
         channel:
-          { type: string, description: Slug of a public channel; omit for the default channel. }
+          {
+            type: string,
+            description: Slug of a public channel; omit for the default channel (or the enrollment token's channel).,
+          }
+        enrollmentToken:
+          {
+            type: string,
+            maxLength: 128,
+            description: Enrollment token (sme_...) that places the installation in its private channel (ADR 0016).,
+          }
     RegisterInstallationResponse:
       type: object
       required: [installationId, credential, channel]
@@ -2111,6 +2208,7 @@ components:
           packageType,
           currentVersion,
           sdkVersion,
+          enrollmentTokenId,
           createdAt,
           lastSeenAt,
         ]
@@ -2126,6 +2224,12 @@ components:
           }
         currentVersion: { type: string }
         sdkVersion: { type: [string, 'null'] }
+        enrollmentTokenId:
+          {
+            type: [string, 'null'],
+            format: uuid,
+            description: The enrollment token it registered with (ADR 0016).,
+          }
         createdAt: { $ref: '#/components/schemas/Timestamp' }
         lastSeenAt: { $ref: '#/components/schemas/Timestamp' }
     AssignInstallationChannelRequest:
@@ -2665,6 +2769,105 @@ components:
       properties:
         items: { type: array, items: { $ref: '#/components/schemas/Channel' } }
         nextCursor: { type: [string, 'null'] }
+    EnrollmentToken:
+      type: object
+      required:
+        [
+          id,
+          applicationId,
+          channelId,
+          name,
+          status,
+          expiresAt,
+          maxUses,
+          useCount,
+          createdByUserId,
+          createdAt,
+          lastUsedAt,
+          revokedAt,
+        ]
+      properties:
+        id: { type: string, format: uuid }
+        applicationId: { type: string, format: uuid }
+        channelId: { type: string, format: uuid, description: The private channel it enrolls into. }
+        name: { type: string }
+        status: { type: string, enum: [active, revoked, expired, used_up] }
+        expiresAt: { type: [string, 'null'], format: date-time, description: Null means no expiry. }
+        maxUses: { type: [integer, 'null'], description: Null means no use limit. }
+        useCount: { type: integer }
+        createdByUserId: { type: string, format: uuid }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+        lastUsedAt: { type: [string, 'null'], format: date-time }
+        revokedAt: { type: [string, 'null'], format: date-time }
+    EnrollmentTokenPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/EnrollmentToken' } }
+        nextCursor: { type: [string, 'null'] }
+    CreateEnrollmentTokenRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: { $ref: '#/components/schemas/Name' }
+        expiresInDays: { type: integer, minimum: 1, maximum: 365, description: Omit for no expiry. }
+        maxUses: { type: integer, minimum: 1, maximum: 1000000, description: Omit for no limit. }
+    CreateEnrollmentTokenResponse:
+      type: object
+      required: [enrollmentToken, token]
+      properties:
+        enrollmentToken: { $ref: '#/components/schemas/EnrollmentToken' }
+        token:
+          {
+            type: string,
+            pattern: '^sme_[0-9a-f]{32}_[A-Za-z0-9_-]{43}$',
+            description: Shown once. Shipmap stores only a hash.,
+          }
+    UpdateFunnel:
+      type: object
+      required:
+        [
+          applicationId,
+          generatedAt,
+          window,
+          filter,
+          offered,
+          started,
+          succeeded,
+          failed,
+          startRateBps,
+          installRateBps,
+          byRelease,
+        ]
+      properties:
+        applicationId: { type: string, format: uuid }
+        generatedAt: { type: string, format: date-time }
+        window: { $ref: '#/components/schemas/MetricsWindow' }
+        filter:
+          type: object
+          required: [releaseId, rolloutId]
+          properties:
+            releaseId: { type: [string, 'null'], format: uuid }
+            rolloutId: { type: [string, 'null'], format: uuid }
+        offered: { type: integer, description: Installations offered a release in the window. }
+        started: { type: integer, description: Of those, installations with an attempt for it. }
+        succeeded: { type: integer, description: Of those, installations that installed it. }
+        failed: { type: integer, description: Of those, installations with only failed attempts. }
+        startRateBps: { type: [integer, 'null'] }
+        installRateBps: { type: [integer, 'null'] }
+        byRelease:
+          type: array
+          items:
+            type: object
+            required: [releaseId, version, offered, started, succeeded, failed]
+            properties:
+              releaseId: { type: string, format: uuid }
+              version: { type: string }
+              offered: { type: integer }
+              started: { type: integer }
+              succeeded: { type: integer }
+              failed: { type: integer }
     ApiKeyPage:
       type: object
       required: [items, nextCursor]

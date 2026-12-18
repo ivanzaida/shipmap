@@ -42,6 +42,8 @@ import { SigningKeysController } from './signing-keys/signing-keys.controller';
 import { SigningKeysService } from './signing-keys/signing-keys.service';
 import { ARTIFACT_STORAGE, S3ArtifactStorage } from './storage/artifact-storage';
 import { DistributionService } from './distribution/distribution.service';
+import { EnrollmentTokensController } from './enrollment/enrollment-tokens.controller';
+import { EnrollmentTokensService } from './enrollment/enrollment-tokens.service';
 import { InstallationsController } from './installations/installations.controller';
 import { InstallationsService } from './installations/installations.service';
 import { RolloutsController } from './rollouts/rollouts.controller';
@@ -74,6 +76,7 @@ import { createS3Client } from './s3-client';
     ReleasesController,
     RolloutsController,
     InstallationsController,
+    EnrollmentTokensController,
     ClientController,
     MetricsController,
   ],
@@ -157,6 +160,7 @@ import { createS3Client } from './s3-client';
     DistributionService,
     RolloutsService,
     InstallationsService,
+    EnrollmentTokensService,
     UpdatesService,
     TelemetryService,
     MetricsService,
