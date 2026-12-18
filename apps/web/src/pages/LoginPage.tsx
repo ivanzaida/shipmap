@@ -52,15 +52,17 @@ const linkToken: string | null = (() => {
 })();
 
 type Notice = 'activated' | 'password-changed' | null;
-type Failure = 'credentials' | 'rate' | 'network' | 'token' | null;
+type Failure = 'credentials' | 'disabled' | 'rate' | 'network' | 'token' | null;
 
 /** 401 is a wrong secret, 429 a rate limit; anything else means Shipmap did not answer properly. */
 const failureOf = (error: unknown): Exclude<Failure, null> =>
   error instanceof ApiRequestError && error.status === 401
     ? 'credentials'
-    : error instanceof ApiRequestError && error.status === 429
-      ? 'rate'
-      : 'network';
+    : error instanceof ApiRequestError && error.code === 'account_disabled'
+      ? 'disabled'
+      : error instanceof ApiRequestError && error.status === 429
+        ? 'rate'
+        : 'network';
 
 async function postJson(path: string, body: object): Promise<void> {
   const response = await fetch(path, {
@@ -242,6 +244,12 @@ function FailureMessage({ failure }: { failure: Failure }) {
   switch (failure) {
     case 'credentials':
       return <Message tone="error">Wrong email or password.</Message>;
+    case 'disabled':
+      return (
+        <Message tone="error">
+          This account is disabled. Ask an administrator of this Shipmap instance to enable it.
+        </Message>
+      );
     case 'rate':
       return (
         <Message tone="warning" title="Too many attempts">

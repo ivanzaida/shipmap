@@ -45,8 +45,28 @@ function decode(segment: string): string | null {
   }
 }
 
+/**
+ * Pages of the instance rather than an organization: Administration for
+ * instance administrators and Your account for everyone. They live under
+ * `/-/`, which no organization slug can start with.
+ */
+export type InstancePage = 'admin' | 'account';
+export const INSTANCE_PATHS: Record<InstancePage, string> = {
+  admin: '/-/admin/users',
+  account: '/-/account',
+};
+
+export function instancePageOf(pathname: string): InstancePage | null {
+  if (pathname.startsWith('/-/admin')) return 'admin';
+  if (pathname.startsWith('/-/account')) return 'account';
+  return null;
+}
+
 export function parseDashboardPath(pathname: string): DashboardTarget | null {
   const segments = pathname.split('/').filter((segment) => segment !== '');
+  if (segments[0] === '-') {
+    return null;
+  }
   const [orgSegment, appSegment, pageSegment, rest] = segments;
   const org = orgSegment ? decode(orgSegment) : null;
   if (!org) {

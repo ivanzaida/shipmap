@@ -182,6 +182,42 @@ from this branch. On Windows the SIGTERM test makes the worker raise SIGTERM on
 itself (Windows cannot deliver it to another process); the real signal path
 runs only on Linux, in CI.
 
+## Completed after M6: dashboard for instance administration, sessions and rollout plan edits
+
+- **Instance pages** live under `/-/` (no organization slug can start with
+  `-`): `/-/admin/users` and `/-/account`, kept in the address bar like the
+  organization pages and opened directly after sign-in.
+- **Administration** (`pages/AdminPage.tsx`, sidebar item for instance
+  administrators only): every account with name, admin tag, memberships,
+  status and last sign-in; search (`q`) and All / Active / Pending / Disabled
+  / Administrators; a row menu per state (own row: Your account; disabled:
+  Enable; pending: Disable; active: reset link, make or remove administrator,
+  disable); the disable dialog with what happens and the refusals
+  (`sole_owner` naming the organizations, `last_instance_admin`); the
+  one-time reset link with its expiry; the guide and the first-admin command.
+  Without the flag the page explains it is for administrators (the API
+  answers 403).
+- **Your account** (`pages/AccountPage.tsx`): own sessions with a device
+  label from the stored User-Agent, signed in and last active, Sign out per
+  session and Sign out other sessions, and the password row. The account
+  menu now has Your account, Change password… and Sign out; the password
+  dialog only changes the password. Signing in to a disabled account shows
+  that it is disabled (`account_disabled`).
+- **Edit policy** (`pages/EditRolloutDialog.tsx`) on scheduled, running and
+  paused staged rollouts for publishers and up: passed stages locked, the
+  current stage's share fixed, "was …" beside changed values, an optional
+  reason, the change count and time to 100%; it sends
+  `expectedPolicyVersion` and `expectedStage`, shows the API's per-field
+  problems and, for `rollout_changed`, offers Reload. The decision history
+  describes an `edited` decision by its changes and reason.
+- **Verified in a browser** against the demo stack at 1440 px: the
+  Administration deep link after sign-in, disabling and enabling an account,
+  a reset link, Your account with Sign out and Sign out other sessions, and
+  an edit of a running rollout (card, next check and history updated). Not
+  seen in a browser: the sole-owner and last-admin refusals, granting and
+  removing the administrator flag, the not-an-administrator page, the
+  disabled sign-in message and a `rollout_changed` conflict.
+
 ## Completed after M6: dashboard for enrollment tokens and deletion
 
 - **Design:** `design/design.pen` rows "Settings — enrollment tokens" and
@@ -1471,15 +1507,14 @@ branches (ADRs 0014–0017, 0019, 0021); items fixed since M6 were removed.
   an app-scoped file unless the host enables the SDK feature
   `os-credential-store` (ADR 0017); its macOS Keychain and Linux Secret
   Service paths have not been run.
-- Accounts: no dashboard screens yet for instance administration or the
-  session list (the API exists, ADR 0018). Sessions store no IP address.
-  Membership changes still count a disabled owner as an owner.
+- Accounts: sessions store no IP address; sessions created before ADR 0018
+  have no User-Agent and show as Unknown browser. Membership changes still
+  count a disabled owner as an owner.
 - Deletion (ADR 0019): no soft delete or undo (restore from backup); no
   preview endpoint that counts what a deletion would remove; storage is
   purged inside the request, not by a worker job.
 - Rollouts: the scheduler polls (default 60 s) instead of using delayed jobs,
-  which is enough at MVP scale. Plan edits after start exist in the API
-  (ADR 0020) but not yet in the dashboard (design approved).
+  which is enough at MVP scale.
 - Installations: the registration quota is an instance setting with no
   dashboard view.
 - Telemetry: by decision (ADR 0016) the server records offers but not check
@@ -1562,14 +1597,11 @@ None. In this development environment, builds that spawn native tools need
 
 ## Next tasks
 
-1. In progress: editing a running
-   rollout's policy with audit filters by application and time, and the
-   Rust end-to-end suite plus worker lifecycle tests in CI, each on its own
-   branch.
-2. Dashboard: port the approved designs for the instance administrator and
-   sessions and for editing a rollout once their branches merge; design the
-   offer funnel on Overview and the artifact verification states on
-   Releases.
+1. Push main so GitHub Actions runs the new Rust end-to-end job and the
+   worker lifecycle tests for the first time.
+2. Dashboard: design the offer funnel on Overview, the artifact
+   verification states on Releases, the instance audit log
+   (`GET /v1/admin/audit`) and the audit filters by application and time.
 3. Post-MVP candidates: running the macOS adapters on a Mac against real
    signed bundles, the Linux adapters against real AppImages and packages,
    and the SDK's OS credential store on macOS and Linux; deciding on ADR 0021

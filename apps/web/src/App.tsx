@@ -36,7 +36,16 @@ import { OverviewPage, type HealthScope } from './pages/OverviewPage';
 import { ReleasesPage } from './pages/ReleasesPage';
 import { SettingsPage, type SettingsTab } from './pages/SettingsPage';
 import { DangerZone, applicationDeletedMessage } from './pages/settings/DangerZone';
-import { dashboardPath, parseDashboardPath, type DashboardTarget } from './navigation';
+import {
+  INSTANCE_PATHS,
+  dashboardPath,
+  instancePageOf,
+  parseDashboardPath,
+  type DashboardTarget,
+  type InstancePage,
+} from './navigation';
+import { AccountPage } from './pages/AccountPage';
+import { AdminPage } from './pages/AdminPage';
 import { tokens } from './theme';
 
 const ApplicationPage = pageSchema(ApplicationSchema);
@@ -124,6 +133,10 @@ function Dashboard() {
     null,
   );
   const [accountOpen, setAccountOpen] = useState(false);
+  // Administration or Your account (ADR 0018), shown instead of the organization's pages.
+  const [instancePage, setInstancePage] = useState<InstancePage | null>(() =>
+    instancePageOf(window.location.pathname),
+  );
   // An address such as /<org>/<app>/settings/notifications (from an alert email),
   // applied once the organization and its applications are known.
   const [target, setTarget] = useState<DashboardTarget | null>(() =>
@@ -219,6 +232,12 @@ function Dashboard() {
         : 'overview';
 
   useEffect(() => {
+    if (instancePage) {
+      if (window.location.pathname !== INSTANCE_PATHS[instancePage]) {
+        window.history.replaceState(null, '', INSTANCE_PATHS[instancePage]);
+      }
+      return;
+    }
     if (target || !membership) {
       return;
     }
@@ -231,7 +250,7 @@ function Dashboard() {
     if (window.location.pathname !== path) {
       window.history.replaceState(null, '', path);
     }
-  }, [target, membership, app?.slug, current, settingsTab]);
+  }, [instancePage, target, membership, app?.slug, current, settingsTab]);
 
   const openSettings = (tab: SettingsTab) => {
     setSettingsTab(tab);
@@ -278,9 +297,11 @@ function Dashboard() {
         onPage={(next) => {
           setJustCreated(null);
           setInstallationsToken(null);
+          setInstancePage(null);
           setPage(next);
         }}
         onOrganization={(id) => {
+          setInstancePage(null);
           if (id !== orgId) {
             setOrgId(id);
             setAppId(null);
@@ -290,6 +311,7 @@ function Dashboard() {
         onApplication={(id) => {
           setJustCreated(null);
           setInstallationsToken(null);
+          setInstancePage(null);
           setAppId(id);
           if (page === 'applications') {
             setPage('overview');
@@ -297,11 +319,21 @@ function Dashboard() {
         }}
         onNewOrganization={() => setCreatingOrg(true)}
         onNewApplication={() => setCreatingApp(true)}
-        onAccount={() => setAccountOpen(true)}
+        onAccount={() => setInstancePage('account')}
+        onChangePassword={() => setAccountOpen(true)}
         onSignOut={() => void logout()}
+        instancePage={instancePage}
+        onAdministration={data.user.instanceAdmin ? () => setInstancePage('admin') : null}
       />
       <Box component="main" sx={{ flexGrow: 1, minWidth: 0 }}>
-        {data.memberships.length === 0 || !orgId || !membership ? (
+        {instancePage === 'admin' ? (
+          <AdminPage
+            currentUserId={data.user.id}
+            onOpenAccount={() => setInstancePage('account')}
+          />
+        ) : instancePage === 'account' ? (
+          <AccountPage email={data.user.email} onChangePassword={() => setAccountOpen(true)} />
+        ) : data.memberships.length === 0 || !orgId || !membership ? (
           <>
             <PageHeader breadcrumb="Shipmap" title="Welcome" />
             <PageBody>

@@ -5,7 +5,6 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
-  Divider,
   Stack,
   TextField,
   Typography,
@@ -46,11 +45,6 @@ export function AccountDialog({
       setNotice(`Password changed. ${sessionsMessage(result.revokedSessions)}`);
     },
   );
-  const signOutOthers = useApiMutation(
-    () => api.post('/v1/me/sessions/revoke-others', {}, RevokedSessionsResponseSchema),
-    [],
-    (result) => setNotice(sessionsMessage(result.revokedSessions)),
-  );
 
   const strength = PasswordSchema.safeParse(newPassword);
   const mismatch = confirmation !== '' && confirmation !== newPassword;
@@ -59,20 +53,18 @@ export function AccountDialog({
   function close() {
     setNotice(null);
     change.reset();
-    signOutOthers.reset();
     onClose();
   }
 
   return (
     <Dialog open={open} onClose={close} fullWidth maxWidth="xs">
-      <DialogTitle>Account</DialogTitle>
+      <DialogTitle>Change password</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
           <Typography variant="body2" color="text.secondary">
             Signed in as {email}
           </Typography>
           {notice && <Alert severity="success">{notice}</Alert>}
-          <Typography variant="subtitle2">Change password</Typography>
           <TextField
             size="small"
             type="password"
@@ -110,20 +102,6 @@ export function AccountDialog({
             Change password
           </Button>
           <MutationError error={change.error} />
-          <Divider />
-          <Typography variant="body2">
-            Lost a device or signed in somewhere public? Sign out every session except this one.
-          </Typography>
-          <Button
-            variant="outlined"
-            color="warning"
-            sx={{ alignSelf: 'flex-start' }}
-            disabled={signOutOthers.isPending}
-            onClick={() => signOutOthers.mutate(undefined)}
-          >
-            Sign out other sessions
-          </Button>
-          <MutationError error={signOutOthers.error} />
         </Stack>
       </DialogContent>
       <DialogActions>

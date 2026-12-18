@@ -13,18 +13,20 @@ import {
   Typography,
 } from '@mui/material';
 import {
+  RolloutPolicySchema,
   RolloutSchema,
   UpdateMetricsSchema,
   type Rollout,
   type RolloutDecision,
 } from '@shipmap/contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Pause, Play, SkipForward } from 'lucide-react';
+import { Pause, Pencil, Play, SkipForward } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../api/client';
 import { formatBps } from '../components/status';
 import { Field, Mono, Panel, StatusBadge, type Tone } from '../components/ui';
 import { tokens } from '../theme';
+import { EditRolloutDialog, canEditPolicy, policyChanges } from './EditRolloutDialog';
 import { formatHours } from './StartRolloutDialog';
 
 export const ROLLOUT_TONE: Record<Rollout['status'], Tone> = {
@@ -106,6 +108,7 @@ export function RolloutCard({
   const queryClient = useQueryClient();
   const [confirm, setConfirm] = useState<Action | null>(null);
   const [advancing, setAdvancing] = useState(false);
+  const [editing, setEditing] = useState(false);
   const pending = useQuery({
     queryKey: ['metrics-updates', rollout.applicationId, 'rollout', rollout.id],
     refetchInterval: 15_000,
@@ -234,6 +237,11 @@ export function RolloutCard({
             </Typography>
           </Stack>
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+            {canPublish && canEditPolicy(rollout) && (
+              <Button variant="outlined" startIcon={<Pencil />} onClick={() => setEditing(true)}>
+                Edit policy
+              </Button>
+            )}
             {canPublish && rollout.status === 'running' && (
               <>
                 <Button
@@ -386,6 +394,14 @@ export function RolloutCard({
       </Panel>
 
       {advancing && <AdvanceDialog rollout={rollout} onClose={() => setAdvancing(false)} />}
+      {editing && (
+        <EditRolloutDialog
+          rollout={rollout}
+          channelName={channelName}
+          startedBy={startedBy}
+          onClose={() => setEditing(false)}
+        />
+      )}
       <Dialog
         open={confirm !== null}
         onClose={() => setConfirm(null)}
@@ -558,6 +574,18 @@ function detailOf(decision: RolloutDecision, stageCount: number | null): string 
   }
   if (decision.decision === 'started' && stageCount !== null) {
     return `Staged policy, ${stageCount} stages`;
+  }
+  if (decision.decision === 'edited') {
+    const policyOf = (value: unknown) =>
+      RolloutPolicySchema.safeParse(
+        typeof value === 'object' && value !== null && 'policy' in value ? value.policy : null,
+      ).data;
+    const before = policyOf(d.before);
+    const after = policyOf(d.after);
+    const changes = before && after ? policyChanges(before, after) : [];
+    const summary = changes.length > 0 ? `${changes.join(', ')}.` : 'Plan changed.';
+    const capitalized = summary.charAt(0).toUpperCase() + summary.slice(1);
+    return decision.reason ? `${capitalized} ${decision.reason}` : capitalized;
   }
   return decision.reason?.replaceAll('_', ' ') ?? '';
 }

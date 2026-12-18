@@ -115,8 +115,9 @@ does the same and shows each activation token once.
 
 Signed-in users change their password with `POST /v1/me/password` (current
 password required, rate-limited) and sign out their other sessions with
-`POST /v1/me/sessions/revoke-others`; both are under the account menu (click
-your email) in the dashboard. A password change also signs out every other
+`POST /v1/me/sessions/revoke-others`; in the dashboard, the account menu
+(click your email) has Your account (`/-/account`: sessions, Sign out, Sign
+out other sessions) and Change password…. A password change also signs out every other
 session. `GET /v1/me/sessions` lists the caller's live sessions (created, last
 used, expiry, the User-Agent sent at sign-in, which one is current; no IP is
 stored) and
@@ -144,7 +145,9 @@ instance-level audit entries and the history of deleted organizations
 session and pending token but keeps memberships and history; it is refused
 for the only active owner of an organization (make someone else owner first)
 and for the last active administrator. `GET /v1/me` reports
-`user.instanceAdmin`. The dashboard has no screens for this yet.
+`user.instanceAdmin`. In the dashboard, administrators get an
+Administration item in the sidebar (`/-/admin/users`) with the account list
+and these actions; the instance audit log has no screen yet.
 
 ## Email (ADR 0012)
 
@@ -259,7 +262,8 @@ rollouts can be paused, resumed and cancelled. Omit `healthGates` for a
 time-only rollout.
 
 The plan of a scheduled, running or paused staged rollout can be changed
-without cancelling it (ADR 0020), by anyone who may start rollouts:
+without cancelling it (ADR 0020), by anyone who may start rollouts (in the
+dashboard: Edit policy on the rollout card):
 `PATCH /v1/rollouts/:id/policy` with the stages from the current one on, the
 `healthGates` (omitted removes them), an optional `reason`, and the
 `expectedPolicyVersion` and `expectedStage` that were loaded (each rollout

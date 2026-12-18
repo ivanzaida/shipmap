@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronsUpDown,
   GitBranch,
+  KeyRound,
   LayoutDashboard,
   LayoutGrid,
   LogOut,
@@ -14,6 +15,7 @@ import {
   Route,
   ScrollText,
   Settings,
+  ShieldCheck,
   UserRound,
   type LucideIcon,
 } from 'lucide-react';
@@ -161,7 +163,10 @@ export function Sidebar({
   onNewOrganization,
   onNewApplication,
   onAccount,
+  onChangePassword,
   onSignOut,
+  instancePage,
+  onAdministration,
 }: {
   me: MeResponse;
   orgId: string | null;
@@ -177,7 +182,12 @@ export function Sidebar({
   onNewOrganization: () => void;
   onNewApplication: () => void;
   onAccount: () => void;
+  onChangePassword: () => void;
   onSignOut: () => void;
+  /** The instance page on screen (ADR 0018), which outranks `page`. */
+  instancePage: 'admin' | 'account' | null;
+  /** Shown only to instance administrators. */
+  onAdministration: (() => void) | null;
 }) {
   const [orgMenu, setOrgMenu] = useState<HTMLElement | null>(null);
   const [appMenu, setAppMenu] = useState<HTMLElement | null>(null);
@@ -240,12 +250,22 @@ export function Sidebar({
           </ButtonBase>
         </Stack>
 
-        <NavItem
-          icon={LayoutGrid}
-          label="Applications"
-          active={page === 'applications'}
-          onClick={() => onPage('applications')}
-        />
+        <Stack spacing={0.25}>
+          <NavItem
+            icon={LayoutGrid}
+            label="Applications"
+            active={instancePage === null && page === 'applications'}
+            onClick={() => onPage('applications')}
+          />
+          {onAdministration && (
+            <NavItem
+              icon={ShieldCheck}
+              label="Administration"
+              active={instancePage === 'admin'}
+              onClick={onAdministration}
+            />
+          )}
+        </Stack>
 
         {application && (
           <Stack spacing={0.75}>
@@ -279,7 +299,7 @@ export function Sidebar({
                   key={item.page}
                   icon={item.icon}
                   label={item.label}
-                  active={page === item.page}
+                  active={instancePage === null && page === item.page}
                   onClick={() => onPage(item.page)}
                 />
               ))}
@@ -299,6 +319,7 @@ export function Sidebar({
           mt: 3,
           borderTop: `1px solid ${tokens.sidebarRaised}`,
           textAlign: 'left',
+          bgcolor: instancePage === 'account' ? tokens.sidebarRaised : 'transparent',
         }}
       >
         <Box
@@ -415,12 +436,21 @@ export function Sidebar({
       >
         <ActionItem
           icon={UserRound}
-          label="Account and password"
+          label="Your account"
           onClick={() => {
             setAccountMenu(null);
             onAccount();
           }}
         />
+        <ActionItem
+          icon={KeyRound}
+          label="Change password…"
+          onClick={() => {
+            setAccountMenu(null);
+            onChangePassword();
+          }}
+        />
+        <Divider sx={{ my: 0.5 }} />
         <ActionItem
           icon={LogOut}
           label="Sign out"

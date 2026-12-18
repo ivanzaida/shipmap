@@ -57,7 +57,7 @@ export const formatHours = (seconds: number): string => {
 };
 
 /** Client-side mirror of the domain's policy rules, for messages only. */
-function stageProblem(stages: { targetBps: number; minimumDurationSeconds: number }[]) {
+export function stageProblem(stages: { targetBps: number; minimumDurationSeconds: number }[]) {
   if (stages.length === 0) return 'Add at least one stage.';
   if (stages.length > 20) return 'At most 20 stages.';
   for (const stage of stages) {

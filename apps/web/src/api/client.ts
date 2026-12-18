@@ -8,6 +8,8 @@ export class ApiRequestError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** The error's `details`, e.g. the organizations behind 409 sole_owner. */
+    readonly details?: unknown,
   ) {
     super(message);
     this.name = 'ApiRequestError';
@@ -176,6 +178,7 @@ export class ApiClient {
         response.status,
         body.code ?? 'http_error',
         body.message ?? `HTTP ${response.status}`,
+        body.details,
       );
     }
     const parsed = schema.safeParse(payload);
