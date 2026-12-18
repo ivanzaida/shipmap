@@ -82,9 +82,10 @@ jobs:
       - run: cargo test --workspace
 
   e2e:
-    # The M4 end-to-end suite (apps/api/src/m4.e2e.test.ts): the real API,
-    # PostgreSQL and RustFS, the `shipmap` CLI publishing signed releases and
-    # the Rust SDK updating an installation from 1.0.0 to 2.0.0.
+    # The end-to-end suites (apps/api/src/m4.e2e.test.ts, m21.e2e.test.ts):
+    # the real API, PostgreSQL and RustFS, the `shipmap` CLI publishing signed
+    # releases and channel heads and the Rust SDK updating an installation,
+    # also under FreshnessPolicy::Enforce (ADR 0021).
     name: Rust end-to-end
     runs-on: ubuntu-latest
     services:
@@ -135,7 +136,7 @@ jobs:
       # Build the binaries up front: the suite's own `cargo build` then only
       # checks they are fresh and stays inside its per-command timeout.
       - run: cargo build -p shipmap-cli -p shipmap-sdk --bin shipmap --example e2e_update
-      - run: npm test -w @shipmap/api -- m4.e2e
+      - run: npm test -w @shipmap/api -- m4.e2e m21.e2e
 
   compose:
     name: Compose config

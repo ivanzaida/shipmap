@@ -29,7 +29,11 @@ cross-tenant probe list in the `apps/api/src/m*.integration.test.ts` suites.
 The signed manifest format is fixed by ADR 0009 and the cohort function by
 HANDOVER §8; never edit the files in `docs/test-vectors/` to make an
 implementation pass. Update selection lives in the pure `selectUpdate` domain
-function; keep eligibility rules there, not in services. The dashboard's
+function; keep eligibility rules there, not in services. Signed channel heads
+(ADR 0021) are signed only by publisher `freshness` keys, never by Shipmap and
+never by release keys; the server's `freshness_mode` only narrows offers
+(`enforce`), while clients take their policy from the application build, and
+`docs/test-vectors/head-v1.json` is fixed like the manifest vectors. The dashboard's
 `apps/web/src/auth/permissions.ts` only hides controls; never rely on it for
 authorization, and keep it in step with the API's role permissions. Do not
 start UI polish or speculative abstractions before a milestone calls for them.

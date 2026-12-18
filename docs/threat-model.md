@@ -31,19 +31,20 @@ publish, promote, revoke), manual rollouts and the public client protocol
 
 ## Threats and planned controls
 
-| Threat                                | Primary controls                                                                                                                                               | Status                     |
-| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
-| Cross-tenant data leakage             | Membership-scoped authorization before resource lookup result; tenant IDs on high-volume rows; isolation tests                                                 | M1: implemented and tested |
-| Credential theft / replay             | Argon2id password hashes, short-lived access JWT, rotated hashed refresh tokens, hashed scoped API keys, rate limits                                           | M1: implemented and tested |
-| Malicious or tampered artifacts       | Ed25519 manifest signature over SHA-256 digest and length; server-side finalize verification; client verification before install                               | M4: implemented and tested |
-| Malicious storage/CDN                 | Signatures bind artifact digests, not URLs; pinned trust keys; TLS; never verify against storage responses alone                                               | M4: implemented and tested |
-| Forged or replayed update reports     | Installation-authenticated reporting, attempt-id deduplication, strict built-in schemas, timestamp skew caps; update telemetry never drives security decisions | M5: implemented and tested |
-| Replay / downgrade                    | Highest-installed-version persisted locally; reject older versions; signed version and monotonic release rules                                                 | M4: implemented and tested |
-| Revoked-release race                  | Short-lived URLs, eligibility recheck before install, revocation stops new offers; documented offline residual risk                                            | M3 server side done; M4    |
-| Object replacement                    | Immutable object keys, digest-verified finalize, no overwrites of published versions                                                                           | M2: implemented and tested |
-| Malicious installer paths             | Defensive path handling, size bounds, symlink/race protections in updater; OS code signing                                                                     | M4: implemented (ADR 0010) |
-| Denial of service                     | Request/batch limits, per-installation and per-app quotas/rate limits, bounded timeouts, connection pools                                                      | M1/M5                      |
-| Queue/worker abuse and duplicate jobs | DB-authoritative state, idempotency keys, row locks, transactional outbox                                                                                      | M6: implemented and tested |
+| Threat                                        | Primary controls                                                                                                                                               | Status                                              |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| Cross-tenant data leakage                     | Membership-scoped authorization before resource lookup result; tenant IDs on high-volume rows; isolation tests                                                 | M1: implemented and tested                          |
+| Credential theft / replay                     | Argon2id password hashes, short-lived access JWT, rotated hashed refresh tokens, hashed scoped API keys, rate limits                                           | M1: implemented and tested                          |
+| Malicious or tampered artifacts               | Ed25519 manifest signature over SHA-256 digest and length; server-side finalize verification; client verification before install                               | M4: implemented and tested                          |
+| Malicious storage/CDN                         | Signatures bind artifact digests, not URLs; pinned trust keys; TLS; never verify against storage responses alone                                               | M4: implemented and tested                          |
+| Forged or replayed update reports             | Installation-authenticated reporting, attempt-id deduplication, strict built-in schemas, timestamp skew caps; update telemetry never drives security decisions | M5: implemented and tested                          |
+| Replay / downgrade                            | Highest-installed-version persisted locally; reject older versions; signed version and monotonic release rules                                                 | M4: implemented and tested                          |
+| Freeze / mix-and-match / revoked resurrection | Signed, expiring channel heads with a monotonic sequence and persisted floor, separate freshness keys, client policy pinned in the build                       | ADR 0021: implemented and tested (opt-in per build) |
+| Revoked-release race                          | Short-lived URLs, eligibility recheck before install, revocation stops new offers; documented offline residual risk                                            | M3 server side done; M4                             |
+| Object replacement                            | Immutable object keys, digest-verified finalize, no overwrites of published versions                                                                           | M2: implemented and tested                          |
+| Malicious installer paths                     | Defensive path handling, size bounds, symlink/race protections in updater; OS code signing                                                                     | M4: implemented (ADR 0010)                          |
+| Denial of service                             | Request/batch limits, per-installation and per-app quotas/rate limits, bounded timeouts, connection pools                                                      | M1/M5                                               |
+| Queue/worker abuse and duplicate jobs         | DB-authoritative state, idempotency keys, row locks, transactional outbox                                                                                      | M6: implemented and tested                          |
 
 ## M1 controls and residual risks
 
@@ -168,16 +169,72 @@ publish, promote, revoke), manual rollouts and the public client protocol
   installation ID (ADR 0017). Any store failure falls back to the file, and
   the host can see it through `credential_storage()`. Code running as the same
   user can usually still read the store.
-- Manifest signatures do not expire; there is no TUF-style freshness. A
-  compromised server can withhold updates or replay an older still-valid
-  offer, which the client rejects if it is not newer than what it runs.
-  Channel membership and revocation are not signed either, so such a server
-  can offer another channel's or a revoked release that is newer than the
-  running one. ADR 0021 (Proposed) evaluates closing this with a signed,
-  expiring channel head; applications should name their `channel`.
+- Manifest signatures do not expire. Without a signed channel head
+  (ADR 0021) a compromised server can withhold updates or replay an older
+  still-valid offer, which the client rejects if it is not newer than what it
+  runs, and can offer another channel's or a revoked release that is newer
+  than the running one. See "Metadata freshness (ADR 0021)" below.
 - The SDK reads at most `max_response_size` bytes (default 1 MiB) of an API
   response and refuses larger ones without buffering them; artifact downloads
   stop at the signed size and `max_artifact_size`.
+
+## Metadata freshness (ADR 0021)
+
+Builds that pin `freshness_keys` and set `FreshnessPolicy::Enforce` (and a
+pinned `channel`) accept an update-check answer only with a valid signed
+channel head (`shipmap.head.v1`):
+
+- The head is signed by publisher-held `freshness` keys, never by Shipmap.
+  Release keys never verify heads and freshness keys never verify manifests
+  (role separation in the client, the API and a database trigger); a
+  manifest cannot be replayed as a head because the signed `schema` differs.
+- It binds the channel to the releases the publisher permits there, by
+  manifest digest. A compromised server can no longer offer another
+  channel's release, a release the publisher dropped from the channel
+  (revoked or withdrawn) or a release missing from the head.
+- It expires (at most 90 days, CLI default 14) and carries a monotonic
+  `sequence`. Replaying an older head is rejected; an equal sequence with
+  different bytes (equivocation) too; a freeze is bounded by the validity of
+  the newest head the client saw. `up_to_date`, `no_eligible_update`,
+  `current_release_revoked` and `unsupported_target` also need a valid head.
+- The client persists a floor (sequence, document digest, time floor) per
+  pinned freshness key set and channel. `now = max(clock, time floor)`; the
+  time floor only advances from signed `issuedAt` and never beyond clock +
+  1 day, so a clock rolled back cannot revive an expired head and a stolen
+  freshness key cannot brick clients with a far-future date. Shipping a
+  build that pins a different freshness key set discards the floor, which
+  recovers from a fast-forwarded sequence.
+- Once a head was seen for the channel, a response without one is
+  `head_missing`, so a server cannot turn freshness off by omitting it.
+- The policy is compiled into the application; the server's
+  `freshness_mode` only narrows what the server offers (`enforce`) and is
+  never trusted by clients. The `Date` header is never used.
+
+Residual risks after phase 1:
+
+- Within a head's validity the server can still withhold a release an
+  installation is entitled to (cohorts and rollout stages are unsigned by
+  design) or deny service.
+- A release-key thief together with a compromised server is full
+  compromise; there are no thresholds and no release-key rotation chain (a
+  client pinning only an old release key cannot follow a release signed by
+  a new one).
+- A freshness-key thief can re-list any release a release key already
+  signed (including an old or revoked one that is still newer than a
+  client's version), freeze clients until the stolen head expires, or jam
+  sequences until a build with a new freshness key ships; they cannot
+  introduce new code.
+- Installations on builds without the new SDK, or with policy `Off` or
+  `Monitor`, are unprotected; a client clock far ahead causes false expiry
+  (updates stop, never install unsafely), one far behind extends a replayed
+  head's validity up to the time floor.
+- An expired head under `Enforce` stops all updates for that channel; a
+  publisher who loses the freshness key needs a manual reinstall for
+  enforcing installations. Alerts (3 days before and on expiry), the
+  `channel_head.expiring` and `channel_head.refresh_needed` webhooks and
+  monitor mode mitigate this.
+- Deleting the local state file loses the floor (outside the update
+  channel's threat model, ADR 0010).
 
 ## M5 controls and residual risks
 

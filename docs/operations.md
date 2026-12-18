@@ -108,22 +108,23 @@ from alert links, so the reverse proxy must answer unknown paths with
 
 ## Monitoring
 
-| Signal                    | How to observe                                                                                                                                          | Act when                                                    |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| Scheduler lag             | `SELECT count(*), min(next_evaluation_at) FROM rollouts WHERE status IN ('scheduled','running') AND next_evaluation_at < now() - interval '5 minutes'`  | Any rows: the worker is down or failing                     |
-| Held / paused rollouts    | Dashboard → Channels (alerts); `rollout_decisions` with `decision IN ('held','paused')`                                                                 | A health-gate pause needs a human decision                  |
-| Rollout evaluation errors | Worker log lines `Rollout evaluation failed`                                                                                                            | Repeated failures                                           |
-| Update-report rejections  | API responses with `rejected` entries or HTTP 400/429 on `/v1/client/update-attempts`                                                                   | Sudden increase (bad SDK release or abuse)                  |
-| Report quota reached      | HTTP 429 `report_quota_exceeded` on `/v1/client/update-attempts`                                                                                        | Abuse, or the quota is too low for the fleet                |
-| Webhook backlog           | `SELECT count(*) FROM webhook_deliveries WHERE status = 'pending' AND next_attempt_at < now() - interval '5 minutes'` and worker log lines `Webhooks …` | Rows piling up: worker down or receivers failing            |
-| Failed webhooks           | `GET /v1/webhooks/:id/deliveries` (status `failed`, `lastError` such as `EBLOCKED`, `ETIMEDOUT`, `HTTP 500`)                                            | A receiver keeps failing; `EBLOCKED` means a private target |
-| Email backlog             | `SELECT count(*) FROM email_messages WHERE status = 'pending' AND next_attempt_at < now() - interval '5 minutes'` and worker log lines `Email …`        | Rows piling up: worker down or SMTP unreachable             |
-| Alert backlog             | `SELECT count(*) FROM outbox WHERE alerts_processed_at IS NULL AND created_at < now() - interval '5 minutes'` and worker log lines `Alerts …`           | Rows piling up: worker down or failing                      |
-| Failed email              | `SELECT kind, last_error, created_at FROM email_messages WHERE status = 'failed'` (`EAUTH`, `ETLS`, `ECONNECTION`, `EENVELOPE 550` …)                   | SMTP credentials, TLS or sender address need fixing         |
-| Orphaned storage          | `npm run storage:gc -w @shipmap/api` (dry run) reports orphan count and bytes                                                                           | Orphans keep accumulating                                   |
-| Update health             | Dashboard → Overview, `GET /v1/applications/:appId/metrics/updates`                                                                                     | Failure rate rising, many overdue attempts                  |
-| Database growth           | Size of `update_attempt_reports`, `update_attempts`, `audit_logs`                                                                                       | Growth beyond the retention model                           |
-| API latency and errors    | Reverse-proxy metrics; API logs carry `requestId` for every 5xx                                                                                         | p95 latency or 5xx rate above your SLO                      |
+| Signal                    | How to observe                                                                                                                                                                        | Act when                                                    |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| Scheduler lag             | `SELECT count(*), min(next_evaluation_at) FROM rollouts WHERE status IN ('scheduled','running') AND next_evaluation_at < now() - interval '5 minutes'`                                | Any rows: the worker is down or failing                     |
+| Held / paused rollouts    | Dashboard → Channels (alerts); `rollout_decisions` with `decision IN ('held','paused')`                                                                                               | A health-gate pause needs a human decision                  |
+| Rollout evaluation errors | Worker log lines `Rollout evaluation failed`                                                                                                                                          | Repeated failures                                           |
+| Update-report rejections  | API responses with `rejected` entries or HTTP 400/429 on `/v1/client/update-attempts`                                                                                                 | Sudden increase (bad SDK release or abuse)                  |
+| Report quota reached      | HTTP 429 `report_quota_exceeded` on `/v1/client/update-attempts`                                                                                                                      | Abuse, or the quota is too low for the fleet                |
+| Webhook backlog           | `SELECT count(*) FROM webhook_deliveries WHERE status = 'pending' AND next_attempt_at < now() - interval '5 minutes'` and worker log lines `Webhooks …`                               | Rows piling up: worker down or receivers failing            |
+| Failed webhooks           | `GET /v1/webhooks/:id/deliveries` (status `failed`, `lastError` such as `EBLOCKED`, `ETIMEDOUT`, `HTTP 500`)                                                                          | A receiver keeps failing; `EBLOCKED` means a private target |
+| Email backlog             | `SELECT count(*) FROM email_messages WHERE status = 'pending' AND next_attempt_at < now() - interval '5 minutes'` and worker log lines `Email …`                                      | Rows piling up: worker down or SMTP unreachable             |
+| Alert backlog             | `SELECT count(*) FROM outbox WHERE alerts_processed_at IS NULL AND created_at < now() - interval '5 minutes'` and worker log lines `Alerts …`                                         | Rows piling up: worker down or failing                      |
+| Failed email              | `SELECT kind, last_error, created_at FROM email_messages WHERE status = 'failed'` (`EAUTH`, `ETLS`, `ECONNECTION`, `EENVELOPE 550` …)                                                 | SMTP credentials, TLS or sender address need fixing         |
+| Orphaned storage          | `npm run storage:gc -w @shipmap/api` (dry run) reports orphan count and bytes                                                                                                         | Orphans keep accumulating                                   |
+| Channel heads (ADR 0021)  | Dashboard → Channels (signed head panel); `SELECT channel_slug, max(sequence), max(expires_at) FROM channel_heads GROUP BY channel_slug`; alerts and `channel_head.expiring` webhooks | Less than 3 days left: the refresh job is not running       |
+| Update health             | Dashboard → Overview, `GET /v1/applications/:appId/metrics/updates`                                                                                                                   | Failure rate rising, many overdue attempts                  |
+| Database growth           | Size of `update_attempt_reports`, `update_attempts`, `audit_logs`                                                                                                                     | Growth beyond the retention model                           |
+| API latency and errors    | Reverse-proxy metrics; API logs carry `requestId` for every 5xx                                                                                                                       | p95 latency or 5xx rate above your SLO                      |
 
 ## Runbooks
 
@@ -215,12 +216,90 @@ Old signatures stop verifying immediately. Backups contain webhook secrets.
 
 ### A signing key is compromised
 
+For a freshness key see "Rotating a freshness key" below.
+
 1. Revoke the key (`POST /v1/signing-keys/:id/revoke`) so it can no longer
    publish.
 2. Revoke every release signed with it that you did not publish.
 3. Generate a new key, register it, and ship an application release (signed
    with a key the installed clients still trust) that pins the new key.
    Clients never trust keys sent by the server (ADR 0004/0010).
+
+### Metadata freshness: signed channel heads (ADR 0021)
+
+Builds that enforce freshness accept updates only while their channel has a
+valid signed head. Set it up in this order (the migration path of ADR 0021):
+
+1. Generate a freshness key separate from the release key
+   (`shipmap key generate --out freshness.key`), register its public key in
+   Settings → Signing keys with purpose **Freshness** (or `POST
+/v1/applications/:appId/signing-keys` with `"purpose": "freshness"`).
+   Keep it in the CI secret store of the refresh job, not with the release
+   key if you can avoid it.
+2. Sign the first head of each channel that builds will pin:
+   `shipmap head sign --app <appId> --channel stable --key freshness.key
+--release-key <release public key>`. The CLI re-verifies every listed
+   manifest with the release public key you give it; it never signs what the
+   server reports.
+3. Schedule the refresh job (below) and subscribe the CI to the
+   `channel_head.refresh_needed` webhook so promotions, withdrawals and
+   revocations are signed promptly.
+4. Set the application's server mode to **Monitor**, ship a build with
+   `FreshnessPolicy::Monitor`, `freshness_keys` and a pinned `channel`, and
+   watch `freshness_status()` in that build.
+5. Once that build is widely installed, ship one with `Enforce`, then set
+   the server mode to **Enforce** (the server then offers only releases the
+   current head lists, and nothing in a channel without a head).
+
+**The refresh cron.** Run it at least every 7 days for the default 14-day
+validity (the CLI warns when the interval is more than half the validity
+and refuses less than 2 days):
+
+```bash
+shipmap head refresh --app <appId> --channel stable --key freshness.key \
+  --release-key <release public key> --expires-in 14d --refresh-interval 7d
+```
+
+`refresh` re-signs the previous head with a higher sequence and a new
+expiry, drops releases the server no longer permits (revoked or withdrawn)
+and adds verified releases newer than the previous maximum. Anything else
+(re-adding an older release) is refused with a printed diff unless a person
+runs it with `--allow-changes`. A refusal in the cron is a signal to look,
+not to add the flag to the job.
+
+### A channel head expired or is about to
+
+The worker emails owners and admins (alert **Channel head expiring**) and
+sends the `channel_head.expiring` webhook 3 days before expiry and again on
+expiry. Installations that enforce freshness take no updates from that
+channel until a new head is stored; nothing unsafe is installed.
+
+1. Run `shipmap head refresh …` (or `head sign` after reviewing the draft)
+   with the freshness key. Clients pick the new head up on their next check.
+2. Find out why the job stopped (expired CI API key, revoked freshness key,
+   a refused refresh that needs a human decision).
+3. If the freshness key is lost, register a new one and ship a build that
+   pins it: installations on enforcing builds cannot receive that build
+   through the updater once their head has expired and need a manual
+   download. This is the main operational risk of `Enforce`.
+
+### Rotating a freshness key
+
+1. Register the new freshness key next to the old one.
+2. Ship an application release that pins both keys in `freshness_keys`.
+3. Meanwhile sign every head with both keys: `shipmap head refresh … --key
+old.key --also-key new.key`. Clients pinning only the old key keep
+   verifying.
+4. Once the build pinning the new key is widely installed, ship one that
+   pins only the new key, sign with the new key only and revoke the old key
+   in Shipmap. A client that skipped both builds is left behind (one
+   rotation hop only).
+
+A stolen freshness key cannot introduce new code, but it can re-list any
+release a release key already signed and freeze or jam clients until a build
+with a new key ships: rotate as above and revoke the stolen key. A build
+pinning a different freshness key set discards the client's stored floor,
+which also recovers from a fast-forwarded sequence.
 
 ### `JWT_ACCESS_SECRET` leaked
 

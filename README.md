@@ -213,6 +213,37 @@ Shipmap; Shipmap never builds anything (ADR 0007). With a CI API key
 Published releases and finalized artifacts are immutable, enforced by the
 API and by database triggers.
 
+## Metadata freshness: signed channel heads (ADR 0021)
+
+Manifest signatures prove a release is authentic, not that the server may
+offer it now. Builds can opt in to signed, expiring **channel heads**
+(`shipmap.head.v1`, test vectors in `docs/test-vectors/head-v1.json`): one
+document per channel, signed by the publisher's separate **freshness** key,
+that lists the releases permitted in that channel by manifest digest, carries
+a monotonic `sequence` and expires (at most 90 days; the CLI defaults to 14).
+
+- Register the freshness public key with `"purpose": "freshness"` at
+  `POST /v1/applications/:appId/signing-keys` (Settings → Signing keys).
+  Release keys never verify heads and freshness keys never sign manifests.
+- Sign heads with the CLI (`shipmap head sign`, then `shipmap head refresh`
+  from a CI cron at least weekly). Shipmap only verifies and stores them:
+  `PUT /v1/applications/:appId/channels/:slug/head`; `GET …/head`,
+  `GET …/heads` and `GET …/head-draft` read them.
+- Once a channel has a head, every update-check answer carries it as `head`.
+- Per application, `freshnessMode` (`PATCH /v1/applications/:appId`) is
+  `off`, `monitor` or `enforce`; only `enforce` changes what the server
+  offers: then only releases the current head lists.
+- Builds decide their own policy: `ShipmapConfig::freshness`
+  (`FreshnessPolicy::Off` by default, `Monitor`, `Enforce`),
+  `freshness_keys` and a pinned `channel`. Under `Enforce` a missing,
+  expired, older or invalid head, or an offer outside it, gives
+  `UpdateCheck::MetadataStale { reason }`; `freshness_status()` reports the
+  last result for the application's own UI.
+- The worker sends the `channel_head.expiring` alert and webhook 3 days
+  before and on expiry; promotions, withdrawals and revocations send
+  `channel_head.refresh_needed` so CI can re-sign. Runbooks:
+  [docs/operations.md](docs/operations.md).
+
 ## Rolling out and serving updates (M3)
 
 - `POST /v1/channels/:channelId/rollouts` with `{releaseId, percentageBps}`
@@ -463,10 +494,11 @@ cargo test --workspace
   credential moves there on first use. If the store fails, the credential
   stays in the file. `ShipmapClient::credential_storage()` reports where it
   is, so the host can log a fallback (ADR 0017). Set `channel` to the channel
-  the build is meant for instead of leaving it to the server's default; it is
-  sent only at registration, and offers are not yet bound to a channel by a
-  signature (ADR 0021). API responses larger than `max_response_size`
-  (default 1 MiB) are refused without being read further.
+  the build is meant for instead of leaving it to the server's default; with
+  `FreshnessPolicy::Monitor` or `Enforce` and pinned `freshness_keys` it is
+  required, and offers are then bound to it by the signed channel head
+  (ADR 0021). API responses larger than `max_response_size` (default 1 MiB)
+  are refused without being read further.
 - `shipmap-updater` — offer verification, bounded verified downloads and the
   installer adapters: Windows MSI (ADR 0010), and on macOS a signed `.app`
   bundle in a `zip` or `app-tar-gz` (replaced after the application exits,
@@ -486,7 +518,22 @@ shipmap artifact upload --release <id> --platform windows --arch x86_64 --type m
 shipmap release publish --release <id> --app <appId> --version 1.4.0 \
   --signing-key release.key --artifact windows/x86_64/msi=dist/app.msi
 shipmap rollout start --channel <channelId> --release <id> --percentage 1000
+# Signed channel heads (ADR 0021), with a separate freshness key:
+shipmap key generate --out freshness.key        # register with purpose "freshness"
+shipmap head sign --app <appId> --channel stable --key freshness.key --release-key <release public key>
+shipmap head refresh --app <appId> --channel stable --key freshness.key \
+  --release-key <release public key> --expires-in 14d --refresh-interval 7d   # CI cron
+shipmap head show --app <appId> --channel stable
 ```
+
+`head sign` and `head refresh` never sign what the server reports: they
+fetch every listed manifest, verify it with the given release public key and
+recompute its digest, and take the sequence from the current head verified
+with the freshness key. `refresh` only drops releases the server no longer
+permits and adds verified releases newer than the previous maximum; anything
+else needs `--allow-changes` (exit 3 with the diff otherwise).
+`release publish … --sign-head --channel stable --freshness-key freshness.key`
+publishes, promotes and signs the channel's head in one step.
 
 `release publish` signs digests computed from the local files. Add `--json` for
 machine-readable output; exit codes are 0 success, 2 usage, 3 rejected by
@@ -501,13 +548,14 @@ artifact exits 3 with the reason as `code` (`digest_mismatch`,
 exits 4, and running the command again keeps waiting. `artifact upload
 --no-wait` returns as soon as verification is requested.
 
-The end-to-end suite (CLI publishes, SDK updates 1.0.0 → 2.0.0, tampered
-storage is rejected) runs with `TEST_RUST_E2E=1` in addition to the database
-and S3 test variables. CI runs it in its own "Rust end-to-end" job; locally:
+The end-to-end suites (CLI publishes, SDK updates 1.0.0 → 2.0.0, tampered
+storage is rejected; CLI-signed channel heads with an enforcing SDK) run with
+`TEST_RUST_E2E=1` in addition to the database and S3 test variables. CI runs
+them in its own "Rust end-to-end" job; locally:
 
 ```bash
 cargo build -p shipmap-cli -p shipmap-sdk --bin shipmap --example e2e_update
-TEST_RUST_E2E=1 npm test -w @shipmap/api -- m4.e2e   # with TEST_DATABASE_URL and TEST_S3_*
+TEST_RUST_E2E=1 npm test -w @shipmap/api -- m4.e2e m21.e2e   # with TEST_DATABASE_URL and TEST_S3_*
 ```
 
 ## Documentation
