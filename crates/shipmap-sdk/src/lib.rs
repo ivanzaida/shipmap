@@ -11,6 +11,7 @@ mod client;
 pub mod cohort;
 mod config;
 mod context;
+mod credential;
 mod error;
 pub mod state;
 mod time;
@@ -18,6 +19,7 @@ mod time;
 pub use client::{LaunchReport, ShipmapClient, UpdateCheck, UpdateOffer};
 pub use config::ShipmapConfig;
 pub use context::UpdateContext;
+pub use credential::CredentialStorage;
 pub use error::SdkError;
 pub use shipmap_updater::{
     InstallError, MacAppBundleAdapter, MacPkgAdapter, MsiUi, PlatformAdapter, Target, TrustedKey,

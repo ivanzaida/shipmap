@@ -1,6 +1,6 @@
 # Implementation status
 
-Last updated: 2026-12-17
+Last updated: 2026-12-18
 
 ## Current milestone
 
@@ -10,6 +10,36 @@ are implemented.**
 Everything passes against real PostgreSQL and RustFS; the automatic rollout
 path was additionally exercised end to end with the real worker and checked
 in a browser. Remaining gaps are listed under "Not verified / known gaps".
+
+## Completed after M6: OS credential store in the SDK (ADR 0017)
+
+- `shipmap-sdk` has the opt-in feature `os-credential-store`, off by default.
+  With it, the installation credential is kept in Windows Credential Manager
+  (`Local` persistence), the macOS login Keychain or the Linux Secret Service,
+  through `keyring-core` and the platform store crates. The SDK never sets a
+  process-wide default store. The entry is keyed by
+  `shipmap:<applicationId>` and the installation ID. The state file keeps the
+  installation ID and holds no credential.
+- `initialize` never touches the store. The store is first used when the
+  credential is needed (update check or report flush). On first use a
+  credential still in the file moves to the store, which is written first and
+  then the file is rewritten. A new registration goes straight to the store.
+  A credential the server rejects is deleted from the store.
+- Any store failure falls back to the file. A failed read means the
+  installation registers again. The store is not retried in that process; the
+  next launch retries it and migrates. `ShipmapClient::credential_storage()`
+  reports `StateFile`, `Pending`, `OsStore` or `StateFileFallback { reason }`.
+  The reason never contains the credential. `ShipmapConfig` gains
+  `use_os_credential_store` (feature only, default `true`).
+- Verified on Windows: unit tests with an in-memory fake store (migration,
+  fallback, no credential in the file, recovery on the next launch, rejected
+  credentials) pass. Both real-store tests
+  (`SHIPMAP_TEST_OS_CREDENTIAL_STORE=1`, a round trip and a full migration)
+  passed against Windows Credential Manager and left no entries. Clippy and
+  tests pass with and without the feature.
+- Not verified: the macOS Keychain and Linux Secret Service paths were not
+  compiled or run here. Cross-checking for macOS failed on `ring` needing a C
+  cross-compiler, and no Linux target is installed.
 
 ## Completed after M6: macOS updater adapters (ADR 0013)
 
@@ -957,8 +987,9 @@ Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
 **Not implemented**
 
 - Platforms: Windows MSI and macOS (`zip` / `app-tar-gz` bundles, `pkg`)
-  adapters exist; no Linux adapter and no `dmg` support. The installation credential lives in an app-scoped file, not the OS
-  credential store (ADR 0010).
+  adapters exist; no Linux adapter and no `dmg` support. The installation credential lives in an app-scoped file unless the host
+  enables the SDK feature `os-credential-store` (ADR 0017). The macOS
+  Keychain and Linux Secret Service paths of that feature have not been run.
 - Accounts: no instance-level administrator, so no disabling of users and no
   password reset while email is off; no session listing (only "sign out other
   sessions").
@@ -1000,6 +1031,8 @@ Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
 - Update-only telemetry; no product analytics, custom events or crash
   reporting: ADR 0006.
 - Shipmap never participates in the build pipeline: ADR 0007.
+- Optional OS credential store for the installation credential (SDK feature
+  `os-credential-store`, off by default): ADR 0017.
 - Dependency choices: TypeScript 5.9 with ts-jest/Jest 29 (ts-jest does not yet
   support TypeScript 6/7), NestJS 11, ESLint 10, React 19, Vite 7, MUI 7,
   TanStack Query 5, Zod 4, TypeORM 0.3, clap 4. Version ranges are pinned in
@@ -1030,7 +1063,8 @@ None. In this development environment, builds that spawn native tools need
 ## Next tasks
 
 1. Post-MVP candidates: a Linux updater adapter; running the macOS adapters
-   on a Mac against real signed bundles; OS credential storage in the SDK; enabling the Rust
+   on a Mac against real signed bundles; running the SDK's OS credential store
+   on macOS and Linux; enabling the Rust
    end-to-end suite in GitHub Actions; evaluating TUF for metadata freshness.
 2. Follow-ups: user disabling, and password reset while email is off (both
    need an instance-level administrator role, which does not exist yet); moving large-artifact hashing
