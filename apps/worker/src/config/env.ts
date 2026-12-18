@@ -6,6 +6,22 @@ export const WorkerEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   DATABASE_URL: z.url(),
   REDIS_URL: z.url(),
+  /** The artifact bucket, as the API sees it; the worker verifies uploads (ADR 0015). */
+  S3_ENDPOINT: z.url(),
+  S3_REGION: z.string().min(1).default('us-east-1'),
+  S3_BUCKET: z.string().min(1),
+  S3_ACCESS_KEY_ID: z.string().min(1),
+  S3_SECRET_ACCESS_KEY: z.string().min(1),
+  S3_FORCE_PATH_STYLE: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((value) => value === 'true'),
+  /** How often artifacts awaiting verification are picked up. */
+  ARTIFACT_VERIFICATION_INTERVAL_SECONDS: z.coerce.number().int().min(1).max(600).default(2),
+  /** A claim on an artifact lapses after this long without renewal (renewed every third). */
+  ARTIFACT_VERIFICATION_LEASE_SECONDS: z.coerce.number().int().min(15).max(3600).default(120),
+  /** Wait before retrying an artifact whose storage I/O failed. */
+  ARTIFACT_VERIFICATION_RETRY_SECONDS: z.coerce.number().int().min(1).max(3600).default(30),
   /** Raw update-attempt reports are kept this many days (HANDOVER §11). */
   TELEMETRY_RAW_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(90),
   /** Update-attempt projections are kept this many days after their last report. */

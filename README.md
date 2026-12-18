@@ -152,7 +152,12 @@ Shipmap; Shipmap never builds anything (ADR 0007). With a CI API key
 2. `POST /v1/releases/:releaseId/artifacts/uploads` declares
    `{platform, arch, packageType, size, sha256}` and returns a presigned `PUT`
    URL; upload the file there, then `POST /v1/artifacts/:artifactId/finalize`.
-   The server recomputes size and SHA-256 itself.
+   Finalize checks the size and answers `202` with status `verifying`; the
+   worker then copies the upload, recomputes size and SHA-256 itself and marks
+   the artifact `finalized` or `rejected` with a `failureReason`. Poll
+   `GET /v1/releases/:releaseId` for the result
+   ([ADR 0015](docs/adr/0015-artifact-verification-in-worker.md)); the worker
+   must be running for artifacts to finalize.
 3. Publisher tooling builds the canonical manifest v1 and signs it with a
    private Ed25519 key whose public half an owner/admin registered at
    `POST /v1/applications/:appId/signing-keys` (format, key IDs and test
@@ -383,6 +388,15 @@ shipmap rollout start --channel <channelId> --release <id> --percentage 1000
 `release publish` signs digests computed from the local files. Add `--json` for
 machine-readable output; exit codes are 0 success, 2 usage, 3 rejected by
 Shipmap, 4 server/network, 5 local file or key error.
+
+The server verifies uploads in the worker (ADR 0015). `artifact upload` waits
+until its artifact is verified, and `release publish` waits until no artifact
+of the release is still verifying: they poll every `--poll-interval` seconds
+(default 2) for at most `--verify-timeout` seconds (default 900). A rejected
+artifact exits 3 with the reason as `code` (`digest_mismatch`,
+`size_mismatch`, `upload_missing`); verification that does not finish in time
+exits 4, and running the command again keeps waiting. `artifact upload
+--no-wait` returns as soon as verification is requested.
 
 The end-to-end suite (CLI publishes, SDK updates 1.0.0 → 2.0.0, tampered
 storage is rejected) runs with `TEST_RUST_E2E=1` in addition to the database

@@ -59,6 +59,19 @@ webhooks (ADR 0011) are delivered by the worker every
 `WEBHOOK_ALLOW_INSECURE_HTTP` must have the same value for the API and the
 worker; keep both `false` unless receivers live inside your network.
 
+The worker verifies uploaded artifacts (ADR 0015) and therefore needs the same
+`S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`,
+`S3_SECRET_ACCESS_KEY` and `S3_FORCE_PATH_STYLE` as the API (required; it
+reads and copies objects but never issues URLs). It picks up finalize
+requests every `ARTIFACT_VERIFICATION_INTERVAL_SECONDS` (2); a claim lapses
+after `ARTIFACT_VERIFICATION_LEASE_SECONDS` (120) without renewal and is
+renewed while hashing, and a storage error is retried after
+`ARTIFACT_VERIFICATION_RETRY_SECONDS` (30). Without a running worker,
+artifacts stay `verifying` and releases cannot be published. To watch the
+backlog, alert on rows from `SELECT count(*), min(verification_requested_at)
+FROM artifacts WHERE status = 'verifying' AND verification_requested_at <
+now() - interval '15 minutes'` and on worker log lines `Artifact … failed`.
+
 Email (ADR 0012) is on only when `SMTP_URL`, `MAIL_FROM` and `PUBLIC_URL` are
 set on the API (it queues account email) and on the worker (it sends, and
 queues alerts with links to `PUBLIC_URL`); set all three on both. `SMTP_URL` is `smtp://user:pass@host:587`
@@ -198,7 +211,7 @@ touched, which protects uploads and finalizes in flight), `--application <id>`
 `artifacts/` in the layouts Shipmap writes are considered; anything else in the
 bucket is left alone. Objects referenced by an artifact row (every published
 release, revoked ones included) and staging objects of pending uploads are
-kept. Deletions are re-checked against the database just before they happen
+kept, and so is every object of an artifact that is being verified (ADR 0015). Deletions are re-checked against the database just before they happen
 and recorded per application as `storage.orphans_deleted` in the audit log. Run
 it after a backup when storage grows unexpectedly; it needs the API's
 `DATABASE_URL` and `S3_*` settings.

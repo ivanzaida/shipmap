@@ -76,7 +76,9 @@ export const ACTIONS: Record<string, { action: string; label: string }[]> = {
   ],
   artifact: [
     { action: 'artifact.upload_prepared', label: 'Upload prepared' },
+    { action: 'artifact.verification_requested', label: 'Verification requested' },
     { action: 'artifact.finalized', label: 'Finalized' },
+    { action: 'artifact.rejected', label: 'Rejected' },
     { action: 'artifact.deleted', label: 'Deleted' },
   ],
   rollout: [
@@ -340,6 +342,10 @@ export function describe(
     'artifact.finalized': () =>
       `Finalized a ${text(d.target) ?? ''} artifact (${bytes(num(d.size) ?? 0)})`,
     'artifact.deleted': () => `Deleted a ${text(d.target) ?? ''} artifact`,
+    'artifact.verification_requested': () =>
+      `Requested verification of a ${text(d.target) ?? ''} artifact`,
+    'artifact.rejected': () =>
+      `Rejected a ${text(d.target) ?? ''} artifact: ${text(d.reason) ?? 'unknown reason'}`,
     'rollout.started': () =>
       text(d.version)
         ? `Started a rollout of ${text(d.version) ?? ''} in ${channel(d.channelId)} at ${pct(d.percentageBps)}${d.automatic === true ? ', automatic' : ''}`

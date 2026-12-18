@@ -51,6 +51,25 @@ describe('classifyObject', () => {
     });
   });
 
+  it('keeps what verification may still read or commit (ADR 0015)', () => {
+    for (const status of ['verifying', 'rejected'] as const) {
+      expect(classify(stagingKey, { status, objectKey: null })).toEqual({
+        keep: true,
+        why: 'pending_upload',
+      });
+    }
+    // The worker's copy is unreferenced until its result commits.
+    expect(classify(objectKey, { status: 'verifying', objectKey: null })).toEqual({
+      keep: true,
+      why: 'verifying',
+    });
+    // A leftover copy of a finished verification is collectable.
+    expect(classify(objectKey, { status: 'rejected', objectKey: null })).toEqual({
+      keep: false,
+      reason: 'unreferenced_object',
+    });
+  });
+
   it('never collects keys outside the known layouts', () => {
     expect(classify('notes/readme.txt', undefined)).toEqual({ keep: true, why: 'unknown_layout' });
   });

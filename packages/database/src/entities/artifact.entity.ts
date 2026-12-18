@@ -1,11 +1,15 @@
 import { Column, CreateDateColumn, Entity, PrimaryColumn } from 'typeorm';
 import { bigintNumber } from './bigint.transformer';
 
-export type ArtifactStatus = 'pending' | 'finalized';
+/**
+ * `pending` until finalize is requested, then `verifying` while the worker
+ * copies and hashes the upload (ADR 0015), ending `finalized` or `rejected`.
+ */
+export type ArtifactStatus = 'pending' | 'verifying' | 'finalized' | 'rejected';
 
 /**
  * A platform artifact handed over by an external build pipeline (ADR 0007).
- * Pending artifacts live under `staging_key`; finalized ones are immutable
+ * Unfinalized artifacts live under `staging_key`; finalized ones are immutable
  * objects at `object_key` whose size and SHA-256 the server computed itself.
  */
 @Entity({ name: 'artifacts' })
@@ -57,4 +61,15 @@ export class ArtifactEntity {
 
   @Column({ name: 'finalized_at', type: 'timestamptz', nullable: true })
   finalizedAt!: Date | null;
+
+  /** Set exactly while the artifact is verifying. */
+  @Column({ name: 'verification_requested_at', type: 'timestamptz', nullable: true })
+  verificationRequestedAt!: Date | null;
+
+  /** The claim of the worker verifying it; a result commits only under this token. */
+  @Column({ name: 'verification_token', type: 'uuid', nullable: true })
+  verificationToken!: string | null;
+
+  @Column({ name: 'verification_lease_until', type: 'timestamptz', nullable: true })
+  verificationLeaseUntil!: Date | null;
 }

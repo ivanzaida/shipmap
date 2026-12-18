@@ -245,10 +245,17 @@ export class ReleasesService {
       if (artifacts.length === 0) {
         throw ApiError.conflict('no_artifacts', 'A release needs at least one finalized artifact');
       }
+      // The database refuses the publish too (ADR 0015); these give the reason.
+      if (artifacts.some((artifact) => artifact.status === 'verifying')) {
+        throw ApiError.conflict(
+          'artifacts_verifying',
+          'Artifacts are still being verified; publish when every artifact is finalized',
+        );
+      }
       if (artifacts.some((artifact) => artifact.status !== 'finalized')) {
         throw ApiError.conflict(
           'artifacts_pending',
-          'Finalize or delete every pending artifact before publishing',
+          'Finalize or delete every pending or rejected artifact before publishing',
         );
       }
       const problems = checkManifestAgainstRelease(
