@@ -28,6 +28,7 @@ import {
   type CreateApiKeyResponse,
   type Release,
   type SigningKey,
+  type SigningKeyPurpose,
 } from '@shipmap/contracts';
 import { useQuery } from '@tanstack/react-query';
 import { KeyRound, Plus, TriangleAlert } from 'lucide-react';
@@ -451,7 +452,7 @@ export function SigningKeySettings({ appId, canManage }: { appId: string; canMan
   return (
     <SettingsSection
       title="Signing keys"
-      help="Public halves of the Ed25519 keys your pipeline signs release manifests with. Publishing is refused unless the manifest verifies against an active key here. Private keys never reach Shipmap."
+      help="Public halves of the Ed25519 keys your pipeline signs with. Release keys sign release manifests: publishing is refused unless the manifest verifies against an active release key here. Freshness keys sign channel heads (ADR 0021) and can never sign a release. Private keys never reach Shipmap."
       action={
         canManage && (
           <Button variant="contained" startIcon={<Plus />} onClick={() => setRegistering(true)}>
@@ -473,6 +474,7 @@ export function SigningKeySettings({ appId, canManage }: { appId: string; canMan
                 <TableHead>
                   <TableRow>
                     <TableCell>Key</TableCell>
+                    <TableCell sx={{ width: 110 }}>Purpose</TableCell>
                     <TableCell sx={{ width: 330 }}>Key id</TableCell>
                     <TableCell sx={{ width: 150 }}>Registered</TableCell>
                     <TableCell sx={{ width: 150 }}>Signed releases</TableCell>
@@ -489,6 +491,12 @@ export function SigningKeySettings({ appId, canManage }: { appId: string; canMan
                           <TwoLine strong primary={key.name} />
                         </TableCell>
                         <TableCell>
+                          <StatusBadge
+                            tone={key.purpose === 'freshness' ? 'accent' : 'neutral'}
+                            label={PURPOSE_LABEL[key.purpose]}
+                          />
+                        </TableCell>
+                        <TableCell>
                           <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
                             <Mono size={12} color={tokens.textSecondary}>
                               {key.keyId}
@@ -500,7 +508,9 @@ export function SigningKeySettings({ appId, canManage }: { appId: string; canMan
                           {formatDay(key.createdAt)}
                         </TableCell>
                         <TableCell>
-                          {releases.isPending ? (
+                          {key.purpose === 'freshness' ? (
+                            <TwoLine primary="—" secondary="signs channel heads" />
+                          ) : releases.isPending ? (
                             <TwoLine primary="…" />
                           ) : (
                             <TwoLine
@@ -583,6 +593,11 @@ export function SigningKeySettings({ appId, canManage }: { appId: string; canMan
   );
 }
 
+const PURPOSE_LABEL: Record<SigningKeyPurpose, string> = {
+  release: 'Release',
+  freshness: 'Freshness',
+};
+
 /** First 32 hex characters of the SHA-256 of the raw key, as the server and CLI compute it. */
 async function keyIdOf(publicKey: string): Promise<string | null> {
   if (!globalThis.crypto?.subtle) return null;
@@ -605,9 +620,10 @@ function RegisterSigningKeyDialog({
 }) {
   const [name, setName] = useState('');
   const [publicKey, setPublicKey] = useState('');
+  const [purpose, setPurpose] = useState<SigningKeyPurpose>('release');
   const [keyId, setKeyId] = useState<string | null>(null);
   const trimmed = publicKey.trim();
-  const parsed = CreateSigningKeyRequestSchema.safeParse({ name, publicKey: trimmed });
+  const parsed = CreateSigningKeyRequestSchema.safeParse({ name, publicKey: trimmed, purpose });
   const keyValid =
     parsed.success || !parsed.error.issues.some((issue) => issue.path[0] === 'publicKey');
   useEffect(() => {
@@ -648,10 +664,32 @@ function RegisterSigningKeyDialog({
               '# prints publicKey (43 characters) and keyId',
             ]}
           />
+          <Stack spacing={0.75}>
+            <Typography sx={{ fontSize: 12, fontWeight: 500, color: tokens.textSecondary }}>
+              Purpose
+            </Typography>
+            <Segmented
+              label="Key purpose"
+              value={purpose}
+              onChange={(value) => {
+                setPurpose(value);
+                register.reset();
+              }}
+              options={[
+                { value: 'release', label: 'Release' },
+                { value: 'freshness', label: 'Freshness' },
+              ]}
+            />
+            <Typography sx={{ fontSize: 11, lineHeight: 1.45, color: tokens.textTertiary }}>
+              {purpose === 'release'
+                ? 'Signs release manifests. Fixed once registered.'
+                : 'Signs channel heads only (shipmap head sign / refresh), usually from a CI refresh job. It can never publish a release. Fixed once registered.'}
+            </Typography>
+          </Stack>
           <Field
             label="Name"
             value={name}
-            placeholder="release key"
+            placeholder={purpose === 'release' ? 'release key' : 'freshness key'}
             autoFocus
             onChange={(event) => setName(event.target.value)}
           />

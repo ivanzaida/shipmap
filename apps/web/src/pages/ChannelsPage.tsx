@@ -18,6 +18,7 @@ import { api } from '../api/client';
 import { ConfirmDialog, MutationError, useApiMutation } from '../components/mutation';
 import { Mono, PageBody, PageHeader, Panel, StatusBadge } from '../components/ui';
 import { tokens } from '../theme';
+import { ChannelHeadPanel } from './ChannelHeadPanel';
 import { DecisionHistory, RolloutCard, time } from './RolloutCard';
 import { StartRolloutDialog } from './StartRolloutDialog';
 
@@ -227,6 +228,9 @@ export function ChannelsPage({
                         onViewHealth={() => onViewHealth(rollout, channel.slug)}
                         onRevoke={onOpenReleases}
                       />
+                      <Panel sx={{ px: 3, py: 2 }}>
+                        <ChannelHeadPanel appId={app.id} slug={channel.slug} divider={false} />
+                      </Panel>
                     </Stack>
                   );
                 }
@@ -261,6 +265,7 @@ export function ChannelsPage({
                         </Button>
                       )}
                     </Stack>
+                    <ChannelHeadPanel appId={app.id} slug={channel.slug} />
                   </Panel>
                 );
               })}

@@ -60,6 +60,8 @@ const DeliveryPage = pageSchema(WebhookDeliverySchema);
 const ALL_EVENTS = WebhookEventTypeSchema.options;
 const RELEASE_EVENTS = ALL_EVENTS.filter((type) => type.startsWith('release.'));
 const ROLLOUT_EVENTS = ALL_EVENTS.filter((type) => type.startsWith('rollout.'));
+/** Signed channel heads (ADR 0021): what a CI refresh job listens to. */
+const HEAD_EVENTS = ALL_EVENTS.filter((type) => type.startsWith('channel_head.'));
 /** Mirrors WEBHOOK_MAX_ATTEMPTS in @shipmap/domain (ADR 0011). */
 const MAX_ATTEMPTS = 9;
 const MAX_ENDPOINTS = 10;
@@ -70,6 +72,7 @@ const PRESETS: { label: string; events: WebhookEventTypeName[] }[] = [
     events: [...RELEASE_EVENTS, 'rollout.started', 'rollout.completed'],
   },
   { label: 'Chat alerts', events: ['rollout.paused', 'rollout.completed', 'release.revoked'] },
+  { label: 'Head refresh', events: [...HEAD_EVENTS] },
   { label: 'All', events: [...ALL_EVENTS] },
 ];
 
@@ -85,6 +88,7 @@ export function summarizeEvents(types: readonly WebhookEventTypeName[]): string 
   for (const [prefix, group] of [
     ['release', RELEASE_EVENTS],
     ['rollout', ROLLOUT_EVENTS],
+    ['channel_head', HEAD_EVENTS],
   ] as const) {
     const chosen = group.filter((type) => types.includes(type));
     if (chosen.length === 0) continue;
@@ -625,6 +629,12 @@ function EndpointDialog({
                 <EventGroup
                   label="Rollouts"
                   events={ROLLOUT_EVENTS}
+                  selected={events}
+                  onChange={setEvents}
+                />
+                <EventGroup
+                  label="Signed channel heads"
+                  events={HEAD_EVENTS}
                   selected={events}
                   onChange={setEvents}
                 />
