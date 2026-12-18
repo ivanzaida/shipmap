@@ -76,8 +76,12 @@ its design sketch are listed in the ADR's last section.
   (CLI signs, refreshes and `publish --sign-head`; an enforcing SDK updates
   only within heads and refuses a missing head, an offer outside the head, a
   replayed older head and an expired head).
-- **Not verified:** the dashboard against a running API in a browser; the
-  migration on a large production database; a real publisher CI cron.
+- **Checked in a browser** against a scratch API and database: the head
+  panel (expiring head, no head, enforce warning), the freshness mode
+  setting with its confirmation, and key purposes. Not verified: the head
+  history list and drift warnings with real releases in the browser (covered
+  by the API tests only), the migration on a large production database, a
+  real publisher CI cron.
 
 ## Completed after M6: editing rollout plans and audit filters (ADR 0020)
 

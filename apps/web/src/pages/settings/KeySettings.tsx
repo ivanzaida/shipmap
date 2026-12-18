@@ -474,7 +474,6 @@ export function SigningKeySettings({ appId, canManage }: { appId: string; canMan
                 <TableHead>
                   <TableRow>
                     <TableCell>Key</TableCell>
-                    <TableCell sx={{ width: 110 }}>Purpose</TableCell>
                     <TableCell sx={{ width: 330 }}>Key id</TableCell>
                     <TableCell sx={{ width: 150 }}>Registered</TableCell>
                     <TableCell sx={{ width: 150 }}>Signed releases</TableCell>
@@ -488,13 +487,13 @@ export function SigningKeySettings({ appId, canManage }: { appId: string; canMan
                     return (
                       <TableRow key={key.id} sx={{ height: 62 }}>
                         <TableCell>
-                          <TwoLine strong primary={key.name} />
-                        </TableCell>
-                        <TableCell>
-                          <StatusBadge
-                            tone={key.purpose === 'freshness' ? 'accent' : 'neutral'}
-                            label={PURPOSE_LABEL[key.purpose]}
-                          />
+                          <Stack spacing={0.5} sx={{ alignItems: 'flex-start' }}>
+                            <TwoLine strong primary={key.name} />
+                            <StatusBadge
+                              tone={key.purpose === 'freshness' ? 'accent' : 'neutral'}
+                              label={PURPOSE_LABEL[key.purpose]}
+                            />
+                          </Stack>
                         </TableCell>
                         <TableCell>
                           <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
