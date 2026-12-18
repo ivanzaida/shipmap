@@ -39,6 +39,8 @@ import { MembersService } from './members/members.service';
 import { OrganizationsController } from './organizations/organizations.controller';
 import { OrganizationsService } from './organizations/organizations.service';
 import { ArtifactsService } from './releases/artifacts.service';
+import { ChannelHeadsController } from './heads/channel-heads.controller';
+import { ChannelHeadsService } from './heads/channel-heads.service';
 import { ChannelReleasesService } from './releases/channel-releases.service';
 import { ReleasesController } from './releases/releases.controller';
 import { ReleasesService } from './releases/releases.service';
@@ -79,6 +81,7 @@ import { createS3Client } from './s3-client';
     AuditController,
     SigningKeysController,
     ReleasesController,
+    ChannelHeadsController,
     RolloutsController,
     InstallationsController,
     EnrollmentTokensController,
@@ -164,6 +167,7 @@ import { createS3Client } from './s3-client';
     ReleasesService,
     ArtifactsService,
     ChannelReleasesService,
+    ChannelHeadsService,
     DistributionService,
     RolloutsService,
     InstallationsService,

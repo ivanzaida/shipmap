@@ -6,7 +6,7 @@ import {
   ReleaseEntity,
   RolloutEntity,
 } from '@shipmap/database';
-import { compareVersions, type ArtifactTarget, type SelectableRelease } from '@shipmap/domain';
+import { channelBaseline, type ArtifactTarget, type SelectableRelease } from '@shipmap/domain';
 import { In, type EntityManager } from 'typeorm';
 
 export interface ChannelSnapshot {
@@ -25,7 +25,11 @@ export interface ChannelSnapshot {
  */
 @Injectable()
 export class DistributionService {
-  async baseline(manager: EntityManager, channelId: string): Promise<ReleaseEntity | null> {
+  async baseline(
+    manager: EntityManager,
+    channelId: string,
+    permitted: ReadonlySet<string> | null = null,
+  ): Promise<ReleaseEntity | null> {
     const releases = await manager
       .getRepository(ReleaseEntity)
       .createQueryBuilder('r')
@@ -35,10 +39,11 @@ export class DistributionService {
       .andWhere('cr.withdrawn_at IS NULL')
       .andWhere("r.status = 'published'")
       .getMany();
-    return releases.reduce<ReleaseEntity | null>(
-      (best, release) =>
-        !best || compareVersions(release.version, best.version) > 0 ? release : best,
-      null,
+    return (
+      channelBaseline(
+        releases.map((release) => ({ releaseId: release.id, version: release.version, release })),
+        permitted,
+      )?.release ?? null
     );
   }
 
@@ -75,9 +80,17 @@ export class DistributionService {
     return query.getOne();
   }
 
-  async snapshot(manager: EntityManager, channelId: string): Promise<ChannelSnapshot> {
+  /**
+   * `permitted`: the signed head's release IDs in freshness mode `enforce`
+   * (ADR 0021); the baseline is then the highest approved release it lists.
+   */
+  async snapshot(
+    manager: EntityManager,
+    channelId: string,
+    permitted: ReadonlySet<string> | null = null,
+  ): Promise<ChannelSnapshot> {
     const [baseline, rollout] = await Promise.all([
-      this.baseline(manager, channelId),
+      this.baseline(manager, channelId, permitted),
       this.activeRollout(manager, channelId),
     ]);
     if (!rollout) {

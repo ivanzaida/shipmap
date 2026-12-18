@@ -143,6 +143,76 @@ export async function recordReleaseEvent(
 }
 
 /**
+ * Records `channel_head.refresh_needed` (ADR 0021) after a promotion,
+ * withdrawal or revocation changed what a channel's signed head may list, so
+ * the publisher's CI can run `shipmap head refresh`. Only for channels that
+ * already have a head or whose application uses heads (mode not `off`).
+ */
+export async function recordHeadRefreshNeeded(
+  manager: EntityManager,
+  channel: ChannelEntity,
+  reason: 'promoted' | 'withdrawn' | 'revoked',
+  release: ReleaseEntity,
+  occurredAt: Date,
+  actor: EventActor,
+): Promise<void> {
+  const rows = await manager.query<
+    { freshness_mode: string; sequence: string | null; expires_at: Date | null }[]
+  >(
+    `SELECT a.freshness_mode, h.sequence, h.expires_at
+       FROM applications a
+       LEFT JOIN LATERAL (
+         SELECT sequence, expires_at FROM channel_heads
+          WHERE channel_id = $1 ORDER BY sequence DESC LIMIT 1
+       ) h ON true
+      WHERE a.id = $2`,
+    [channel.id, channel.applicationId],
+  );
+  const row = rows[0];
+  if (!row || (row.freshness_mode === 'off' && row.sequence === null)) {
+    return;
+  }
+  await enqueue(
+    manager,
+    'channel_head.refresh_needed',
+    channel.applicationId,
+    occurredAt,
+    {
+      channel: { id: channel.id, slug: channel.slug },
+      reason,
+      release: releaseRef(release),
+      head:
+        row.sequence !== null && row.expires_at !== null
+          ? { sequence: Number(row.sequence), expiresAt: row.expires_at.toISOString() }
+          : null,
+    },
+    actor,
+  );
+}
+
+/** Records `channel_head.expiring` for the worker's expiry check (ADR 0021). */
+export async function recordHeadExpiring(
+  manager: EntityManager,
+  head: { id: string; applicationId: string; channelId: string; sequence: number; expiresAt: Date },
+  expired: boolean,
+  occurredAt: Date,
+): Promise<void> {
+  const channel = await manager.findOneByOrFail(ChannelEntity, { id: head.channelId });
+  await enqueue(
+    manager,
+    'channel_head.expiring',
+    head.applicationId,
+    occurredAt,
+    {
+      channel: { id: channel.id, slug: channel.slug },
+      head: { id: head.id, sequence: head.sequence, expiresAt: head.expiresAt.toISOString() },
+      expired,
+    },
+    { type: 'scheduler', id: null },
+  );
+}
+
+/**
  * Turns unprocessed webhook events into one pending delivery per enabled,
  * subscribed endpoint. Idempotent per (endpoint, event); safe with concurrent
  * workers (SKIP LOCKED).

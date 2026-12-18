@@ -77,6 +77,7 @@ export function toApplication(entity: ApplicationEntity): Application {
     name: entity.name,
     registrationEnabled: entity.registrationEnabled,
     updateReportingEnabled: entity.updateReportingEnabled,
+    freshnessMode: entity.freshnessMode,
     defaultChannelId: entity.defaultChannelId,
     createdAt: entity.createdAt.toISOString(),
   };
@@ -134,6 +135,7 @@ export function toSigningKey(entity: SigningKeyEntity): SigningKey {
     name: entity.name,
     publicKey: entity.publicKey,
     status: entity.status,
+    purpose: entity.purpose,
     createdAt: entity.createdAt.toISOString(),
     revokedAt: entity.revokedAt?.toISOString() ?? null,
   };

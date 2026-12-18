@@ -30,8 +30,8 @@ export interface SelectionInput {
   /** The version the installation runs is a revoked release of this app. */
   currentReleaseRevoked: boolean;
   /**
-   * Release IDs listed in the channel's current signed head (ADR 0021), or
-   * null when the application's freshness mode is `off`. When set, only
+   * Release IDs listed in the channel's current signed head (ADR 0021) when
+   * the application's freshness mode is `enforce`, otherwise null. When set, only
    * these releases are candidates; an empty set (no head yet) offers
    * nothing, so the server never makes offers its enforcing clients reject.
    */
@@ -63,6 +63,26 @@ const supports = (release: SelectableRelease, target: ArtifactTarget): boolean =
   release.targets.some((candidate) => targetKey(candidate) === targetKey(target));
 
 /**
+ * The channel baseline: the highest-version approved release, among those
+ * the signed head lists when `permitted` is set (freshness mode `enforce`,
+ * ADR 0021). An approved release the head does not list yet is skipped like
+ * a revoked one, so the channel falls back to the previous approved release.
+ */
+export function channelBaseline<T extends { releaseId: string; version: string }>(
+  approved: readonly T[],
+  permitted: ReadonlySet<string> | null = null,
+): T | null {
+  return approved.reduce<T | null>(
+    (best, release) =>
+      (!permitted || permitted.has(release.releaseId)) &&
+      (!best || compareVersions(release.version, best.version) > 0)
+        ? release
+        : best,
+    null,
+  );
+}
+
+/**
  * Chooses what to offer an installation (HANDOVER §8 "Update selection").
  *
  * - Only published, non-withdrawn releases with an artifact for the
@@ -72,7 +92,7 @@ const supports = (release: SelectableRelease, target: ArtifactTarget): boolean =
  *   revoked or the installation changed channels.
  * - An active rollout's candidate goes only to installations in its cohort;
  *   everyone else falls back to the channel baseline.
- * - With a freshness mode other than `off`, a release missing from the
+ * - In freshness mode `enforce`, a release missing from the
  *   channel's signed head is treated like a withdrawn one (ADR 0021).
  */
 export function selectUpdate(input: SelectionInput): SelectionResult {

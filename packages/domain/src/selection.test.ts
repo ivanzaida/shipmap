@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { cohortBucket } from './cohort';
 import type { ArtifactTarget } from './releases';
-import { selectUpdate, type SelectableRelease, type SelectionInput } from './selection';
+import {
+  channelBaseline,
+  selectUpdate,
+  type SelectableRelease,
+  type SelectionInput,
+} from './selection';
 
 const win: ArtifactTarget = { platform: 'windows', arch: 'x86_64', packageType: 'msi' };
 const mac: ArtifactTarget = { platform: 'macos', arch: 'aarch64', packageType: 'dmg' };
@@ -209,6 +214,14 @@ describe('selectUpdate', () => {
   });
 
   describe('with a signed channel head (ADR 0021)', () => {
+    it('falls back to the highest approved release the head lists', () => {
+      const approved = [release('1.0.0'), release('1.2.0'), release('1.1.0')];
+      expect(channelBaseline(approved)?.version).toBe('1.2.0');
+      expect(channelBaseline(approved, new Set(['r-1.0.0', 'r-1.1.0']))?.version).toBe('1.1.0');
+      expect(channelBaseline(approved, new Set())).toBeNull();
+      expect(channelBaseline([])).toBeNull();
+    });
+
     it('offers only releases the head lists', () => {
       const baseline = release('2.0.0');
       const candidate = release('3.0.0');

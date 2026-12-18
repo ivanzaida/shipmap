@@ -13,10 +13,13 @@ import {
 } from '@shipmap/contracts';
 import {
   ArtifactEntity,
+  ChannelEntity,
+  ChannelReleaseEntity,
   ReleaseEntity,
   RolloutDecisionEntity,
   RolloutEntity,
   SigningKeyEntity,
+  recordHeadRefreshNeeded,
   recordReleaseEvent,
   recordRolloutEvent,
   type EventActor,
@@ -225,6 +228,13 @@ export class ReleasesService {
       if (key.status !== 'active') {
         throw ApiError.unprocessable('signing_key_revoked', 'The signing key has been revoked');
       }
+      if (key.purpose !== 'release') {
+        // Freshness keys sign channel heads only (ADR 0021).
+        throw ApiError.unprocessable(
+          'wrong_key_purpose',
+          'This key is registered for channel heads, not for release manifests',
+        );
+      }
       const publicKey = decodePublicKey(key.publicKey);
       if (!publicKey || !verifyManifestSignature(publicKey, manifestBytes, signature)) {
         throw ApiError.unprocessable(
@@ -371,6 +381,19 @@ export class ReleasesService {
       await recordReleaseEvent(manager, 'release.revoked', release, now, eventActor(caller), {
         reason: input.reason,
       });
+      // Signed heads of the release's channels must drop it (ADR 0021).
+      const entries = await manager.findBy(ChannelReleaseEntity, { releaseId: release.id });
+      for (const entry of entries.filter((candidate) => candidate.withdrawnAt === null)) {
+        const channel = await manager.findOneByOrFail(ChannelEntity, { id: entry.channelId });
+        await recordHeadRefreshNeeded(
+          manager,
+          channel,
+          'revoked',
+          release,
+          now,
+          eventActor(caller),
+        );
+      }
       await this.audit.record(manager, {
         organizationId: application.organizationId,
         applicationId: application.id,
