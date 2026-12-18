@@ -98,7 +98,7 @@ export class AccountService {
 
   /**
    * The caller's live sessions (neither revoked nor expired), newest first.
-   * Only what is stored is returned: no user agent or network address.
+   * The User-Agent is the one sent at sign-in; no network address is stored.
    */
   async listSessions(principal: UserPrincipal): Promise<AuthSessionList> {
     const sessions = await this.dataSource.getRepository(AuthSessionEntity).find({
@@ -116,6 +116,7 @@ export class AccountService {
         createdAt: session.createdAt.toISOString(),
         lastUsedAt: session.lastUsedAt?.toISOString() ?? null,
         expiresAt: session.expiresAt.toISOString(),
+        userAgent: session.userAgent,
         current: session.id === principal.sessionId,
       })),
     };

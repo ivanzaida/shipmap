@@ -237,9 +237,9 @@ paths:
       operationId: listOwnSessions
       summary: The caller's live sessions, newest first (ADR 0018)
       description: |
-        Sessions neither revoked nor expired, at most 200. Shipmap stores no
-        user agent or network address for sessions, so none are returned.
-        `current` marks the session of the request's access token.
+        Sessions neither revoked nor expired, at most 200. `userAgent` is the
+        User-Agent sent at sign-in (for a device label); no network address
+        is stored. `current` marks the session of the request's access token.
       responses:
         '200':
           description: Live sessions.
@@ -266,7 +266,7 @@ paths:
   /v1/admin/users:
     get:
       operationId: adminListUsers
-      summary: Every account on the instance, oldest first (instance administrator)
+      summary: Every account with its memberships and last sign-in, oldest first (instance administrator)
       description: |
         Instance administration (ADR 0018). All `/v1/admin` routes need a user
         session of an active instance administrator: other users get 403
@@ -2657,6 +2657,10 @@ components:
           type: [string, 'null']
           format: date-time
         expiresAt: { $ref: '#/components/schemas/Timestamp' }
+        userAgent:
+          description: User-Agent sent at sign-in, control characters removed, at most 512 characters.
+          type: [string, 'null']
+          maxLength: 512
         current: { type: boolean }
     AuthSessionList:
       type: object
@@ -2683,13 +2687,13 @@ components:
       type: object
       required: [items, nextCursor]
       properties:
-        items: { type: array, items: { $ref: '#/components/schemas/AdminUser' } }
+        items: { type: array, items: { $ref: '#/components/schemas/AdminUserSummary' } }
         nextCursor: { type: [string, 'null'] }
-    AdminUserDetail:
+    AdminUserSummary:
       allOf:
         - { $ref: '#/components/schemas/AdminUser' }
         - type: object
-          required: [memberships, activeSessions]
+          required: [memberships, lastSignInAt]
           properties:
             memberships:
               type: array
@@ -2701,6 +2705,16 @@ components:
                   organizationSlug: { type: string }
                   organizationName: { type: string }
                   role: { $ref: '#/components/schemas/Role' }
+            lastSignInAt:
+              description: Start of the newest session, revoked or not; null if never signed in.
+              type: [string, 'null']
+              format: date-time
+    AdminUserDetail:
+      allOf:
+        - { $ref: '#/components/schemas/AdminUserSummary' }
+        - type: object
+          required: [activeSessions]
+          properties:
             activeSessions: { type: integer, minimum: 0 }
     DisableUserResponse:
       type: object

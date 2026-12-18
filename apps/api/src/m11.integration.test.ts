@@ -28,6 +28,7 @@ interface SessionBody {
   id: string;
   createdAt: string;
   lastUsedAt: string | null;
+  userAgent: string | null;
   expiresAt: string;
   current: boolean;
 }
@@ -253,6 +254,25 @@ describeIntegration('Instance administration and sessions (HTTP + PostgreSQL)', 
       } while (cursor);
       expect(all.map((user) => user.email)).toContain('root@example.test');
       expect(new Set(all.map((user) => user.id)).size).toBe(all.length);
+      // Each row names its organizations and last sign-in, for the list screen.
+      const bobRow = all.find((user) => user.id === bobId) as unknown as {
+        memberships: { organizationId: string; organizationName: string; role: string }[];
+        lastSignInAt: string | null;
+      };
+      expect(bobRow.memberships).toEqual([
+        expect.objectContaining({
+          organizationId: rootOrgId,
+          organizationName: 'Root Org',
+          role: 'owner',
+        }),
+      ]);
+      expect(bobRow.lastSignInAt).not.toBeNull();
+      const neverSignedIn = all.find(
+        (user) => user.email === 'pending-cli@example.test',
+      ) as unknown as {
+        lastSignInAt: string | null;
+      };
+      expect(neverSignedIn.lastSignInAt).toBeNull();
 
       const literal = (await harness.as(root).get('/v1/admin/users?q=under_score').expect(200))
         .body as { items: AdminUserBody[] };
@@ -591,14 +611,14 @@ describeIntegration('Instance administration and sessions (HTTP + PostgreSQL)', 
       gailOther = await harness.login('gail@example.test');
     });
 
-    it('lists only the caller’s live sessions, marking the current one, with no client details', async () => {
+    it('lists only the caller’s live sessions, marking the current one', async () => {
       const { session: henry } = await person('henry@example.test');
       const mine = await sessionsOf(gail);
       expect(mine).toHaveLength(2);
       expect(mine.filter((session) => session.current)).toHaveLength(1);
       for (const session of mine) {
         expect(Object.keys(session).sort()).toEqual(
-          ['createdAt', 'current', 'expiresAt', 'id', 'lastUsedAt'].sort(),
+          ['createdAt', 'current', 'expiresAt', 'id', 'lastUsedAt', 'userAgent'].sort(),
         );
       }
       const henrys = await sessionsOf(henry);
@@ -613,6 +633,42 @@ describeIntegration('Instance administration and sessions (HTTP + PostgreSQL)', 
       const currentOther = fromOther.find((session) => session.current);
       const currentFirst = mine.find((session) => session.current);
       expect(currentOther?.id).not.toBe(currentFirst?.id);
+    });
+
+    it('keeps the sign-in User-Agent for a device label, cleaned and bounded, and no IP', async () => {
+      // Its own account: the login rate limit is per account.
+      await harness.createUser('kate@example.test');
+      const chrome = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0 Safari/537.36';
+      const signedIn = (
+        await request(harness.server)
+          .post('/v1/auth/login')
+          .set('User-Agent', chrome)
+          .send({ email: 'kate@example.test', password: PASSWORD })
+          .expect(200)
+      ).body as Session;
+      const listed = await sessionsOf(signedIn);
+      expect(listed.find((session) => session.current)?.userAgent).toBe(chrome);
+
+      const long = (
+        await request(harness.server)
+          .post('/v1/auth/login')
+          .set('User-Agent', `x${'y'.repeat(600)}\tz`)
+          .send({ email: 'kate@example.test', password: PASSWORD })
+          .expect(200)
+      ).body as Session;
+      const stored = (await sessionsOf(long)).find((session) => session.current)?.userAgent ?? '';
+      expect(stored).toHaveLength(512);
+      expect(stored).not.toMatch(/[\t\n]/);
+      const columns = await harness.dataSource.query<{ column_name: string }[]>(
+        `SELECT column_name FROM information_schema.columns WHERE table_name = 'auth_sessions'`,
+      );
+      expect(columns.map((column) => column.column_name)).not.toContain('ip');
+      for (const session of [signedIn, long]) {
+        await harness
+          .as(session)
+          .post('/v1/auth/logout', { refreshToken: session.refreshToken })
+          .expect(204);
+      }
     });
 
     it('revokes one own session by id and nobody else’s', async () => {

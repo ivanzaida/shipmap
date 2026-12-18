@@ -5,8 +5,8 @@ import { RoleSchema } from './tenancy';
 // Own sessions (ADR 0018) -----------------------------------------------------
 
 /**
- * One live sign-in of the caller. Shipmap does not store user agents or
- * network addresses for sessions, so none are returned.
+ * One live sign-in of the caller. The User-Agent is the one sent at sign-in
+ * (for a device label); Shipmap stores no network address for sessions.
  */
 export const AuthSessionSchema = z.object({
   id: z.uuid(),
@@ -14,6 +14,8 @@ export const AuthSessionSchema = z.object({
   /** Last sign-in or token refresh. */
   lastUsedAt: z.iso.datetime().nullable(),
   expiresAt: z.iso.datetime(),
+  /** User-Agent sent at sign-in, at most 512 characters; null if none was sent. */
+  userAgent: z.string().nullable(),
   /** Whether this is the session of the request's own access token. */
   current: z.boolean(),
 });
@@ -41,7 +43,8 @@ export const AdminUserSchema = z.object({
 });
 export type AdminUser = z.infer<typeof AdminUserSchema>;
 
-export const AdminUserDetailSchema = AdminUserSchema.extend({
+/** A row of the account list: the account, where it belongs and its last sign-in. */
+export const AdminUserSummarySchema = AdminUserSchema.extend({
   memberships: z.array(
     z.object({
       organizationId: z.uuid(),
@@ -50,6 +53,12 @@ export const AdminUserDetailSchema = AdminUserSchema.extend({
       role: RoleSchema,
     }),
   ),
+  /** Start of the newest session, revoked or not; null if never signed in. */
+  lastSignInAt: z.iso.datetime().nullable(),
+});
+export type AdminUserSummary = z.infer<typeof AdminUserSummarySchema>;
+
+export const AdminUserDetailSchema = AdminUserSummarySchema.extend({
   /** Sessions that are neither revoked nor expired. */
   activeSessions: z.number().int().nonnegative(),
 });

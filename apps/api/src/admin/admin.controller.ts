@@ -15,6 +15,7 @@ import {
   type AdminPasswordResetResponse,
   type AdminUser,
   type AdminUserDetail,
+  type AdminUserSummary,
   type AuditEntry,
   type DisableUserResponse,
   type Page,
@@ -34,7 +35,7 @@ export class AdminController {
   constructor(private readonly users: AdminUsersService) {}
 
   @Get('users')
-  list(@CurrentActor() actor: Actor, @Query() query: unknown): Promise<Page<AdminUser>> {
+  list(@CurrentActor() actor: Actor, @Query() query: unknown): Promise<Page<AdminUserSummary>> {
     return this.users.list(actor, parseInput(AdminUserQuerySchema, query));
   }
 

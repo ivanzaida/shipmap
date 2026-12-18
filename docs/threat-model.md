@@ -266,7 +266,9 @@ publish, promote, revoke), manual rollouts and the public client protocol
   revokes every session). The token is returned once and is never logged or
   written to the audit log; `user.password_reset_issued` records who issued it.
 - Users list and revoke only their own sessions; another user's session id
-  answers 404 like an unknown one.
+  answers 404 like an unknown one. Sessions keep the sign-in User-Agent
+  (client-supplied, shown only to the session's owner as a label, control
+  characters removed, at most 512 characters) and no IP address.
 - Residual: an instance administrator can take over any account, including
   every organization owner's, by issuing a reset token and using it. The
   action is audited at instance level and the holder is signed out (and

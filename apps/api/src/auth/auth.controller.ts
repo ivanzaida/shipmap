@@ -22,7 +22,12 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   login(@Body() body: unknown, @Req() request: Request): Promise<TokenPair> {
     const input = parseInput(LoginRequestSchema, body);
-    return this.auth.login(input.email, input.password, request.ip ?? 'unknown');
+    return this.auth.login(
+      input.email,
+      input.password,
+      request.ip ?? 'unknown',
+      request.header('user-agent'),
+    );
   }
 
   @Post('refresh')

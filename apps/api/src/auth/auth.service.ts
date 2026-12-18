@@ -22,6 +22,22 @@ const INVALID_RESET = (): ApiError =>
   ApiError.unauthorized('invalid_reset_token', 'Reset link is invalid, used or expired');
 
 /**
+ * The User-Agent kept with a session so its owner can tell sessions apart:
+ * control characters removed, at most 512 characters, null when absent.
+ */
+export function sessionUserAgent(raw: string | undefined): string | null {
+  const clean = Array.from(raw ?? '')
+    .filter((char) => {
+      const code = char.charCodeAt(0);
+      return code > 0x1f && code !== 0x7f;
+    })
+    .join('')
+    .trim()
+    .slice(0, 512);
+  return clean === '' ? null : clean;
+}
+
+/**
  * Reset emails one address may trigger per LOGIN_RATE_LIMIT_WINDOW_SECONDS:
  * few, so the form cannot be used to flood someone's mailbox.
  */
@@ -39,7 +55,12 @@ export class AuthService {
     private readonly accessTokens: AccessTokenService,
   ) {}
 
-  async login(email: string, password: string, clientIp: string): Promise<TokenPair> {
+  async login(
+    email: string,
+    password: string,
+    clientIp: string,
+    userAgent?: string,
+  ): Promise<TokenPair> {
     const normalized = normalizeEmail(email);
     const window = this.config.LOGIN_RATE_LIMIT_WINDOW_SECONDS;
     const limit = this.config.LOGIN_RATE_LIMIT_ATTEMPTS;
@@ -80,6 +101,7 @@ export class AuthService {
           lastUsedAt: now,
           revokedAt: null,
           revokeReason: null,
+          userAgent: sessionUserAgent(userAgent),
         }),
       );
       return this.issuePair(manager, session, user.id, now);

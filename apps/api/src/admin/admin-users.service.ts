@@ -4,6 +4,7 @@ import type {
   AdminUser,
   AdminUserDetail,
   AdminUserQuery,
+  AdminUserSummary,
   AuditEntry,
   AuditQuery,
   DisableUserResponse,
@@ -89,7 +90,7 @@ export class AdminUsersService {
     private readonly audit: AuditService,
   ) {}
 
-  async list(actor: Actor, query: AdminUserQuery): Promise<Page<AdminUser>> {
+  async list(actor: Actor, query: AdminUserQuery): Promise<Page<AdminUserSummary>> {
     await this.access.requireInstanceAdmin(actor.principal);
     const cursor = decodeCursor(query.cursor);
     const builder = this.dataSource
@@ -113,7 +114,8 @@ export class AdminUsersService {
     if (query.instanceAdmin !== undefined) {
       builder.andWhere('u.is_instance_admin = :admin', { admin: query.instanceAdmin === 'true' });
     }
-    return toPage(await builder.getMany(), query.limit, toAdminUser);
+    const page = toPage(await builder.getMany(), query.limit, (user) => user);
+    return { items: await this.summaries(page.items), nextCursor: page.nextCursor };
   }
 
   async get(actor: Actor, userId: string): Promise<AdminUserDetail> {
@@ -122,32 +124,54 @@ export class AdminUsersService {
     if (!user) {
       throw ApiError.notFound('User');
     }
-    const memberships = await this.dataSource
-      .getRepository(MembershipEntity)
-      .createQueryBuilder('m')
-      .innerJoin(OrganizationEntity, 'o', 'o.id = m.organization_id')
-      .select('o.id', 'id')
-      .addSelect('o.slug', 'slug')
-      .addSelect('o.name', 'name')
-      .addSelect('m.role', 'role')
-      .where('m.user_id = :userId', { userId })
-      .orderBy('o.slug', 'ASC')
-      .getRawMany<{ id: string; slug: string; name: string; role: RoleName }>();
+    const [summary] = await this.summaries([user]);
     const activeSessions = await this.dataSource.manager.countBy(AuthSessionEntity, {
       userId,
       revokedAt: IsNull(),
       expiresAt: MoreThan(this.clock.now()),
     });
-    return {
+    if (!summary) {
+      throw new Error('summary missing for a loaded user');
+    }
+    return { ...summary, activeSessions };
+  }
+
+  /** Accounts with their memberships and last sign-in, in two queries for the whole page. */
+  private async summaries(users: UserEntity[]): Promise<AdminUserSummary[]> {
+    if (users.length === 0) {
+      return [];
+    }
+    const ids = users.map((user) => user.id);
+    const memberships = await this.dataSource
+      .getRepository(MembershipEntity)
+      .createQueryBuilder('m')
+      .innerJoin(OrganizationEntity, 'o', 'o.id = m.organization_id')
+      .select('m.user_id', 'userId')
+      .addSelect('o.id', 'id')
+      .addSelect('o.slug', 'slug')
+      .addSelect('o.name', 'name')
+      .addSelect('m.role', 'role')
+      .where('m.user_id IN (:...ids)', { ids })
+      .orderBy('o.slug', 'ASC')
+      .getRawMany<{ userId: string; id: string; slug: string; name: string; role: RoleName }>();
+    const signIns = await this.dataSource.query<{ user_id: string; last: Date }[]>(
+      `SELECT user_id, max(created_at) AS last FROM auth_sessions
+        WHERE user_id = ANY($1::uuid[]) GROUP BY user_id`,
+      [ids],
+    );
+    const lastSignIn = new Map(signIns.map((row) => [row.user_id, row.last]));
+    return users.map((user) => ({
       ...toAdminUser(user),
-      memberships: memberships.map((row) => ({
-        organizationId: row.id,
-        organizationSlug: row.slug,
-        organizationName: row.name,
-        role: row.role,
-      })),
-      activeSessions,
-    };
+      memberships: memberships
+        .filter((row) => row.userId === user.id)
+        .map((row) => ({
+          organizationId: row.id,
+          organizationSlug: row.slug,
+          organizationName: row.name,
+          role: row.role,
+        })),
+      lastSignInAt: lastSignIn.get(user.id)?.toISOString() ?? null,
+    }));
   }
 
   /**

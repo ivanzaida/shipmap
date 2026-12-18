@@ -28,7 +28,7 @@ in a browser. Remaining gaps are listed under "Not verified / known gaps".
   `statusAfterEnable` with unit tests.
 - **API (`/v1/admin`, instance administrators only, re-checked in each
   transaction):** list accounts (paged; `q`, `status`, `instanceAdmin`
-  filters), account detail with memberships and live session count, disable
+  filters; each row with memberships and `lastSignInAt`), account detail with memberships and live session count, disable
   / enable, grant / revoke the flag (`PUT` / `DELETE …/instance-admin`), issue
   a one-time password-reset token (`POST …/password-reset`, shown once,
   `resetUrl` when `PUBLIC_URL` is set) and the instance-level audit log
@@ -42,13 +42,14 @@ in a browser. Remaining gaps are listed under "Not verified / known gaps".
   `user.instance_admin_granted` / `_revoked`, `user.password_reset_issued`
   (never the token). `GET /v1/me` reports `user.instanceAdmin`.
 - **Own sessions:** `GET /v1/me/sessions` (live sessions, newest first, at most
-  200: created, last used, expiry, current flag; no user agent or IP, which are
-  not stored) and `DELETE /v1/me/sessions/:sessionId` (own sessions only;
+  200: created, last used, expiry, the User-Agent sent at sign-in (new
+  `auth_sessions.user_agent`, cleaned and at most 512 characters), current
+  flag; no IP is stored) and `DELETE /v1/me/sessions/:sessionId` (own sessions only;
   another user's id answers 404).
 - **Contracts and docs:** `packages/contracts/src/admin.ts`, OpenAPI, README,
   operations (first administrator, runbooks for leavers and lock-out), threat
   model, ADR 0018.
-- **Tests:** `apps/api/src/m11.integration.test.ts` (20 cases): permission
+- **Tests:** `apps/api/src/m11.integration.test.ts` (21 cases): permission
   probes on every admin route for an organization owner without the flag, a
   CI API key and anonymous callers; flag grant/revoke including the last
   administrator and the database trigger; disabling (self, sole owner with a
@@ -57,7 +58,7 @@ in a browser. Remaining gaps are listed under "Not verified / known gaps".
   or pending); administrator-issued reset (hash only, not in the audit log,
   single use, replaced, expires, signs out every session, refused for pending
   accounts, no link without `PUBLIC_URL`); own sessions (listing scope,
-  current flag, revoking another user's session answers 404, revoking the
+  current flag, sign-in User-Agent kept cleaned and bounded, revoking another user's session answers 404, revoking the
   current one, expired sessions omitted).
 - **Not built:** dashboard screens (to come from a Pencil design). Needed: an
   administration area shown when `me.user.instanceAdmin` (accounts list with
@@ -1017,7 +1018,7 @@ Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
   adapters exist; no Linux adapter and no `dmg` support. The installation credential lives in an app-scoped file, not the OS
   credential store (ADR 0010).
 - Accounts: no dashboard screens yet for instance administration or the
-  session list (the API exists, ADR 0018). Sessions store no user agent or IP.
+  session list (the API exists, ADR 0018). Sessions store no IP address.
   Membership changes still count a disabled owner as an owner.
 - Deletion: organizations, applications and channels cannot be deleted.
 - Rollouts: a policy cannot be edited after start (cancel and start a new

@@ -115,7 +115,8 @@ password required, rate-limited) and sign out their other sessions with
 `POST /v1/me/sessions/revoke-others`; both are under the account menu (click
 your email) in the dashboard. A password change also signs out every other
 session. `GET /v1/me/sessions` lists the caller's live sessions (created, last
-used, expiry, which one is current; no user agent or IP is stored) and
+used, expiry, the User-Agent sent at sign-in, which one is current; no IP is
+stored) and
 `DELETE /v1/me/sessions/:sessionId` signs one of them out.
 
 ## Instance administrators (ADR 0018)

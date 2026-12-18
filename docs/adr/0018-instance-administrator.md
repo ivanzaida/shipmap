@@ -109,14 +109,20 @@ the flag: an upgrade must not silently hand out instance-wide power.
 
 - `GET /v1/me/sessions` lists the caller's live sessions (not revoked, not
   expired), newest first, at most 200: id, creation, last use (sign-in or
-  token refresh), expiry and whether it is the session of the request. Shipmap
-  does not store user agents or network addresses for sessions and does not
-  start doing so here.
+  token refresh), expiry, the User-Agent sent at sign-in and whether it is the
+  session of the request. The User-Agent (control characters removed, at most
+  512 characters, in the new `auth_sessions.user_agent`) lets the dashboard
+  show a device label such as "Chrome on Windows". No network address is
+  stored for sessions.
 - `DELETE /v1/me/sessions/{sessionId}` revokes one of the caller's own live
   sessions, the current one included. Someone else's session, an unknown id
   and an already revoked one all answer 404.
 - Users manage only their own sessions. Administrators end another user's
   sessions only by disabling the account (or, indirectly, by a password reset).
+
+The account list shows, per account, its memberships (organization and role)
+and `lastSignInAt`, the start of its newest session (revoked or not), so the
+list needs no second request per row.
 
 ### 6. Routes and authorization
 
