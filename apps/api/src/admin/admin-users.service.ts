@@ -237,6 +237,7 @@ export class AdminUsersService {
       const revokedSessions = revoked.affected ?? 0;
       await this.audit.record(manager, {
         organizationId: null,
+        applicationId: null,
         actor: { type: 'user', id: actor.principal.userId },
         action: 'user.disabled',
         resourceType: 'user',
@@ -265,6 +266,7 @@ export class AdminUsersService {
       await manager.update(UserEntity, { id: user.id }, { status, disabledAt: null });
       await this.audit.record(manager, {
         organizationId: null,
+        applicationId: null,
         actor: { type: 'user', id: actor.principal.userId },
         action: 'user.enabled',
         resourceType: 'user',
@@ -297,6 +299,7 @@ export class AdminUsersService {
       await manager.update(UserEntity, { id: user.id }, { isInstanceAdmin: grant });
       await this.audit.record(manager, {
         organizationId: null,
+        applicationId: null,
         actor: { type: 'user', id: actor.principal.userId },
         action: grant ? 'user.instance_admin_granted' : 'user.instance_admin_revoked',
         resourceType: 'user',
@@ -331,6 +334,7 @@ export class AdminUsersService {
       );
       await this.audit.record(manager, {
         organizationId: null,
+        applicationId: null,
         actor: { type: 'user', id: actor.principal.userId },
         action: 'user.password_reset_issued',
         resourceType: 'user',
