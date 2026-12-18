@@ -83,6 +83,8 @@ describeE2E('M21 end-to-end: CLI signs channel heads, an enforcing SDK trusts on
   const work = mkdtempSync(join(tmpdir(), 'shipmap-e2e-heads-'));
   const releaseKeyFile = join(work, 'release.key');
   const freshnessKeyFile = join(work, 'freshness.key');
+  /** The signer state every signing command shares (ADR 0021). */
+  const headStateFile = join(work, 'head-state.json');
   const installers = new Map<string, Buffer>();
   /** An enforcing installation that follows the whole story. */
   const enforcingDir = mkdtempSync(join(work, 'enforcing-'));
@@ -120,7 +122,7 @@ describeE2E('M21 end-to-end: CLI signs channel heads, an enforcing SDK trusts on
       SHIPMAP_E2E_FRESHNESS_KEY: freshnessPublicKey,
     }).then((result) => lastJson(result.stdout));
 
-  const headArgs = (command: 'sign' | 'refresh') => [
+  const headArgs = (command: 'sign' | 'refresh', state = headStateFile) => [
     'head',
     command,
     '--app',
@@ -133,6 +135,8 @@ describeE2E('M21 end-to-end: CLI signs channel heads, an enforcing SDK trusts on
     releasePublicKey,
     '--expires-in',
     '14d',
+    '--state',
+    state,
   ];
 
   /** Create, upload and publish with the CLI; optionally sign the head too. */
@@ -170,7 +174,15 @@ describeE2E('M21 end-to-end: CLI signs channel heads, an enforcing SDK trusts on
       '--artifact',
       `windows/x86_64/msi=${file}`,
       ...(signHead
-        ? ['--sign-head', '--channel', 'stable', '--freshness-key', freshnessKeyFile]
+        ? [
+            '--sign-head',
+            '--channel',
+            'stable',
+            '--freshness-key',
+            freshnessKeyFile,
+            '--head-state',
+            headStateFile,
+          ]
         : []),
     ]);
     if (signHead) {
@@ -319,15 +331,19 @@ describeE2E('M21 end-to-end: CLI signs channel heads, an enforcing SDK trusts on
 
   it('updates an enforcing installation only through heads the CLI signed', async () => {
     await rollOut(await publishWithCli('1.0.0', false));
-    // The CLI signs what it verified itself: sequence 1, listing 1.0.0.
-    const signed = await cliOk(headArgs('sign'));
+    // The first head needs --first-head; the CLI signs what it verified
+    // itself: sequence 1, listing 1.0.0.
+    const unasked = await cli(headArgs('sign'));
+    expect(unasked.code).toBe(3);
+    const signed = await cliOk([...headArgs('sign'), '--first-head']);
     expect(signed).toMatchObject({ sequence: 1 });
     await setMode('enforce');
     const shown = await cliOk(['head', 'show', '--app', appId, '--channel', 'stable']);
     expect(shown).toMatchObject({ inSync: true, freshnessMode: 'enforce' });
 
     // 2.0.0 is rolled out to 100% but not yet in the head: nothing is offered.
-    await rollOut(await publishWithCli('2.0.0', false));
+    const v2 = await publishWithCli('2.0.0', false);
+    await rollOut(v2);
     const waiting = await client(enforcingDir, '1.0.0', 'enforce');
     expect(waiting).toMatchObject({
       result: 'no_update',
@@ -335,8 +351,8 @@ describeE2E('M21 end-to-end: CLI signs channel heads, an enforcing SDK trusts on
       freshness: { kind: 'verified', sequence: 1 },
     });
 
-    // The cron-safe refresh adds the newer release; now it is offered.
-    const refreshed = await cliOk(headArgs('refresh'));
+    // A refresh adds a release only when asked to; now it is offered.
+    const refreshed = await cliOk([...headArgs('refresh'), '--add', v2]);
     expect(refreshed).toMatchObject({ sequence: 2 });
     const installed = await client(enforcingDir, '1.0.0', 'enforce');
     expect(installed).toMatchObject({
@@ -405,6 +421,12 @@ describeE2E('M21 end-to-end: CLI signs channel heads, an enforcing SDK trusts on
       result: 'metadata_stale',
       reason: 'head_rollback',
     });
+    // The publisher's signing job, which stored 3, will not sign on from 2:
+    // otherwise it would re-sign an old set with a higher sequence.
+    const steered = await cli(headArgs('refresh'));
+    expect(steered.code).toBe(3);
+    expect(steered.stderr).toContain('older head is being replayed');
+    expect(await storedSequences()).toEqual([1, 2]);
 
     // A correctly signed head that expired (stored directly, as a server that
     // keeps serving a stale head would): refused, nothing installed.
@@ -454,6 +476,15 @@ describeE2E('M21 end-to-end: CLI signs channel heads, an enforcing SDK trusts on
     expect(await client(mkdtempSync(join(work, 'expired-')), '3.0.0', 'enforce')).toMatchObject({
       result: 'metadata_stale',
       reason: 'head_expired',
+    });
+    // A signer with no record of the channel does not sign on from an
+    // expired head unless told to after checking it.
+    const fresh = join(work, 'fresh-state.json');
+    const stale = await cli(headArgs('refresh', fresh));
+    expect(stale.code).toBe(3);
+    expect(stale.stderr).toContain('--accept-current-head');
+    expect(await cliOk([...headArgs('refresh', fresh), '--accept-current-head'])).toMatchObject({
+      sequence: 51,
     });
   }, 600_000);
 });

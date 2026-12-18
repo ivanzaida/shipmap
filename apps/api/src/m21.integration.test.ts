@@ -705,6 +705,110 @@ describeIntegration('M21 signed channel heads (HTTP + PostgreSQL + S3)', () => {
     expect(mails.every((mail) => mail.recipient === 'owner@example.test')).toBe(true);
   });
 
+  it('serves an expired head but offers nothing from it in enforce mode', async () => {
+    await ship('1.4.0', stableId);
+    await expectStatus(
+      nextHead({
+        releases: listed('1.0.0', '1.4.0'),
+        expiresAt: formatHeadTimestamp(nowSeconds() + 3 * DAY),
+      }),
+      200,
+    );
+    await setMode('enforce');
+    const c = await register('1.0.0');
+    expect(await check(c, '1.0.0')).toMatchObject({ status: 'update_available', version: '1.4.0' });
+
+    harness.clock.advance(4 * DAY * 1000);
+    const stale = await check(c, '1.0.0');
+    expect(stale.status).toBe('up_to_date');
+    expect(stale.head).toBeDefined();
+    const v140 = releases.get('1.4.0');
+    const denied = (
+      await harness
+        .as(c.credential)
+        .post('/v1/client/updates/authorize', { releaseId: v140?.id })
+        .expect(200)
+    ).body as { authorized: boolean };
+    expect(denied.authorized).toBe(false);
+    // Back to today (the dashboard session would have expired by now);
+    // monitor never narrows, whatever the head says.
+    harness.clock.reset();
+    await setMode('monitor');
+    expect(await check(c, '1.0.0')).toMatchObject({ status: 'update_available' });
+    await setMode('off');
+  });
+
+  it('keeps the sequence when a channel is deleted and created again under the same slug', async () => {
+    const create = async () =>
+      (
+        (
+          await harness
+            .as(alice)
+            .post(`/v1/applications/${appId}/channels`, {
+              slug: 'gamma',
+              name: 'Gamma',
+              visibility: 'public',
+            })
+            .expect(201)
+        ).body as { id: string }
+      ).id;
+    const gamma = await create();
+    const old = envelope(
+      canonicalHeadBytes(headDocument({ channel: 'gamma', sequence: 5 })),
+      freshness,
+    );
+    await expectStatus(putHead(old, 'gamma'), 200);
+    await harness.as(alice).delete(`/v1/channels/${gamma}?confirm=gamma`).expect(200);
+    await create();
+    // The genuine older head cannot come back under the recreated channel.
+    const replayed = await putHead(old, 'gamma');
+    expect(replayed.status).toBe(409);
+    expect(replayed.body).toMatchObject({ code: 'head_sequence_not_newer' });
+    await expectStatus(
+      putHead(
+        envelope(canonicalHeadBytes(headDocument({ channel: 'gamma', sequence: 6 })), freshness),
+        'gamma',
+      ),
+      200,
+    );
+  });
+
+  it('resets a jammed sequence only for owners and admins, confirmed, and audits it', async () => {
+    const top = Number.MAX_SAFE_INTEGER;
+    const gammaHead = (sequence: number) =>
+      putHead(
+        envelope(canonicalHeadBytes(headDocument({ channel: 'gamma', sequence })), freshness),
+        'gamma',
+      );
+    await expectStatus(gammaHead(top), 200);
+    await expectStatus(gammaHead(1), 409);
+
+    const reset = `${headPath('gamma', 'head/reset-sequence')}?confirm=gamma`;
+    await ci().post(reset).expect(403);
+    await harness.as(viewer).post(reset).expect(403);
+    await harness
+      .as(alice)
+      .post(`${headPath('gamma', 'head/reset-sequence')}?confirm=stable`)
+      .expect(422);
+    await harness
+      .as(alice)
+      .post(`${headPath('gamma', 'head/reset-sequence')}`)
+      .expect(400);
+    const status = (await harness.as(alice).post(reset).expect(200)).body as {
+      head: unknown;
+    };
+    expect(status.head).toBeNull();
+    const [audit] = await harness.dataSource.query<{ details: Record<string, unknown> }[]>(
+      `SELECT details FROM audit_logs WHERE action = 'channel_head.sequence_reset'`,
+    );
+    expect(audit?.details).toMatchObject({
+      channel: 'gamma',
+      previousSequence: top,
+      removedHeads: 2,
+    });
+    await expectStatus(gammaHead(1), 200);
+  });
+
   it('enforces permissions and API-key scopes on head routes', async () => {
     const body = envelope(
       canonicalHeadBytes(
@@ -769,6 +873,7 @@ describeIntegration('M21 signed channel heads (HTTP + PostgreSQL + S3)', () => {
         intruder.get(headPath('stable', 'heads')),
         intruder.get(headPath('stable', 'head-draft')),
         intruder.put(headPath('stable'), body),
+        intruder.post(`${headPath('stable', 'head/reset-sequence')}?confirm=stable`),
       ]) {
         const response = await probe;
         expect(response.status).toBe(404);

@@ -124,6 +124,26 @@ export async function permittedReleases(
   );
 }
 
+/**
+ * The highest sequence ever accepted for this application and channel name.
+ * It survives deleting and recreating the channel, so an older genuine head
+ * cannot be stored again under the same slug; only the audited reset lowers it.
+ */
+async function highWater(
+  manager: EntityManager,
+  applicationId: string,
+  slug: string,
+): Promise<number | null> {
+  const rows = await manager.query<{ high_water: string }[]>(
+    `SELECT high_water FROM channel_head_sequences
+      WHERE application_id = $1 AND channel_slug = $2
+      FOR UPDATE`,
+    [applicationId, slug],
+  );
+  const value = rows[0] ? Number(rows[0].high_water) : null;
+  return value === null || value === 0 ? null : value;
+}
+
 /** The channel's current head: the highest sequence stored. */
 export function currentHead(
   manager: EntityManager,
@@ -317,6 +337,48 @@ export class ChannelHeadsService {
     });
   }
 
+  /** See `resetChannelHeadSequence`. */
+  async resetSequence(
+    caller: Caller,
+    applicationId: string,
+    slug: string,
+    confirm: string,
+  ): Promise<ChannelHeadStatus> {
+    if (confirm !== slug) {
+      throw ApiError.unprocessable(
+        'confirmation_mismatch',
+        'Pass the channel slug as `confirm` to reset its head sequence',
+      );
+    }
+    await this.dataSource.transaction(async (manager) => {
+      const access = await this.access.requireApplication(
+        caller.principal,
+        applicationId,
+        'applications.manage',
+        manager,
+      );
+      const channel = await manager.findOneBy(ChannelEntity, {
+        applicationId: access.application.id,
+        slug,
+      });
+      if (!channel) {
+        throw ApiError.notFound('Channel');
+      }
+      const result = await resetChannelHeadSequence(manager, access.application, channel);
+      await this.audit.record(manager, {
+        organizationId: access.application.organizationId,
+        applicationId: access.application.id,
+        actor: auditActor(caller.principal),
+        action: 'channel_head.sequence_reset',
+        resourceType: 'channel',
+        resourceId: channel.id,
+        requestId: caller.requestId,
+        details: { channel: channel.slug, ...result },
+      });
+    });
+    return this.status(caller, applicationId, slug);
+  }
+
   /**
    * Stores a signed head after every check of ADR 0021, in one transaction
    * under the channel lock (lock order channel → release → rollout).
@@ -347,8 +409,9 @@ export class ChannelHeadsService {
           .setLock('pessimistic_write')
           .where('c.id = :id', { id: channel.id })
           .getOne();
-        const [stored, keys] = await Promise.all([
+        const [stored, mark, keys] = await Promise.all([
           currentHead(manager, channel.id),
+          highWater(manager, application.id, channel.slug),
           manager.findBy(SigningKeyEntity, {
             applicationId: application.id,
             keyId: In(input.signatures.map((signature) => signature.keyId)),
@@ -375,7 +438,8 @@ export class ChannelHeadsService {
           {
             applicationId: application.id,
             channel: channel.slug,
-            storedSequence: stored?.sequence ?? null,
+            storedSequence:
+              stored === null && mark === null ? null : Math.max(stored?.sequence ?? 0, mark ?? 0),
             releases: facts,
             now,
           },
@@ -417,6 +481,14 @@ export class ChannelHeadsService {
             expiryAlertStage: 0,
           }),
         );
+        await manager.query(
+          `INSERT INTO channel_head_sequences (application_id, channel_slug, high_water, updated_at)
+           VALUES ($1, $2, $3, now())
+           ON CONFLICT ON CONSTRAINT "PK_channel_head_sequences"
+             DO UPDATE SET high_water = GREATEST(channel_head_sequences.high_water, EXCLUDED.high_water),
+                           updated_at = now()`,
+          [application.id, channel.slug, head.sequence],
+        );
         await this.audit.record(manager, {
           organizationId: application.organizationId,
           applicationId: application.id,
@@ -449,6 +521,41 @@ export class ChannelHeadsService {
       throw error;
     }
   }
+}
+
+/**
+ * Recovery after a jammed sequence (for example a head signed at the highest
+ * sequence) or a lost freshness key: removes the channel's stored heads and
+ * sets its sequence back to zero, so the next head may use any sequence.
+ * Owners and admins only, the slug echoed as `confirm`, audited. Clients keep
+ * their own floor until they pin a new freshness key (ADR 0021); until a new
+ * head is stored, `enforce` offers nothing in the channel.
+ */
+export async function resetChannelHeadSequence(
+  manager: EntityManager,
+  application: ApplicationEntity,
+  channel: ChannelEntity,
+): Promise<{ previousSequence: number; removedHeads: number }> {
+  await manager
+    .getRepository(ChannelEntity)
+    .createQueryBuilder('c')
+    .setLock('pessimistic_write')
+    .where('c.id = :id', { id: channel.id })
+    .getOne();
+  const [stored, mark] = await Promise.all([
+    currentHead(manager, channel.id),
+    highWater(manager, application.id, channel.slug),
+  ]);
+  const removed = await manager.delete(ChannelHeadEntity, { channelId: channel.id });
+  await manager.query(
+    `UPDATE channel_head_sequences SET high_water = 0, updated_at = now()
+      WHERE application_id = $1 AND channel_slug = $2`,
+    [application.id, channel.slug],
+  );
+  return {
+    previousSequence: Math.max(stored?.sequence ?? 0, mark ?? 0),
+    removedHeads: removed.affected ?? 0,
+  };
 }
 
 /** The application's server-side freshness mode and, unless `off`, the channel's current head. */

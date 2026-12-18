@@ -10,7 +10,8 @@
 //!
 //! Exit codes: 0 success, 2 usage, 3 rejected by Shipmap (HTTP 4xx, or an
 //! artifact rejected by verification) or refused locally because a server
-//! answer cannot be trusted or a head change needs `--allow-changes`, 4
+//! answer cannot be trusted (including a head older than the signer state
+//! records), 4
 //! server or network error (including verification that did not finish in
 //! time), 5 local file or key error.
 
@@ -118,6 +119,16 @@ struct HeadSigningArgs {
     /// How often your job refreshes the head; warns when more than half the validity.
     #[arg(long)]
     refresh_interval: Option<String>,
+    /// Signer state file: the last head this signer stored per channel, so
+    /// the server cannot make it sign on from an older one. Created on first
+    /// use; share it between every job that signs heads.
+    #[arg(long, env = "SHIPMAP_HEAD_STATE")]
+    state: PathBuf,
+    /// Sign on from the server's current head although it has expired and the
+    /// signer state has no record of the channel (after checking it is the
+    /// latest head you signed).
+    #[arg(long)]
+    accept_current_head: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -129,23 +140,34 @@ enum HeadCommand {
         #[arg(long)]
         channel: String,
     },
-    /// Sign a head listing every release the channel permits now. Each
-    /// manifest is fetched and verified with a --release-key first; the
-    /// sequence follows the current head verified with your freshness key.
+    /// Sign a head listing every release the channel permits now (review
+    /// the list it prints). Each manifest is fetched and verified with a
+    /// --release-key first; the sequence follows the current head verified
+    /// with your freshness key.
     Sign {
         #[command(flatten)]
         args: HeadSigningArgs,
         /// Use this sequence instead of current + 1 (e.g. after losing the
-        /// freshness key that signed the current head).
+        /// freshness key that signed the current head, or after an
+        /// administrator reset the channel's sequence). Skips the signer
+        /// state check.
         #[arg(long)]
         sequence: Option<u64>,
+        /// The channel has no head yet and this is meant to be its first.
+        #[arg(long)]
+        first_head: bool,
     },
-    /// Cron-safe re-signing: keeps the previous head's releases, drops those
-    /// no longer permitted and adds only releases newer than all listed.
+    /// Cron-safe re-signing: keeps the previous head's releases and drops
+    /// those no longer permitted. Adds nothing unless asked with --add.
     Refresh {
         #[command(flatten)]
         args: HeadSigningArgs,
-        /// Also accept other changes (e.g. re-listing an older release).
+        /// Release ID to add (for example after promoting it to the channel);
+        /// repeat for several.
+        #[arg(long = "add")]
+        add: Vec<String>,
+        /// Add every release the server permits in the channel (after
+        /// reviewing the list).
         #[arg(long)]
         allow_changes: bool,
     },
@@ -165,6 +187,8 @@ enum KeyCommand {
     },
 }
 
+// Parsed once at startup; boxing the publish options would buy nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 enum ReleaseCommand {
     /// Create a draft release.
@@ -202,8 +226,18 @@ enum ReleaseCommand {
         wait: WaitArgs,
         /// After publishing, promote the release to --channel and sign that
         /// channel's head with --freshness-key (ADR 0021).
-        #[arg(long, requires_all = ["channel", "freshness_key"])]
+        #[arg(long, requires_all = ["channel", "freshness_key", "head_state"])]
         sign_head: bool,
+        /// Signer state file for --sign-head (see `head sign --state`).
+        #[arg(long, env = "SHIPMAP_HEAD_STATE")]
+        head_state: Option<PathBuf>,
+        /// For --sign-head: the channel has no head yet; sign its first,
+        /// listing only the release just published.
+        #[arg(long)]
+        first_head: bool,
+        /// For --sign-head: see `head sign --accept-current-head`.
+        #[arg(long)]
+        accept_current_head: bool,
         /// Channel slug for --sign-head.
         #[arg(long)]
         channel: Option<String>,
@@ -343,6 +377,9 @@ async fn run(cli: &Cli) -> Result<Value, CliError> {
             artifacts,
             wait,
             sign_head,
+            head_state,
+            first_head,
+            accept_current_head,
             channel,
             freshness_key,
             release_public_keys,
@@ -352,8 +389,8 @@ async fn run(cli: &Cli) -> Result<Value, CliError> {
                 .map_err(|_| CliError::Usage("--version must be SemVer".into()))?;
             let key = PublisherKey::load(signing_key)?;
             // Check the head options before anything is published.
-            let head_signing = match (sign_head, channel, freshness_key) {
-                (true, Some(channel), Some(freshness_key)) => {
+            let head_signing = match (sign_head, channel, freshness_key, head_state) {
+                (true, Some(channel), Some(freshness_key), Some(head_state)) => {
                     let validity = head::parse_duration(head_expires_in)?;
                     head::check_validity(validity, None)?;
                     let mut keys = vec![TrustedKey::from_base64url(&key.public_key())
@@ -362,7 +399,8 @@ async fn run(cli: &Cli) -> Result<Value, CliError> {
                     let signers = head::Signers {
                         keys: vec![PublisherKey::load(freshness_key)?],
                     };
-                    Some((channel, validity, keys, signers))
+                    let state = head::SignerState::load(head_state)?;
+                    Some((channel, validity, keys, signers, state))
                 }
                 _ => None,
             };
@@ -402,17 +440,22 @@ async fn run(cli: &Cli) -> Result<Value, CliError> {
             let published = api
                 .post(&format!("/v1/releases/{release}/publish"), &body)
                 .await?;
-            let Some((channel, validity, release_keys, signers)) = head_signing else {
+            let Some((channel, validity, release_keys, signers, mut state)) = head_signing else {
                 return Ok(published);
             };
             let signed = publish_head(
                 &api,
-                app,
-                channel,
-                release,
-                validity,
-                &release_keys,
-                &signers,
+                PublishHead {
+                    app,
+                    channel,
+                    release,
+                    validity,
+                    release_keys: &release_keys,
+                    signers: &signers,
+                    first_head: *first_head,
+                    accept_current_head: *accept_current_head,
+                },
+                &mut state,
             )
             .await?;
             Ok(json!({ "release": published, "head": signed }))
@@ -464,13 +507,23 @@ async fn run(cli: &Cli) -> Result<Value, CliError> {
                 .get(&format!("/v1/applications/{app}/channels/{channel}/head"))
                 .await
         }
-        Command::Head(HeadCommand::Sign { args, sequence }) => {
-            head_sign(&api(cli)?, args, *sequence).await
-        }
+        Command::Head(HeadCommand::Sign {
+            args,
+            sequence,
+            first_head,
+        }) => head_sign(&api(cli)?, args, *sequence, *first_head).await,
         Command::Head(HeadCommand::Refresh {
             args,
+            add,
             allow_changes,
-        }) => head_refresh(&api(cli)?, args, *allow_changes).await,
+        }) => {
+            let additions = if *allow_changes {
+                head::Additions::All
+            } else {
+                head::Additions::Only(add)
+            };
+            head_refresh(&api(cli)?, args, additions).await
+        }
         Command::Rollout(command) => {
             let api = api(cli)?;
             match command {
@@ -523,6 +576,7 @@ struct HeadJob {
     validity: u64,
     signers: head::Signers,
     release_keys: Vec<TrustedKey>,
+    state: head::SignerState,
 }
 
 fn head_job(args: &HeadSigningArgs) -> Result<HeadJob, CliError> {
@@ -546,22 +600,77 @@ fn head_job(args: &HeadSigningArgs) -> Result<HeadJob, CliError> {
         validity,
         signers: head::Signers { keys },
         release_keys: head::release_keys(&args.release_keys)?,
+        state: head::SignerState::load(&args.state)?,
     })
+}
+
+/// The server's current head, checked against the signer state; refuses a
+/// channel without a head unless this is meant to be its first.
+async fn trusted_current(
+    api: &Api,
+    app: &str,
+    channel: &str,
+    signers: &head::Signers,
+    state: &head::SignerState,
+    accept_current_head: bool,
+    first_head: bool,
+) -> Result<(Value, Option<head::CurrentHead>), CliError> {
+    let (status, current) = head::current_head(api, app, channel, signers).await?;
+    head::check_current(
+        state.get(app, channel),
+        current.as_ref(),
+        head::now(),
+        accept_current_head,
+    )?;
+    match (&current, first_head) {
+        (None, false) => Err(CliError::Refused(
+            "the channel has no head yet; pass --first-head to sign its first one".into(),
+        )),
+        (Some(current), true) => Err(CliError::Refused(format!(
+            "--first-head, but the channel already has head #{}",
+            current.head.sequence
+        ))),
+        _ => Ok((status, current)),
+    }
 }
 
 async fn head_sign(
     api: &Api,
     args: &HeadSigningArgs,
     sequence: Option<u64>,
+    first_head: bool,
 ) -> Result<Value, CliError> {
-    let job = head_job(args)?;
-    let current = match head::current_head(api, &args.app, &args.channel, &job.signers).await {
-        Ok((_, current)) => current,
-        // With an explicit sequence an unverifiable current head is replaced.
-        Err(CliError::Refused(_)) if sequence.is_some() => None,
-        Err(error) => return Err(error),
+    let mut job = head_job(args)?;
+    let current = match sequence {
+        // An explicit sequence is a deliberate recovery: an unverifiable or
+        // missing current head is replaced and the signer state not checked.
+        Some(_) => {
+            eprintln!("warning: --sequence skips the signer state check");
+            match head::current_head(api, &args.app, &args.channel, &job.signers).await {
+                Ok((_, current)) => current,
+                Err(CliError::Refused(_)) => None,
+                Err(error) => return Err(error),
+            }
+        }
+        None => {
+            trusted_current(
+                api,
+                &args.app,
+                &args.channel,
+                &job.signers,
+                &job.state,
+                args.accept_current_head,
+                first_head,
+            )
+            .await?
+            .1
+        }
     };
     let draft = head::draft(api, &args.app, &args.channel).await?;
+    if let Some(previous) = &current {
+        let plan = head::plan_refresh(&previous.head, &draft, head::Additions::All);
+        eprintln!("{}", head::describe_plan(&plan));
+    }
     let mut releases = Vec::new();
     for listed in &draft.releases {
         releases.push(head::verified_release(api, &args.app, &job.release_keys, listed).await?);
@@ -569,10 +678,11 @@ async fn head_sign(
     head::sign_and_put(
         api,
         &job.signers,
+        &mut job.state,
         head::Signing {
             app: &args.app,
             channel: &args.channel,
-            sequence: head::next_sequence(current.as_ref(), sequence),
+            sequence: head::next_sequence(current.as_ref().map(|c| &c.head), sequence),
             validity: job.validity,
             releases,
         },
@@ -583,40 +693,43 @@ async fn head_sign(
 async fn head_refresh(
     api: &Api,
     args: &HeadSigningArgs,
-    allow_changes: bool,
+    additions: head::Additions<'_>,
 ) -> Result<Value, CliError> {
-    let job = head_job(args)?;
+    let mut job = head_job(args)?;
     let (_, current) = head::current_head(api, &args.app, &args.channel, &job.signers).await?;
+    head::check_current(
+        job.state.get(&args.app, &args.channel),
+        current.as_ref(),
+        head::now(),
+        args.accept_current_head,
+    )?;
     let previous = current.ok_or_else(|| {
         CliError::Refused(
-            "the channel has no head yet; sign the first one with `shipmap head sign`".into(),
+            "the channel has no head yet; sign the first one with `shipmap head sign --first-head`"
+                .into(),
         )
     })?;
     let draft = head::draft(api, &args.app, &args.channel).await?;
-    let plan = head::plan_refresh(&previous, &draft);
+    let plan = head::plan_refresh(&previous.head, &draft, additions);
     eprintln!("{}", head::describe_plan(&plan));
-    if !plan.refused.is_empty() && !allow_changes {
-        return Err(CliError::Refused(
-            "the server's permitted set needs changes a refresh does not make on its own;              review the diff and pass --allow-changes"
-                .into(),
-        ));
+    if !plan.unavailable.is_empty() {
+        return Err(CliError::Refused(format!(
+            "the server does not permit {} in this channel",
+            plan.unavailable.join(", ")
+        )));
     }
     let mut releases = plan.kept.clone();
-    let extra = if allow_changes {
-        &plan.refused[..]
-    } else {
-        &[]
-    };
-    for listed in plan.added.iter().chain(extra) {
+    for listed in &plan.added {
         releases.push(head::verified_release(api, &args.app, &job.release_keys, listed).await?);
     }
     head::sign_and_put(
         api,
         &job.signers,
+        &mut job.state,
         head::Signing {
             app: &args.app,
             channel: &args.channel,
-            sequence: head::next_sequence(Some(&previous), None),
+            sequence: head::next_sequence(Some(&previous.head), None),
             validity: job.validity,
             releases,
         },
@@ -624,62 +737,81 @@ async fn head_refresh(
     .await
 }
 
+struct PublishHead<'a> {
+    app: &'a str,
+    channel: &'a str,
+    release: &'a str,
+    validity: u64,
+    release_keys: &'a [TrustedKey],
+    signers: &'a head::Signers,
+    first_head: bool,
+    accept_current_head: bool,
+}
+
 /// `release publish --sign-head`: promote the new release to the channel and
-/// sign a head listing it, refresh-style when a head already exists.
+/// sign a head that adds it (and nothing else) to the previous one, or, for
+/// the channel's first head, lists only it.
 async fn publish_head(
     api: &Api,
-    app: &str,
-    channel: &str,
-    release: &str,
-    validity: u64,
-    release_keys: &[TrustedKey],
-    signers: &head::Signers,
+    job: PublishHead<'_>,
+    state: &mut head::SignerState,
 ) -> Result<Value, CliError> {
-    let (status, current) = head::current_head(api, app, channel, signers).await?;
+    let (status, current) = trusted_current(
+        api,
+        job.app,
+        job.channel,
+        job.signers,
+        state,
+        job.accept_current_head,
+        job.first_head,
+    )
+    .await?;
     let channel_id = str_field(&status, "/channelId")?.to_owned();
     api.post(
         &format!("/v1/channels/{channel_id}/releases"),
-        &json!({ "releaseId": release }),
+        &json!({ "releaseId": job.release }),
     )
     .await?;
-    let draft = head::draft(api, app, channel).await?;
+    let draft = head::draft(api, job.app, job.channel).await?;
+    let wanted = [job.release.to_owned()];
     let releases = match &current {
         Some(previous) => {
-            let plan = head::plan_refresh(previous, &draft);
+            let plan = head::plan_refresh(&previous.head, &draft, head::Additions::Only(&wanted));
             eprintln!("{}", head::describe_plan(&plan));
-            if !plan.refused.is_empty() {
+            if !plan.unavailable.is_empty() {
                 return Err(CliError::Refused(
-                    "the channel head needs changes besides the new release; run                      `shipmap head refresh --allow-changes` after reviewing the diff"
-                        .into(),
+                    "the server's draft does not list the release just published".into(),
                 ));
             }
             let mut releases = plan.kept.clone();
             for listed in &plan.added {
-                releases.push(head::verified_release(api, app, release_keys, listed).await?);
+                releases
+                    .push(head::verified_release(api, job.app, job.release_keys, listed).await?);
             }
             releases
         }
         None => {
-            let mut releases = Vec::new();
-            for listed in &draft.releases {
-                releases.push(head::verified_release(api, app, release_keys, listed).await?);
-            }
-            releases
+            let listed = draft
+                .releases
+                .iter()
+                .find(|listed| listed.release_id == job.release)
+                .ok_or_else(|| {
+                    CliError::Refused(
+                        "the server's draft does not list the release just published".into(),
+                    )
+                })?;
+            vec![head::verified_release(api, job.app, job.release_keys, listed).await?]
         }
     };
-    if !releases.iter().any(|listed| listed.release_id == release) {
-        return Err(CliError::Refused(
-            "the server's draft does not list the release just published".into(),
-        ));
-    }
     head::sign_and_put(
         api,
-        signers,
+        job.signers,
+        state,
         head::Signing {
-            app,
-            channel,
-            sequence: head::next_sequence(current.as_ref(), None),
-            validity,
+            app: job.app,
+            channel: job.channel,
+            sequence: head::next_sequence(current.as_ref().map(|c| &c.head), None),
+            validity: job.validity,
             releases,
         },
     )

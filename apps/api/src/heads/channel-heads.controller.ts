@@ -1,5 +1,16 @@
-import { Body, Controller, Get, Param, Put, Query } from '@nestjs/common';
 import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  Put,
+  Query,
+} from '@nestjs/common';
+import {
+  DeleteConfirmationQuerySchema,
   PageQuerySchema,
   PutChannelHeadRequestSchema,
   SlugSchema,
@@ -52,6 +63,19 @@ export class ChannelHeadsController {
     @Param('slug') slug: string,
   ): Promise<HeadDraft> {
     return this.heads.draft(caller, appId, parseInput(SlugSchema, slug));
+  }
+
+  /** Owner/admin recovery for a jammed sequence (ADR 0021); `?confirm=<slug>`. */
+  @Post('head/reset-sequence')
+  @HttpCode(HttpStatus.OK)
+  resetSequence(
+    @CurrentCaller() caller: Caller,
+    @Param('appId', uuidParam('appId')) appId: string,
+    @Param('slug') slug: string,
+    @Query() query: unknown,
+  ): Promise<ChannelHeadStatus> {
+    const { confirm } = parseInput(DeleteConfirmationQuerySchema, query);
+    return this.heads.resetSequence(caller, appId, parseInput(SlugSchema, slug), confirm);
   }
 
   @Put('head')

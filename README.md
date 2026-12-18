@@ -225,8 +225,9 @@ a monotonic `sequence` and expires (at most 90 days; the CLI defaults to 14).
 - Register the freshness public key with `"purpose": "freshness"` at
   `POST /v1/applications/:appId/signing-keys` (Settings → Signing keys).
   Release keys never verify heads and freshness keys never sign manifests.
-- Sign heads with the CLI (`shipmap head sign`, then `shipmap head refresh`
-  from a CI cron at least weekly). Shipmap only verifies and stores them:
+- Sign heads with the CLI (`shipmap head sign --first-head`, then
+  `shipmap head refresh` from a CI cron at least weekly, with a shared
+  `--state` file). Shipmap only verifies and stores them:
   `PUT /v1/applications/:appId/channels/:slug/head`; `GET …/head`,
   `GET …/heads` and `GET …/head-draft` read them.
 - Once a channel has a head, every update-check answer carries it as `head`.
@@ -526,20 +527,27 @@ shipmap release publish --release <id> --app <appId> --version 1.4.0 \
 shipmap rollout start --channel <channelId> --release <id> --percentage 1000
 # Signed channel heads (ADR 0021), with a separate freshness key:
 shipmap key generate --out freshness.key        # register with purpose "freshness"
-shipmap head sign --app <appId> --channel stable --key freshness.key --release-key <release public key>
+shipmap head sign --app <appId> --channel stable --key freshness.key --release-key <release public key> \
+  --state heads.json --first-head
 shipmap head refresh --app <appId> --channel stable --key freshness.key \
-  --release-key <release public key> --expires-in 14d --refresh-interval 7d   # CI cron
+  --release-key <release public key> --expires-in 14d --refresh-interval 7d --state heads.json   # CI cron
+shipmap head refresh … --add <releaseId>        # after promoting a release to the channel
 shipmap head show --app <appId> --channel stable
 ```
 
 `head sign` and `head refresh` never sign what the server reports: they
 fetch every listed manifest, verify it with the given release public key and
 recompute its digest, and take the sequence from the current head verified
-with the freshness key. `refresh` only drops releases the server no longer
-permits and adds verified releases newer than the previous maximum; anything
-else needs `--allow-changes` (exit 3 with the diff otherwise).
-`release publish … --sign-head --channel stable --freshness-key freshness.key`
-publishes, promotes and signs the channel's head in one step.
+with the freshness key. The signer state (`--state`, `SHIPMAP_HEAD_STATE`)
+records the last head each job stored; a server showing an older,
+different or missing head is refused (exit 3), so a compromised server
+cannot make the job sign an old set again. `refresh` drops releases the
+server no longer permits and adds only those named with `--add` (or all with
+`--allow-changes`). `release publish … --sign-head --channel stable
+--freshness-key freshness.key --head-state heads.json` publishes, promotes
+and adds that release to the channel's head in one step (`--first-head` for
+a channel's first). Owners and admins can reset a jammed head sequence with
+`POST …/channels/:slug/head/reset-sequence?confirm=<slug>`.
 
 `release publish` signs digests computed from the local files. Add `--json` for
 machine-readable output; exit codes are 0 success, 2 usage, 3 rejected by

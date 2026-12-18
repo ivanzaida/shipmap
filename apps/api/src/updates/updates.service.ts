@@ -204,13 +204,18 @@ export class UpdatesService {
 
   private async decide(installation: InstallationEntity): Promise<Decision> {
     return this.dataSource.transaction('REPEATABLE READ', async (manager) => {
-      // In `enforce`, only releases of the current head are candidates (none
-      // without a head), so the server never makes offers its enforcing
-      // clients would reject. `monitor` serves the head but never narrows
+      // In `enforce`, only releases of the current, unexpired head are
+      // candidates (none without one), so the server never makes offers its
+      // enforcing clients would reject. An expired head is still served, so
+      // clients can say why. `monitor` serves the head but never narrows
       // (ADR 0021, as accepted).
       const freshness = await headForSelection(manager, installation);
+      const live =
+        freshness.head !== null && freshness.head.expiresAt.getTime() > this.clock.now().getTime();
       const permitted =
-        freshness.mode === 'enforce' ? new Set(freshness.head?.releaseIds ?? []) : null;
+        freshness.mode === 'enforce'
+          ? new Set(live ? (freshness.head?.releaseIds ?? []) : [])
+          : null;
       const snapshot = await this.distribution.snapshot(manager, installation.channelId, permitted);
       const releaseIds = [snapshot.baseline?.id, snapshot.rolloutRelease?.id].filter(
         (id): id is string => id !== undefined,

@@ -442,12 +442,13 @@ decision, since staged rollouts make it legitimate).
   supplies, checks its digest, builds the head locally, signs, uploads.
   (Same principle as ADR 0010: the CLI never signs what the server reports.)
 - `shipmap head refresh`: cron-safe. By default it only re-signs the previous
-  head's set with a higher sequence and a new expiry, may **remove** releases
-  the server marks revoked, and may add releases whose versions are higher than
-  the previous maximum; anything else (adding an older release back, dropping
-  the sequence) needs `--allow-changes` and a printed diff. This stops a
-  server compromised at refresh time from tricking an automatic job into
-  re-listing an old vulnerable release.
+  head's set with a higher sequence and a new expiry and may **remove**
+  releases the server marks revoked. It adds a release only when asked
+  (`--add <releaseId>`, or every permitted one with `--allow-changes`), and a
+  signer state (`--state`) stops it from signing on from an older head than
+  it last stored (see deviation 12). This stops a server compromised at
+  refresh time from tricking an automatic job into re-listing an old
+  vulnerable release.
 - `shipmap release publish` may take `--sign-head` to do both when the release
   and freshness keys are in the same CI job.
 
@@ -690,3 +691,41 @@ differs from the sketch, the code is as follows:
     Channels page shows each channel's signed head (status, expiry, keys,
     listed releases, drift, history), application settings choose the
     server mode, signing keys get a purpose.
+12. **Amended after an independent review (2026-12-18).** The first
+    implementation let a compromised server steer the publisher's own
+    signing job: the CLI signed on from whatever current head the server
+    showed (an old but genuine one, or none at all) and `refresh` added any
+    release-signed, higher-version release the server listed. Changed:
+    - **Signer state.** `head sign`, `head refresh` and `release publish
+--sign-head` require a state file (`--state` / `--head-state`,
+      `SHIPMAP_HEAD_STATE`) recording the last head each signer stored per
+      channel. A server head that is older, differs at the same sequence, or
+      is missing is refused (exit 3); a newer one verified with the
+      publisher's key is accepted (another job of the publisher signed it).
+      Without a record (first use), an expired current head is refused
+      unless `--accept-current-head`. Jobs should share one state file; a job
+      with an older file is protected only up to what it last stored.
+    - **First heads are explicit.** With no head on the server, `head sign`
+      and `release publish --sign-head` need `--first-head`; the latter then
+      lists only the release just published.
+    - **Additions are explicit.** `refresh` adds only releases named with
+      `--add` (or all with `--allow-changes`); others the server lists are
+      reported and left out, which can only narrow. `release publish
+--sign-head` adds only the release it published. A promotion therefore
+      needs `head refresh --add <releaseId>` (the `refresh_needed` webhook
+      says which).
+    - **Server sequence.** The highest accepted sequence is kept per
+      application and channel slug (`channel_head_sequences`), so deleting
+      and recreating a channel does not reopen older sequences. An owner or
+      admin can reset a jammed sequence with
+      `POST …/channels/{slug}/head/reset-sequence?confirm=<slug>` (audited
+      `channel_head.sequence_reset`), which removes the channel's stored
+      heads.
+    - **Expired heads in `enforce`.** The server offers nothing from an
+      expired head (it still serves the head, so clients report
+      `head_expired`).
+      Residual: removals still depend on the server reporting them; a server
+      compromised before a revocation can keep a revoked release in the
+      publisher's refreshed heads by not marking it, until a person signs from
+      a reviewed list. An offer held in memory is not re-checked against the
+      head's expiry before download (bounded by the process lifetime).

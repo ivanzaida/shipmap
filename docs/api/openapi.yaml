@@ -1096,6 +1096,39 @@ paths:
         '400': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+  /v1/applications/{appId}/channels/{slug}/head/reset-sequence:
+    parameters:
+      [{ $ref: '#/components/parameters/AppId' }, { $ref: '#/components/parameters/ChannelSlug' }]
+    post:
+      operationId: resetChannelHeadSequence
+      summary: Reset a jammed head sequence (applications.manage)
+      description: >-
+        Recovery when no later head can be stored (a head at the highest sequence, or a
+        lost freshness key): removes the channel's stored heads and sets its sequence high-water
+        mark back to zero, so the next head may use any sequence. The high-water mark otherwise
+        survives deleting and recreating a channel with the same slug. Audited as
+        `channel_head.sequence_reset`. Clients keep their own floor until they pin a new freshness
+        key; until a new head is stored, `enforce` offers nothing in the channel (ADR 0021).
+      parameters:
+        - name: confirm
+          in: query
+          required: true
+          description: The channel's slug, exactly.
+          schema: { type: string, minLength: 1, maxLength: 63 }
+      responses:
+        '200':
+          description: Reset; the channel now has no head.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChannelHeadStatus' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '422':
+          description: confirmation_mismatch — confirm is not the slug.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
   /v1/signing-keys/{signingKeyId}/revoke:
     parameters: [{ $ref: '#/components/parameters/SigningKeyId' }]
     post:

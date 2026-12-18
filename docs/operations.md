@@ -238,9 +238,10 @@ valid signed head. Set it up in this order (the migration path of ADR 0021):
    key if you can avoid it.
 2. Sign the first head of each channel that builds will pin:
    `shipmap head sign --app <appId> --channel stable --key freshness.key
---release-key <release public key>`. The CLI re-verifies every listed
-   manifest with the release public key you give it; it never signs what the
-   server reports.
+--release-key <release public key> --state heads.json --first-head`. The CLI
+   re-verifies every listed manifest with the release public key you give
+   it; it never signs what the server reports. Keep `heads.json` (the signer
+   state) in a CI cache or artifact that every signing job shares.
 3. Schedule the refresh job (below) and subscribe the CI to the
    `channel_head.refresh_needed` webhook so promotions, withdrawals and
    revocations are signed promptly.
@@ -257,15 +258,21 @@ and refuses less than 2 days):
 
 ```bash
 shipmap head refresh --app <appId> --channel stable --key freshness.key \
-  --release-key <release public key> --expires-in 14d --refresh-interval 7d
+  --release-key <release public key> --expires-in 14d --refresh-interval 7d \
+  --state heads.json
 ```
 
 `refresh` re-signs the previous head with a higher sequence and a new
-expiry, drops releases the server no longer permits (revoked or withdrawn)
-and adds verified releases newer than the previous maximum. Anything else
-(re-adding an older release) is refused with a printed diff unless a person
-runs it with `--allow-changes`. A refusal in the cron is a signal to look,
-not to add the flag to the job.
+expiry and drops releases the server no longer permits (revoked or
+withdrawn). It adds nothing on its own: releases the server lists but the
+head does not are printed (`? … pass --add <id>`) and left out. After
+promoting a release to a channel, add it deliberately:
+`shipmap head refresh … --add <releaseId>` (`release publish --sign-head`
+does this for the release it publishes). It refuses (exit 3) when the
+server shows an older head than the signer state records, a different one
+at the same sequence, or none: that is a server trying to make the job sign
+an old set again. A refusal in the cron is a signal to look, not to add
+flags to the job.
 
 ### A channel head expired or is about to
 
@@ -282,6 +289,26 @@ channel until a new head is stored; nothing unsafe is installed.
    pins it: installations on enforcing builds cannot receive that build
    through the updater once their head has expired and need a manual
    download. This is the main operational risk of `Enforce`.
+
+### A channel's head sequence is jammed
+
+If a head was stored with a sequence that leaves no room (for example a
+stolen freshness key signed one at 9007199254740991, or a mistaken
+`--sequence`), the server refuses every later head for that channel. An
+owner or admin resets it:
+
+```bash
+curl -X POST -H "authorization: Bearer <owner access token>" \
+  "https://updates.example.com/v1/applications/<appId>/channels/stable/head/reset-sequence?confirm=stable"
+```
+
+This removes the channel's stored heads (their audit entries stay) and lets
+the next head use any sequence; it is audited as
+`channel_head.sequence_reset`. Until a new head is stored, `enforce` offers
+nothing in the channel. Then sign a new head with
+`shipmap head sign … --sequence 1` and replace the signer state entry (the
+`--sequence` run does). Installations keep their own floor until they get a
+build pinning a different freshness key set, as for a stolen key.
 
 ### Rotating a freshness key
 

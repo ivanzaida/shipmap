@@ -60,6 +60,7 @@ export const ACTIONS: Record<string, { action: string; label: string }[]> = {
   channel: [
     { action: 'channel.created', label: 'Created' },
     { action: 'channel.updated', label: 'Changed' },
+    { action: 'channel_head.sequence_reset', label: 'Head sequence reset' },
   ],
   channel_head: [{ action: 'channel_head.published', label: 'Signed head published' }],
   installation: [
@@ -376,6 +377,8 @@ export function describe(
       const count = num(d.releaseCount);
       return `Published signed head #${num(d.sequence) ?? '?'} of ${text(d.channel) ?? channel(d.channelId)}, listing ${count ?? '?'} release${count === 1 ? '' : 's'}, valid until ${text(d.expiresAt) ? formatDay(text(d.expiresAt) ?? '') : '?'}`;
     },
+    'channel_head.sequence_reset': () =>
+      `Reset the signed head sequence of ${text(d.channel) ?? '?'} (was #${num(d.previousSequence) ?? '?'}, removed ${num(d.removedHeads) ?? '?'} head${num(d.removedHeads) === 1 ? '' : 's'})`,
     'signing_key.revoked': () => `Revoked signing key ${text(d.keyId)?.slice(0, 8) ?? '?'}…`,
     'webhook.created': () => `Added a webhook to ${text(d.host) ?? '?'}`,
     'webhook.updated': () => `Changed the webhook to ${text(after.host) ?? '?'}${changes}`,

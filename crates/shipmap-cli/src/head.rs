@@ -4,23 +4,32 @@
 //! public key the publisher supplies, digests are computed locally, and the
 //! sequence comes from the current head verified with the publisher's own
 //! freshness key.
+//!
+//! The server cannot steer the signer backwards: a local signer state records
+//! the last head this signer stored per channel, and a head the server shows
+//! that is older, different at the same sequence, or missing is refused. An
+//! unattended refresh only keeps and removes releases; adding one is an
+//! explicit `--add` (or `--allow-changes`), because channel membership is not
+//! signed and a compromised server could otherwise list another channel's
+//! build.
 
 use crate::api::Api;
 use crate::error::CliError;
 use crate::keys::PublisherKey;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use semver::Version;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use shipmap_updater::head::{
-    canonical_head_bytes, format_rfc3339, parse_head, verify_head_signatures, HeadEnvelope,
-    HeadRelease, HeadSignature, HeadV1, WireHeadEnvelope, HEAD_MAX_VALIDITY_SECONDS,
+    canonical_head_bytes, format_rfc3339, parse_head, parse_rfc3339, verify_head_signatures,
+    HeadEnvelope, HeadRelease, HeadSignature, HeadV1, WireHeadEnvelope, HEAD_MAX_VALIDITY_SECONDS,
     HEAD_SCHEMA_V1,
 };
 use shipmap_updater::manifest::{parse_manifest, verify_manifest};
 use shipmap_updater::TrustedKey;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 /// The CLI refuses heads valid for less than this.
 pub const MIN_VALIDITY_SECONDS: u64 = 2 * 86_400;
@@ -126,22 +135,39 @@ pub struct RefreshPlan {
     /// Previous releases the server no longer permits (revoked or withdrawn).
     /// Removing a release can only deny an offer, never enable one.
     pub removed: Vec<HeadRelease>,
-    /// Permitted releases newer than everything the previous head listed.
+    /// Releases the publisher asked to add (`--add`, or every permitted one
+    /// with `--allow-changes`).
     pub added: Vec<ListedRelease>,
-    /// Permitted releases that need `--allow-changes`: not newer than the
-    /// previous maximum (re-listing an older release), or any addition when
-    /// the previous head listed nothing.
-    pub refused: Vec<ListedRelease>,
+    /// Releases the server lists that nobody asked to add: left out, which
+    /// can only narrow what is offered.
+    pub skipped: Vec<ListedRelease>,
+    /// Releases asked for with `--add` that the server does not permit in
+    /// the channel (or that it no longer permits): the refresh is refused.
+    pub unavailable: Vec<String>,
 }
 
-fn version(text: &str) -> Option<Version> {
-    Version::parse(text).ok()
+/// Which releases a refresh may add.
+#[derive(Debug, Clone, Copy)]
+pub enum Additions<'a> {
+    /// Only these release IDs.
+    Only(&'a [String]),
+    /// Everything the server lists (`--allow-changes`, after review).
+    All,
 }
 
-/// Plans a cron-safe refresh from the previous head (verified with the
-/// publisher's key) and the server's draft. Only removals the server asks
-/// for and strictly newer additions are automatic.
-pub fn plan_refresh(previous: &HeadV1, draft: &Draft) -> RefreshPlan {
+impl Additions<'_> {
+    fn allows(&self, release_id: &str) -> bool {
+        match self {
+            Self::Only(ids) => ids.iter().any(|id| id == release_id),
+            Self::All => true,
+        }
+    }
+}
+
+/// Plans a refresh from the previous head (verified with the publisher's
+/// key) and the server's draft. Removals the server reports are automatic
+/// (they only narrow); additions happen only when asked for.
+pub fn plan_refresh(previous: &HeadV1, draft: &Draft, additions: Additions<'_>) -> RefreshPlan {
     let not_permitted = |release: &HeadRelease| {
         draft.previous.as_ref().is_some_and(|previous| {
             previous
@@ -158,11 +184,6 @@ pub fn plan_refresh(previous: &HeadV1, draft: &Draft) -> RefreshPlan {
             plan.kept.push(release.clone());
         }
     }
-    let maximum = previous
-        .releases
-        .iter()
-        .filter_map(|release| version(&release.version))
-        .max_by(|a, b| a.cmp_precedence(b));
     for candidate in &draft.releases {
         if previous
             .releases
@@ -171,16 +192,19 @@ pub fn plan_refresh(previous: &HeadV1, draft: &Draft) -> RefreshPlan {
         {
             continue;
         }
-        let newer = match (&maximum, version(&candidate.version)) {
-            (Some(maximum), Some(candidate)) => {
-                candidate.cmp_precedence(maximum) == std::cmp::Ordering::Greater
-            }
-            _ => false,
-        };
-        if newer {
+        if additions.allows(&candidate.release_id) {
             plan.added.push(candidate.clone());
         } else {
-            plan.refused.push(candidate.clone());
+            plan.skipped.push(candidate.clone());
+        }
+    }
+    if let Additions::Only(ids) = additions {
+        for id in ids {
+            let listed = plan.kept.iter().any(|release| &release.release_id == id)
+                || plan.added.iter().any(|release| &release.release_id == id);
+            if !listed && !plan.unavailable.contains(id) {
+                plan.unavailable.push(id.clone());
+            }
         }
     }
     plan
@@ -195,10 +219,15 @@ pub fn describe_plan(plan: &RefreshPlan) -> String {
     for release in &plan.added {
         lines.push(format!("+ {} ({})", release.version, release.release_id));
     }
-    for release in &plan.refused {
+    for release in &plan.skipped {
         lines.push(format!(
-            "! {} ({}) needs --allow-changes",
-            release.version, release.release_id
+            "? {} ({}) is permitted by the server but not added; review it and pass --add {}",
+            release.version, release.release_id, release.release_id
+        ));
+    }
+    for id in &plan.unavailable {
+        lines.push(format!(
+            "! {id} cannot be added: the server does not permit it here"
         ));
     }
     if lines.is_empty() {
@@ -247,6 +276,166 @@ fn channel_path(app: &str, channel: &str) -> String {
     format!("/v1/applications/{app}/channels/{channel}")
 }
 
+/// The server's current head, verified with the publisher's freshness key.
+#[derive(Debug, Clone)]
+pub struct CurrentHead {
+    pub head: HeadV1,
+    /// SHA-256 of the signed document bytes.
+    pub digest: String,
+}
+
+/// The last head this signer stored for a channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SignedRecord {
+    pub sequence: u64,
+    pub document_sha256: String,
+    pub expires_at: String,
+}
+
+const STATE_SCHEMA: &str = "shipmap.head-signer-state.v1";
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StateFile {
+    schema: String,
+    channels: BTreeMap<String, SignedRecord>,
+}
+
+/// The signer's own memory of what it signed (`--state`), so a server cannot
+/// present an older head to sign on from. Share one file between every job
+/// that signs heads for the same channels (for example a CI cache); a job
+/// with an older file is only protected up to what it last saw.
+#[derive(Debug)]
+pub struct SignerState {
+    path: PathBuf,
+    channels: BTreeMap<String, SignedRecord>,
+}
+
+fn state_key(app: &str, channel: &str) -> String {
+    format!("{app}/{channel}")
+}
+
+impl SignerState {
+    /// Loads the file, or starts empty when it does not exist yet.
+    pub fn load(path: &Path) -> Result<Self, CliError> {
+        let channels = match std::fs::read(path) {
+            Ok(bytes) => {
+                let file: StateFile = serde_json::from_slice(&bytes).map_err(|error| {
+                    CliError::Local(format!(
+                        "the signer state {} is not valid: {error}",
+                        path.display()
+                    ))
+                })?;
+                if file.schema != STATE_SCHEMA {
+                    return Err(CliError::Local(format!(
+                        "the signer state {} has an unknown schema",
+                        path.display()
+                    )));
+                }
+                file.channels
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(error) => {
+                return Err(CliError::Local(format!(
+                    "cannot read the signer state {}: {error}",
+                    path.display()
+                )))
+            }
+        };
+        Ok(Self {
+            path: path.to_owned(),
+            channels,
+        })
+    }
+
+    pub fn get(&self, app: &str, channel: &str) -> Option<&SignedRecord> {
+        self.channels.get(&state_key(app, channel))
+    }
+
+    /// Records a stored head and writes the file (replacing it whole).
+    pub fn record(
+        &mut self,
+        app: &str,
+        channel: &str,
+        record: SignedRecord,
+    ) -> Result<(), CliError> {
+        self.channels.insert(state_key(app, channel), record);
+        let file = StateFile {
+            schema: STATE_SCHEMA.to_owned(),
+            channels: self.channels.clone(),
+        };
+        let bytes = serde_json::to_vec_pretty(&file)
+            .map_err(|error| CliError::Local(format!("cannot encode the signer state: {error}")))?;
+        let mut temporary = self.path.clone().into_os_string();
+        temporary.push(".tmp");
+        let temporary = PathBuf::from(temporary);
+        std::fs::write(&temporary, bytes)
+            .and_then(|()| std::fs::rename(&temporary, &self.path))
+            .map_err(|error| {
+                CliError::Local(format!(
+                    "the head was stored, but the signer state {} could not be written: {error}",
+                    self.path.display()
+                ))
+            })
+    }
+}
+
+/// Decides whether to sign on from the head the server shows, given what
+/// this signer last stored. `None` from the server means "no head".
+///
+/// - With a record: the server's head must exist and be at least as new, and
+///   identical at the same sequence (a newer one verified with the
+///   publisher's key was signed by another job of the publisher).
+/// - Without a record (first use of the state): an expired head is refused
+///   unless `accept_current`, since a stale head is what a server replaying
+///   history would show.
+pub fn check_current(
+    record: Option<&SignedRecord>,
+    current: Option<&CurrentHead>,
+    now: u64,
+    accept_current: bool,
+) -> Result<(), CliError> {
+    match (record, current) {
+        (Some(record), None) => Err(refused(format!(
+            "the server shows no head, but this signer stored #{}; refusing to start over",
+            record.sequence
+        ))),
+        (Some(record), Some(current)) if current.head.sequence < record.sequence => {
+            Err(refused(format!(
+                "the server shows head #{} but this signer stored #{}: an older head is being replayed",
+                current.head.sequence, record.sequence
+            )))
+        }
+        (Some(record), Some(current))
+            if current.head.sequence == record.sequence
+                && current.digest != record.document_sha256 =>
+        {
+            Err(refused(format!(
+                "the server's head #{} differs from the one this signer stored",
+                record.sequence
+            )))
+        }
+        (Some(_), Some(_)) | (None, None) => Ok(()),
+        (None, Some(current)) => {
+            let expired = parse_rfc3339(&current.head.expires_at).is_none_or(|at| at <= now);
+            if expired && !accept_current {
+                Err(refused(format!(
+                    "the server's current head #{} has expired and this signer has no record of \
+                     the channel; check it is really the latest and pass --accept-current-head",
+                    current.head.sequence
+                )))
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+pub fn now() -> u64 {
+    now_unix()
+}
+
 /// The channel's head status and its current head, which must verify with
 /// one of the publisher's own freshness keys.
 pub async fn current_head(
@@ -254,7 +443,7 @@ pub async fn current_head(
     app: &str,
     channel: &str,
     signers: &Signers,
-) -> Result<(Value, Option<HeadV1>), CliError> {
+) -> Result<(Value, Option<CurrentHead>), CliError> {
     let status = api
         .get(&format!("{}/head", channel_path(app, channel)))
         .await?;
@@ -279,7 +468,8 @@ pub async fn current_head(
             "the current head names another application or channel",
         ));
     }
-    Ok((status, Some(head)))
+    let digest = sha256_hex(&envelope.document);
+    Ok((status, Some(CurrentHead { head, digest })))
 }
 
 /// Fetches a release's signed manifest, verifies it with one of the given
@@ -374,10 +564,12 @@ pub struct Signing<'a> {
     pub releases: Vec<HeadRelease>,
 }
 
-/// Builds the canonical head, signs it with every signer and uploads it.
+/// Builds the canonical head, signs it with every signer, uploads it and
+/// records it in the signer state.
 pub async fn sign_and_put(
     api: &Api,
     signers: &Signers,
+    state: &mut SignerState,
     signing: Signing<'_>,
 ) -> Result<Value, CliError> {
     let issued = now_unix();
@@ -404,13 +596,24 @@ pub async fn sign_and_put(
         document,
     };
     let wire = envelope.to_wire();
+    let digest = sha256_hex(&envelope.document);
     let stored = api
         .put(
             &format!("{}/head", channel_path(signing.app, signing.channel)),
             &json!({ "document": wire.document, "signatures": wire.signatures }),
         )
         .await?;
+    state.record(
+        signing.app,
+        signing.channel,
+        SignedRecord {
+            sequence: head.sequence,
+            document_sha256: digest.clone(),
+            expires_at: head.expires_at.clone(),
+        },
+    )?;
     Ok(json!({
+        "documentSha256": digest,
         "sequence": head.sequence,
         "issuedAt": head.issued_at,
         "expiresAt": head.expires_at,
@@ -494,7 +697,7 @@ mod tests {
     }
 
     #[test]
-    fn refresh_keeps_removes_and_adds_only_newer_releases() {
+    fn refresh_keeps_and_removes_but_adds_only_what_was_asked_for() {
         let (one, two, three, four) = (
             release(1, "1.0.0"),
             release(2, "2.0.0"),
@@ -502,33 +705,125 @@ mod tests {
             release(4, "1.5.0"),
         );
         let previous = head(vec![one.clone(), two.clone()]);
+        let none: &[String] = &[];
 
         // Nothing changed.
-        let plan = plan_refresh(&previous, &draft(vec![&one, &two], &[]));
+        let plan = plan_refresh(
+            &previous,
+            &draft(vec![&one, &two], &[]),
+            Additions::Only(none),
+        );
         assert_eq!(plan.kept, vec![one.clone(), two.clone()]);
-        assert!(plan.added.is_empty() && plan.removed.is_empty() && plan.refused.is_empty());
+        assert!(plan.added.is_empty() && plan.removed.is_empty() && plan.skipped.is_empty());
 
-        // 2.0.0 revoked, 3.0.0 promoted: both automatic.
-        let plan = plan_refresh(&previous, &draft(vec![&one, &three], &[&two]));
+        // 2.0.0 revoked: removed by itself. A newer 3.0.0 the server lists
+        // (perhaps another channel's build) is not added unasked.
+        let plan = plan_refresh(
+            &previous,
+            &draft(vec![&one, &three], &[&two]),
+            Additions::Only(none),
+        );
         assert_eq!(plan.kept, vec![one.clone()]);
         assert_eq!(plan.removed, vec![two.clone()]);
-        assert_eq!(plan.added, vec![ListedRelease::from(&three)]);
-        assert!(plan.refused.is_empty());
+        assert!(plan.added.is_empty());
+        assert_eq!(plan.skipped, vec![ListedRelease::from(&three)]);
+        assert!(describe_plan(&plan).contains("--add"));
 
-        // A server re-listing an older release needs --allow-changes.
-        let plan = plan_refresh(&previous, &draft(vec![&one, &two, &four], &[]));
-        assert_eq!(plan.refused, vec![ListedRelease::from(&four)]);
-        assert!(describe_plan(&plan).contains("needs --allow-changes"));
+        // Asked for by ID: added, whatever its version.
+        let asked = [four.release_id.clone()];
+        let plan = plan_refresh(
+            &previous,
+            &draft(vec![&one, &two, &three, &four], &[]),
+            Additions::Only(&asked),
+        );
+        assert_eq!(plan.added, vec![ListedRelease::from(&four)]);
+        assert_eq!(plan.skipped, vec![ListedRelease::from(&three)]);
+        assert!(plan.unavailable.is_empty());
+
+        // Asked for but not permitted by the server: unavailable.
+        let plan = plan_refresh(
+            &previous,
+            &draft(vec![&one, &two], &[]),
+            Additions::Only(&asked),
+        );
+        assert_eq!(plan.unavailable, vec![four.release_id.clone()]);
+
+        // --allow-changes adds everything listed.
+        let plan = plan_refresh(
+            &previous,
+            &draft(vec![&one, &two, &three, &four], &[]),
+            Additions::All,
+        );
+        assert_eq!(plan.added.len(), 2);
 
         // Dropping a release the server still permits never happens by itself.
-        let plan = plan_refresh(&previous, &draft(vec![&one], &[]));
+        let plan = plan_refresh(&previous, &draft(vec![&one], &[]), Additions::Only(none));
         assert_eq!(plan.kept, vec![one.clone(), two.clone()]);
     }
 
+    fn current(sequence: u64, digest: &str, expires_at: &str) -> CurrentHead {
+        let mut head = head(vec![]);
+        head.sequence = sequence;
+        head.expires_at = expires_at.into();
+        CurrentHead {
+            head,
+            digest: digest.into(),
+        }
+    }
+
+    fn record(sequence: u64, digest: &str) -> SignedRecord {
+        SignedRecord {
+            sequence,
+            document_sha256: digest.into(),
+            expires_at: "2027-01-01T00:00:00Z".into(),
+        }
+    }
+
     #[test]
-    fn refresh_of_an_empty_head_needs_explicit_changes() {
-        let plan = plan_refresh(&head(vec![]), &draft(vec![&release(1, "1.0.0")], &[]));
-        assert!(plan.added.is_empty());
-        assert_eq!(plan.refused.len(), 1);
+    fn refuses_to_sign_on_from_an_older_different_or_hidden_head() {
+        let now = parse_rfc3339("2026-12-20T00:00:00Z").expect("now");
+        let live = "2027-01-01T00:00:00Z";
+        let stored = record(7, "aa");
+        // The head this signer stored, or a newer one the publisher's key signed.
+        assert!(check_current(Some(&stored), Some(&current(7, "aa", live)), now, false).is_ok());
+        assert!(check_current(Some(&stored), Some(&current(9, "bb", live)), now, false).is_ok());
+        // Replayed older head, equivocation, hidden head: refused, even when
+        // told to accept the current head.
+        for (shown, accept) in [
+            (Some(current(6, "cc", live)), false),
+            (Some(current(6, "cc", live)), true),
+            (Some(current(7, "bb", live)), true),
+            (None, true),
+        ] {
+            assert!(matches!(
+                check_current(Some(&stored), shown.as_ref(), now, accept),
+                Err(CliError::Refused(_))
+            ));
+        }
+        // No record yet: a live head is trusted, an expired one only on request.
+        let expired = current(3, "dd", "2026-12-01T00:00:00Z");
+        assert!(check_current(None, Some(&current(3, "dd", live)), now, false).is_ok());
+        assert!(check_current(None, Some(&expired), now, false).is_err());
+        assert!(check_current(None, Some(&expired), now, true).is_ok());
+        assert!(check_current(None, None, now, false).is_ok());
+    }
+
+    #[test]
+    fn keeps_the_signer_state_across_runs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("heads.json");
+        let mut state = SignerState::load(&path).expect("empty");
+        assert!(state.get("app", "stable").is_none());
+        state
+            .record("app", "stable", record(4, "ab"))
+            .expect("write");
+        state.record("app", "beta", record(1, "cd")).expect("write");
+        let reloaded = SignerState::load(&path).expect("reload");
+        assert_eq!(reloaded.get("app", "stable"), Some(&record(4, "ab")));
+        assert_eq!(reloaded.get("app", "beta"), Some(&record(1, "cd")));
+        std::fs::write(&path, b"{\"schema\":\"other\",\"channels\":{}}").expect("write");
+        assert!(SignerState::load(&path).is_err());
+        std::fs::write(&path, b"not json").expect("write");
+        assert!(SignerState::load(&path).is_err());
     }
 }

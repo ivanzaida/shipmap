@@ -192,6 +192,18 @@ channel head (`shipmap.head.v1`):
   manifest digest. A compromised server can no longer offer another
   channel's release, a release the publisher dropped from the channel
   (revoked or withdrawn) or a release missing from the head.
+- The publisher's signing job cannot be steered backwards: the CLI keeps a
+  signer state and refuses a current head older than (or different from)
+  the one it last stored, or a missing one; a first head and every addition
+  are explicit (`--first-head`, `--add`). Residual: removals rely on the
+  server reporting them, so a server compromised before a revocation can
+  keep a revoked release in automatically refreshed heads by not marking it;
+  jobs that do not share the state file are protected only up to what each
+  last stored.
+- The server keeps the highest accepted sequence per application and channel
+  name, also across deleting and recreating the channel; an owner or admin
+  can reset it (audited) after a jam. In `enforce` it offers nothing from an
+  expired head.
 - It expires (at most 90 days, CLI default 14) and carries a monotonic
   `sequence`. Replaying an older head is rejected; an equal sequence with
   different bytes (equivocation) too; a freeze is bounded by the validity of

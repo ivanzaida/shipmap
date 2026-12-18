@@ -254,6 +254,39 @@ from this branch. On Windows the SIGTERM test makes the worker raise SIGTERM on
 itself (Windows cannot deliver it to another process); the real signal path
 runs only on Linux, in CI.
 
+## Completed after M6: fixes from the ADR 0021 review (2026-12-18)
+
+An independent read-only review of the signed channel heads found the client
+and the routes sound, and the CLI signing side steerable by a compromised
+server. Fixed (ADR 0021, deviation 12):
+
+- **CLI signer state (high).** `head sign`, `head refresh` and `release
+publish --sign-head` keep a state file of the last head each signer stored
+  per channel and refuse a server head that is older, different at the same
+  sequence or missing; without a record an expired head needs
+  `--accept-current-head`. A channel's first head needs `--first-head`
+  (`publish --sign-head` then lists only the published release).
+- **Explicit additions (medium).** `refresh` adds only `--add` releases (or
+  all with `--allow-changes`) and reports the rest; `publish --sign-head`
+  adds only its release.
+- **Server sequence (low).** `channel_head_sequences` (migration
+  `AddChannelHeadSequences1798500000000`) keeps the highest accepted sequence
+  per application and slug across channel deletion;
+  `POST …/channels/{slug}/head/reset-sequence?confirm=<slug>` (owners and
+  admins, audited) recovers a jammed one.
+- **Expired heads (low).** In `enforce` the server offers nothing from an
+  expired head.
+- Tests: CLI unit tests (replayed, different and hidden heads; expired head
+  without a record; additions only as asked; state file round trip), three
+  new `m21` integration tests (expired head in enforce, sequence kept across
+  recreating a channel, reset permissions/confirmation/audit) and the reset
+  route in the cross-tenant probes, and the `m21` end-to-end suite (the CLI
+  refuses to sign on from a replayed older head and from an expired head
+  without a record). Disabling each fix fails its test.
+- Not changed (recorded as residual): removals rely on the server reporting
+  them; an offer held in memory is not re-checked against the head's expiry
+  before download; the dashboard has no reset button (API only).
+
 ## Completed after M6: abuse limits from the security review (2026-12-18)
 
 - Activation and password-reset completion: `LOGIN_RATE_LIMIT_ATTEMPTS` × 10
