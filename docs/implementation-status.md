@@ -1,6 +1,6 @@
 # Implementation status
 
-Last updated: 2026-12-17
+Last updated: 2026-12-18
 
 ## Current milestone
 
@@ -10,6 +10,51 @@ are implemented.**
 Everything passes against real PostgreSQL and RustFS; the automatic rollout
 path was additionally exercised end to end with the real worker and checked
 in a browser. Remaining gaps are listed under "Not verified / known gaps".
+
+## Completed after M6: CI end-to-end and worker lifecycle
+
+- **Rust end-to-end suite in CI**: `.github/workflows/ci.yml` has a fourth job,
+  "Rust end-to-end", with its own PostgreSQL and RustFS services, a stable Rust
+  toolchain and `Swatinem/rust-cache`. It builds the packages, prebuilds the
+  `shipmap` CLI and the SDK's `e2e_update` example (so the suite's own
+  `cargo build` stays inside its per-command timeout) and runs
+  `TEST_RUST_E2E=1 npm test -w @shipmap/api -- m4.e2e`. The Node, Rust and
+  Compose jobs are unchanged.
+- **Worker lifecycle integration tests** (`apps/worker/src/worker.integration.test.ts`,
+  run with `TEST_DATABASE_URL` and `TEST_REDIS_URL`, so also in the CI Node
+  job): the worker module starts against real PostgreSQL and Redis; Redis and
+  database outages are simulated through a local TCP proxy, never by stopping
+  the shared servers; shutdown is checked through `app.close()` and through
+  SIGTERM on the compiled worker, plus a startup failure that must exit with
+  code 1.
+- **Fixes found by those tests**:
+  - Nest calls every `onApplicationShutdown` hook at once, so `WorkerRuntime`
+    destroyed the database pool under a job run still in flight. Jobs now stop
+    their timers in `beforeApplicationShutdown` and wait for runs in flight
+    (`JobSchedule`); stopped jobs refuse new runs.
+  - The Redis client had no `error` listener, hence the
+    `[ioredis] Unhandled error event` line on every reconnect attempt. The
+    worker now logs one warning per outage and one line when Redis is back
+    (`watchRedisConnection`), with the error code only.
+  - Shutdown during a Redis outage sent `QUIT` to a client that was not
+    connected and left its reconnect timer running. The worker now
+    disconnects such a client, and waits (bounded) for a connected one to
+    end after `QUIT`.
+  - Job failure lines now carry the error code (`Error ECONNREFUSED`, a
+    PostgreSQL SQLSTATE) besides the name; never the message.
+
+## CI end-to-end and worker lifecycle verification performed
+
+| Command / check                                                                                                                                                                                                  | Result                                                                                                                                                                                                                                      |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cargo build -p shipmap-cli -p shipmap-sdk --bin shipmap --example e2e_update`, then `TEST_RUST_E2E=1 npm test -w @shipmap/api -- m4.e2e` against a scratch database and bucket (the CI job's steps, on Windows) | Passed: 4 tests                                                                                                                                                                                                                             |
+| Worker lifecycle suite against real PostgreSQL and Redis (Windows)                                                                                                                                               | Passed: 8 tests, twice in a row; with either fix reverted the matching test fails                                                                                                                                                           |
+| Full AGENTS.md list with the scratch env (`TEST_DATABASE_URL`, `TEST_S3_*`, `TEST_REDIS_URL`, `TEST_SMTP_URL`, `TEST_MAILPIT_URL`, `TEST_RUST_E2E=1`)                                                            | Passed: lint, format, typecheck, build, `npm test` 478 tests (contracts 9, domain 217, database 43, API 176 incl. 4 M4 end-to-end, worker 33 incl. 8 lifecycle), `cargo fmt`, `cargo clippy -D warnings`, `cargo test --workspace` 51 tests |
+
+The workflow itself runs only on GitHub after a push; it was not run there
+from this branch. On Windows the SIGTERM test makes the worker raise SIGTERM on
+itself (Windows cannot deliver it to another process); the real signal path
+runs only on Linux, in CI.
 
 ## Completed after M6: macOS updater adapters (ADR 0013)
 
@@ -939,7 +984,9 @@ Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
 
 - The GitHub Actions workflow has not run on GitHub (the repository has no
   remote yet). Its RustFS and Redis service containers were only emulated
-  locally; the Rust end-to-end suite (`TEST_RUST_E2E=1`) is not enabled there.
+  locally. The "Rust end-to-end" job (`TEST_RUST_E2E=1`) and the worker
+  lifecycle suite in the Node job have not run on GitHub yet; locally both
+  pass on Windows.
 - The Windows MSI adapter has not been run against a real Windows Installer
   in automated tests (its command line and pre-install re-verification are
   tested). The macOS adapters have not been run on a Mac: the bundle swap
@@ -948,8 +995,10 @@ Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
 - Email was delivered only to Mailpit, never through a real provider over TLS;
   the health-gate pause alert was not exercised end to end (its template and
   fan-out are tested).
-- The worker ran as a long-running process only in the local demo stack; its
-  connection lifecycle (reconnects, shutdown) is not integration-tested.
+- The worker's connection lifecycle (start, Redis and database outages,
+  shutdown, SIGTERM) is integration-tested against real PostgreSQL and Redis
+  through a TCP proxy; a real server restart or a network partition that
+  drops packets (instead of refusing connections) was not exercised.
 - The backup drill runs against the local Compose stack, not a production
   backup system.
 - The dashboard has no automated UI tests; it is checked by hand in a browser.

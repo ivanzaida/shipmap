@@ -2,8 +2,8 @@ import {
   Inject,
   Injectable,
   Logger,
+  type BeforeApplicationShutdown,
   type OnApplicationBootstrap,
-  type OnApplicationShutdown,
 } from '@nestjs/common';
 import {
   deliverDueWebhooks,
@@ -13,6 +13,8 @@ import {
 } from '@shipmap/database';
 import type { DataSource } from 'typeorm';
 import type { WorkerEnv } from './config/env';
+import { errorLabel } from './error-label';
+import { JobSchedule } from './job-schedule';
 import { DATA_SOURCE, WORKER_CONFIG } from './providers';
 import { createWebhookSender } from './webhook-sender';
 
@@ -25,9 +27,9 @@ const PURGE_INTERVAL_MS = 60 * 60_000;
  * delivery leases).
  */
 @Injectable()
-export class WebhookDeliveryJob implements OnApplicationBootstrap, OnApplicationShutdown {
+export class WebhookDeliveryJob implements OnApplicationBootstrap, BeforeApplicationShutdown {
   private readonly logger = new Logger(WebhookDeliveryJob.name);
-  private timers: NodeJS.Timeout[] = [];
+  private readonly schedule = new JobSchedule();
   private running = false;
   send: WebhookSender;
 
@@ -43,24 +45,21 @@ export class WebhookDeliveryJob implements OnApplicationBootstrap, OnApplication
 
   onApplicationBootstrap(): void {
     void this.runOnce();
-    const tick = setInterval(
-      () => void this.runOnce(),
-      this.config.WEBHOOK_DELIVERY_INTERVAL_SECONDS * 1000,
-    );
-    const purge = setInterval(() => void this.purge(), PURGE_INTERVAL_MS);
-    tick.unref();
-    purge.unref();
-    this.timers = [tick, purge];
+    this.schedule.every(this.config.WEBHOOK_DELIVERY_INTERVAL_SECONDS * 1000, () => this.runOnce());
+    this.schedule.every(PURGE_INTERVAL_MS, () => this.purge());
   }
 
-  onApplicationShutdown(): void {
-    for (const timer of this.timers) {
-      clearInterval(timer);
-    }
-    this.timers = [];
+  /** Stops the timers and waits for runs in flight, before connections close. */
+  beforeApplicationShutdown(): Promise<void> {
+    return this.schedule.stop();
   }
 
-  async runOnce(now: Date = new Date()): Promise<{ events: number; delivered: number } | null> {
+  /** Returns null when a previous run is still in progress, the run failed or the job stopped. */
+  runOnce(now: Date = new Date()): Promise<{ events: number; delivered: number } | null> {
+    return this.schedule.run(() => this.deliverOnce(now));
+  }
+
+  private async deliverOnce(now: Date): Promise<{ events: number; delivered: number } | null> {
     if (this.running) {
       return null;
     }
@@ -76,7 +75,7 @@ export class WebhookDeliveryJob implements OnApplicationBootstrap, OnApplication
       }
       return { events: fanned.events, delivered: run.delivered };
     } catch (error) {
-      this.logger.error(`Webhook run failed: ${error instanceof Error ? error.name : 'unknown'}`);
+      this.logger.error(`Webhook run failed: ${errorLabel(error)}`);
       return null;
     } finally {
       this.running = false;
@@ -84,6 +83,10 @@ export class WebhookDeliveryJob implements OnApplicationBootstrap, OnApplication
   }
 
   async purge(now: Date = new Date()): Promise<void> {
+    await this.schedule.run(() => this.purgeOnce(now));
+  }
+
+  private async purgeOnce(now: Date): Promise<void> {
     try {
       const removed = await purgeWebhookHistory(
         this.dataSource,
@@ -96,9 +99,7 @@ export class WebhookDeliveryJob implements OnApplicationBootstrap, OnApplication
         );
       }
     } catch (error) {
-      this.logger.error(
-        `Webhook retention failed: ${error instanceof Error ? error.name : 'unknown'}`,
-      );
+      this.logger.error(`Webhook retention failed: ${errorLabel(error)}`);
     }
   }
 }
