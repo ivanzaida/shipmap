@@ -48,9 +48,10 @@ and re-hash the file immediately before launching the installer.
   checks for one installation and is not a human identity or a trusted-device
   proof (HANDOVER §5), cross-platform keychain integration would add native
   dependencies to every host application, and an attacker who can read the
-  application's private data directory can already tamper with the
   application. OS credential storage remains a possible later addition behind
-  the same state interface.
+  the same state interface. It was added in ADR 0017 as the opt-in
+  `os-credential-store` feature of `shipmap-sdk`. Without that feature the
+  credential stays in this file.
 - `ShipmapClient::initialize` only reads and writes this file; it performs no
   network I/O. A pending attempt is resolved there: if the running version is
   at least the attempt's target, the update succeeded and the highest

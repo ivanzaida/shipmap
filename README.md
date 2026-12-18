@@ -362,7 +362,13 @@ cargo test --workspace
   is synchronous (blocking with timeouts): call it from a background thread,
   or from `spawn_blocking` in an async application — never directly inside an
   async task. No async runtime is required. Pin the publisher's public key in
-  the application; never take keys from the server.
+  the application; never take keys from the server. The installation
+  credential is kept in `shipmap-state.json` in the data directory. With the
+  opt-in feature `os-credential-store` it goes to Windows Credential Manager,
+  the macOS Keychain or the Linux Secret Service instead, and an existing file
+  credential moves there on first use. If the store fails, the credential
+  stays in the file. `ShipmapClient::credential_storage()` reports where it
+  is, so the host can log a fallback (ADR 0017).
 - `shipmap-updater` — offer verification, bounded verified downloads and the
   installer adapters: Windows MSI (ADR 0010), and on macOS a signed `.app`
   bundle in a `zip` or `app-tar-gz` (replaced after the application exits,

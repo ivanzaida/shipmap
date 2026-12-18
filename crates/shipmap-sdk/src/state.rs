@@ -75,7 +75,8 @@ pub struct CompletedAttempt {
 pub struct SdkState {
     pub installation_id: Option<String>,
     /// Installation credential (`smi_…`). The file is app-scoped and, on Unix,
-    /// readable only by the owner.
+    /// readable only by the owner. With the `os-credential-store` feature it
+    /// is held here only in memory once the OS store has it (ADR 0017).
     pub credential: Option<String>,
     /// Highest version this installation ever confirmed running.
     pub highest_installed_version: Option<String>,
@@ -86,6 +87,10 @@ pub struct SdkState {
     pub active_attempt: Option<ActiveAttempt>,
     #[serde(default)]
     pub report_queue: Vec<QueuedReport>,
+    /// The OS credential store holds `credential`, so `save` leaves it out of
+    /// the file. Never serialized: a loaded file starts with `false`.
+    #[serde(skip)]
+    pub credential_in_os_store: bool,
 }
 
 impl SdkState {
@@ -119,9 +124,17 @@ pub fn load(data_dir: &Path) -> Result<SdkState, SdkError> {
     }
 }
 
-/// Writes the state atomically (temporary file, fsync, rename).
+/// Writes the state atomically (temporary file, fsync, rename). A credential
+/// the OS store holds is left out of the file.
 pub fn save(data_dir: &Path, state: &SdkState) -> Result<(), SdkError> {
-    let bytes = serde_json::to_vec_pretty(state).map_err(|e| SdkError::State(e.to_string()))?;
+    let bytes = if state.credential_in_os_store && state.credential.is_some() {
+        let mut without_credential = state.clone();
+        without_credential.credential = None;
+        serde_json::to_vec_pretty(&without_credential)
+    } else {
+        serde_json::to_vec_pretty(state)
+    }
+    .map_err(|e| SdkError::State(e.to_string()))?;
     let temporary = data_dir.join(format!(".{STATE_FILE}.{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| -> std::io::Result<()> {
         let mut options = fs::OpenOptions::new();

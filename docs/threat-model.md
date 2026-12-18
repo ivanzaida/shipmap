@@ -136,8 +136,12 @@ publish, promote, revoke), manual rollouts and the public client protocol
   package manager reads the file after re-verification, as for MSI. The swap
   helper is a fixed `/bin/sh` script with quoted positional parameters, and
   nothing is swapped into a directory the user cannot write.
-- The installation credential is stored in an app-scoped file (ADR 0010), not
-  the OS credential store.
+- The installation credential is stored in an app-scoped file (ADR 0010)
+  unless the host enables the SDK feature `os-credential-store`. With it, the
+  credential goes to the OS credential store and the file keeps only the
+  installation ID (ADR 0017). Any store failure falls back to the file, and
+  the host can see it through `credential_storage()`. Code running as the same
+  user can usually still read the store.
 - Manifest signatures do not expire; there is no TUF-style freshness. A
   compromised server can withhold updates or replay an older still-valid
   offer, which the client rejects if it is not newer than what it runs.

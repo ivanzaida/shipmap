@@ -54,6 +54,12 @@ fn config(
     );
     config.allow_insecure_loopback = true;
     config.request_timeout = Duration::from_secs(3);
+    // Mocked flows keep the credential in the state file; the OS store has
+    // its own env-gated tests (ADR 0017).
+    #[cfg(feature = "os-credential-store")]
+    {
+        config.use_os_credential_store = false;
+    }
     config
 }
 

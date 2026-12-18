@@ -33,6 +33,12 @@ pub struct ShipmapConfig {
     /// install) to Shipmap. Set to `false` to honor a user opt-out; nothing
     /// else is ever reported (ADR 0006).
     pub report_update_attempts: bool,
+    /// Keep the installation credential in the OS credential store (Windows
+    /// Credential Manager, macOS Keychain, Linux Secret Service) instead of
+    /// the state file; failures fall back to the file (ADR 0017). Defaults
+    /// to `true` when the `os-credential-store` feature is enabled.
+    #[cfg(feature = "os-credential-store")]
+    pub use_os_credential_store: bool,
 }
 
 impl ShipmapConfig {
@@ -58,6 +64,8 @@ impl ShipmapConfig {
             download_timeout: Duration::from_secs(30 * 60),
             max_artifact_size: 4 * 1024 * 1024 * 1024,
             report_update_attempts: true,
+            #[cfg(feature = "os-credential-store")]
+            use_os_credential_store: true,
         }
     }
 }
