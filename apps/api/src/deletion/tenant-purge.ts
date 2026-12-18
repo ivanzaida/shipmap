@@ -20,6 +20,8 @@ export const APPLICATION_PURGE_TABLES = [
   'channel_releases',
   'update_attempt_reports',
   'update_attempts',
+  // Offer records (ADR 0016) reference the application with RESTRICT.
+  'update_offers',
   'installations',
   'artifacts',
   'releases',

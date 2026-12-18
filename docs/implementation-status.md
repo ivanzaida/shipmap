@@ -1232,13 +1232,15 @@ a Nest application with mocked dependency checks (HTTP status, body and
 
 ## Not verified / known gaps
 
-Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
+Reviewed against the code on 2026-12-18, after merging the parallel gap
+branches (ADRs 0014–0017, 0019, 0021); items fixed since M6 were removed.
 
 **Never run for real**
 
-- The GitHub Actions workflow has not run on GitHub (the repository has no
-  remote yet). Its RustFS and Redis service containers were only emulated
-  locally; the Rust end-to-end suite (`TEST_RUST_E2E=1`) is not enabled there.
+- GitHub Actions ran once (2026-12-17, push of `5e0a5d3`: Node, Rust and
+  Compose jobs green, the Unix-only updater tests included). The Rust
+  end-to-end suite (`TEST_RUST_E2E=1`) is not enabled there yet, and the
+  merged gap branches have not been pushed.
 - The Windows MSI adapter has not been run against a real Windows Installer
   in automated tests (its command line and pre-install re-verification are
   tested). The macOS adapters have not been run on a Mac: the bundle swap
@@ -1268,12 +1270,14 @@ Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
   sessions").
 - Deletion (ADR 0019): no soft delete or undo (restore from backup); no
   preview endpoint that counts what a deletion would remove; storage is
-  purged inside the request, not by a worker job.
+  purged inside the request, not by a worker job. No dashboard screens yet
+  (designed and approved in `design/design.pen`).
 - Rollouts: a policy cannot be edited after start (cancel and start a new
   rollout); the scheduler polls (default 60 s) instead of using delayed jobs,
   which is enough at MVP scale.
-- Installations: enrollment tokens and the registration quota have no
-  dashboard screens yet (API only, ADR 0016).
+- Installations: enrollment tokens have no dashboard screens yet (API only,
+  ADR 0016; screens designed and approved). The registration quota is an
+  instance setting with no dashboard view.
 - Telemetry: by decision (ADR 0016) the server records offers but not check
   completions (only the throttled `last_seen_at`); the funnel covers only
   offers made after the change. Metrics are computed on demand from indexed
@@ -1348,11 +1352,15 @@ None. In this development environment, builds that spawn native tools need
 
 ## Next tasks
 
-1. Post-MVP candidates: running the macOS adapters on a Mac against real
+1. In progress: instance administrator (ADR 0018), editing a running
+   rollout's policy with audit filters by application and time, and the
+   Rust end-to-end suite plus worker lifecycle tests in CI, each on its own
+   branch.
+2. Dashboard: port the approved designs for the instance administrator and
+   sessions, enrollment tokens, deletion and editing a rollout; design the
+   offer funnel on Overview and the artifact verification states on
+   Releases.
+3. Post-MVP candidates: running the macOS adapters on a Mac against real
    signed bundles, the Linux adapters against real AppImages and packages,
-   and the SDK's OS credential store on macOS and Linux; enabling the Rust
-   end-to-end suite in GitHub Actions; deciding on ADR 0021 (metadata
-   freshness: signed channel head vs full TUF).
-2. Follow-ups: user disabling, and password reset while email is off (both
-   need an instance-level administrator role, which does not exist yet);
-   dashboard screens for enrollment tokens and the offer funnel (ADR 0016).
+   and the SDK's OS credential store on macOS and Linux; deciding on ADR 0021
+   (metadata freshness: signed channel head vs full TUF).

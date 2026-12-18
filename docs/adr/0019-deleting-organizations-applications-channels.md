@@ -88,10 +88,10 @@ Otherwise, in one transaction:
 - **Incoming webhooks** of the channel are deleted (they can only pause this
   channel's rollouts; the foreign key already cascades). Their URLs stop
   working.
-- **Enrollment tokens** (added in parallel for private channels) that target
-  the channel stop working with it: their foreign key to the channel must
-  cascade, or the table must be added to the channel deletion. A test fails if
-  a table references channels with `RESTRICT` and is not handled.
+- **Enrollment tokens** (ADR 0016) that target the channel are deleted with
+  it: their foreign key to the channel cascades. Installations they enrolled
+  keep a null `enrollment_token_id`. A test fails if a table references
+  channels with `RESTRICT` and is not handled.
 - Outbound webhooks are per application and stay. Telemetry rows keep their
   rollout ids as plain historical values.
 
@@ -115,6 +115,7 @@ with the application row first so concurrent creates of children wait):
 | Rollouts and their decisions            | Including running ones; no `rollout.*` events (see §6)                     |
 | Promotions (`channel_releases`)         |                                                                            |
 | Update telemetry (reports and attempts) | ADR 0006 data is per installation and application                          |
+| Offer records (`update_offers`)         | ADR 0016; deleted explicitly (its application key is `RESTRICT`)           |
 | Installations                           | Their credentials stop working at once (`401` on the client routes)        |
 | Artifacts and releases                  | Allowed only through the purge switch below                                |
 | Signing keys                            | Public keys only; private keys never reach Shipmap (ADR 0004)              |
