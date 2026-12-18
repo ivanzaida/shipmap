@@ -224,6 +224,37 @@ and recorded per application as `storage.orphans_deleted` in the audit log. Run
 it after a backup when storage grows unexpectedly; it needs the API's
 `DATABASE_URL` and `S3_*` settings.
 
+### Deleting a channel, application or organization (ADR 0019)
+
+Deletion is immediate and final; there is no undo and no grace period.
+Owners and admins delete channels and applications, only owners delete
+organizations, and every request must echo the slug
+(`DELETE /v1/applications/{appId}?confirm=<slug>`).
+
+- **Channel:** refused for the default channel and while a rollout is
+  scheduled, running or paused. Installations move to the default channel.
+- **Application:** removes its rows in one transaction (installations and
+  their credentials stop working at once, API keys and webhooks too), then
+  deletes its objects from the bucket. The response's `storage.complete` is
+  false when some objects could not be deleted (for example the bucket was
+  unreachable); `storage:gc` removes those leftovers after its grace period,
+  so run it as above if that happens.
+- **Organization:** every application as above, then the memberships. Users
+  keep their accounts. The organization's audit log stays in `audit_logs`
+  (same `organization_id`, ending with `organization.deleted`) but nothing in
+  the dashboard shows it any more. To read it:
+  `SELECT * FROM audit_logs WHERE organization_id = '<id>' ORDER BY created_at`;
+  to remove it, `DELETE` the same rows.
+
+### An application or organization was deleted by mistake
+
+Restore from backup; there is no other way back. Restore the database
+snapshot and the `artifacts/` objects from **before** the deletion into a
+separate database and bucket, then copy what is needed back (or switch over if
+nothing else changed since). Installations that called the API after the
+deletion received `401` and keep retrying with backoff; they work again once
+their rows are back.
+
 ## Backup and restore
 
 **What to back up:** the PostgreSQL database and the `artifacts/` prefix of
@@ -241,7 +272,9 @@ every finalized artifact the database references exists.
 **Ordering and consistency:** take the database backup first and the bucket
 copy after it; objects referenced by a database snapshot always exist in a
 later bucket copy because objects are never deleted outside explicit
-garbage collection.
+garbage collection and explicit deletion of an application or organization
+(ADR 0019). To be able to undo such a deletion, keep bucket copies (or object
+versioning) at least as long as database backups.
 
 **Caveat:** restoring a database snapshot taken before the initial owner was
 bootstrapped re-enables the bootstrap command.

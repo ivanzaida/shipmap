@@ -285,6 +285,33 @@ paths:
         '400': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteOrganization
+      summary: Delete an organization with all its applications and memberships (owner only)
+      description: >-
+        Deletes every application as deleteApplication does, then every membership and
+        the organization. Users stay. The audit log stays in the database for the operator
+        but is no longer readable through the API.
+      parameters:
+        - name: confirm
+          in: query
+          required: true
+          description: The organization's slug, exactly. Deletion is immediate and final (ADR 0019).
+          schema: { type: string, minLength: 1, maxLength: 63 }
+      responses:
+        '200':
+          description: Deleted.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrganizationDeletion' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '422':
+          description: confirmation_mismatch — confirm is not the slug.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
   /v1/organizations/{orgId}/members:
     parameters: [{ $ref: '#/components/parameters/OrgId' }]
     get:
@@ -425,6 +452,34 @@ paths:
         '400': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteApplication
+      summary: Delete an application and everything it owns (owner/admin)
+      description: >-
+        Removes channels, releases, artifacts, rollouts (including running ones),
+        installations and their credentials, telemetry, signing keys, API keys, webhooks,
+        incoming webhooks and notification preferences in one transaction, then the
+        artifact objects. The audit log keeps its entries. No webhook events are sent.
+      parameters:
+        - name: confirm
+          in: query
+          required: true
+          description: The application's slug, exactly. Deletion is immediate and final (ADR 0019).
+          schema: { type: string, minLength: 1, maxLength: 63 }
+      responses:
+        '200':
+          description: Deleted. storage.complete is false when objects were left for storage:gc.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApplicationDeletion' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '422':
+          description: confirmation_mismatch — confirm is not the slug.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
   /v1/applications/{appId}/channels:
     parameters: [{ $ref: '#/components/parameters/AppId' }]
     get:
@@ -486,6 +541,39 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Channel' }
         '404': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteChannel
+      summary: Delete a channel (owner/admin)
+      description: >-
+        Its installations move to the application's default channel; its finished
+        rollouts, promotions and incoming webhooks are deleted. Releases stay.
+      parameters:
+        - name: confirm
+          in: query
+          required: true
+          description: The channel's slug, exactly. Deletion is immediate and final (ADR 0019).
+          schema: { type: string, minLength: 1, maxLength: 63 }
+      responses:
+        '200':
+          description: Deleted.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChannelDeletion' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409':
+          description: >-
+            default_channel — the application's default channel; active_rollout — a
+            scheduled, running or paused rollout on the channel.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          description: confirmation_mismatch — confirm is not the slug.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
   /v1/applications/{appId}/api-keys:
     parameters: [{ $ref: '#/components/parameters/AppId' }]
     get:
@@ -2928,6 +3016,82 @@ components:
               $ref: '#/components/schemas/DependencyStatus'
             storage:
               $ref: '#/components/schemas/DependencyStatus'
+    StoragePurgeResult:
+      type: object
+      additionalProperties: false
+      required: [objectsDeleted, bytesDeleted, objectsFailed, complete]
+      properties:
+        objectsDeleted: { type: integer, minimum: 0 }
+        bytesDeleted: { type: integer, minimum: 0 }
+        objectsFailed: { type: integer, minimum: 0 }
+        complete:
+          type: boolean
+          description: False when listing or a delete failed; storage:gc removes the leftovers.
+    ChannelDeletion:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          id,
+          slug,
+          installationsMoved,
+          movedToChannelId,
+          rolloutsDeleted,
+          promotionsDeleted,
+          incomingWebhooksDeleted,
+        ]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        installationsMoved: { type: integer, minimum: 0 }
+        movedToChannelId: { type: string, format: uuid }
+        rolloutsDeleted: { type: integer, minimum: 0 }
+        promotionsDeleted: { type: integer, minimum: 0 }
+        incomingWebhooksDeleted: { type: integer, minimum: 0 }
+    ApplicationDeletion:
+      type: object
+      additionalProperties: false
+      required: [id, slug, removed, storage]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        removed:
+          type: object
+          additionalProperties: false
+          required:
+            [
+              channels,
+              releases,
+              artifacts,
+              rollouts,
+              installations,
+              signingKeys,
+              apiKeys,
+              webhooks,
+              incomingWebhooks,
+            ]
+          properties:
+            channels: { type: integer, minimum: 0 }
+            releases: { type: integer, minimum: 0 }
+            artifacts: { type: integer, minimum: 0 }
+            rollouts: { type: integer, minimum: 0 }
+            installations: { type: integer, minimum: 0 }
+            signingKeys: { type: integer, minimum: 0 }
+            apiKeys: { type: integer, minimum: 0 }
+            webhooks: { type: integer, minimum: 0 }
+            incomingWebhooks: { type: integer, minimum: 0 }
+        storage: { $ref: '#/components/schemas/StoragePurgeResult' }
+    OrganizationDeletion:
+      type: object
+      additionalProperties: false
+      required: [id, slug, applications, membershipsRemoved]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        applications:
+          type: array
+          items: { $ref: '#/components/schemas/ApplicationDeletion' }
+        membershipsRemoved: { type: integer, minimum: 0 }
     ErrorResponse:
       type: object
       additionalProperties: false
