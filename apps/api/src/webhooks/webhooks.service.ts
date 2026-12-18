@@ -24,6 +24,7 @@ import { ApiError } from '../common/api-error';
 import { decodeCursor, toPage } from '../common/pagination';
 import { generateSecret } from '../common/secrets';
 import type { ApiEnv } from '../config/env';
+import { RATE_LIMITER, type RateLimiter } from '../auth/rate-limiter';
 import { API_CONFIG, CLOCK, DATA_SOURCE, type Clock } from '../providers';
 import { webhookUrlProblem } from './webhook-url';
 
@@ -83,6 +84,7 @@ export class WebhooksService {
     @Inject(DATA_SOURCE) private readonly dataSource: DataSource,
     @Inject(API_CONFIG) private readonly config: ApiEnv,
     @Inject(CLOCK) private readonly clock: Clock,
+    @Inject(RATE_LIMITER) private readonly rateLimiter: RateLimiter,
     private readonly access: AccessService,
     private readonly audit: AuditService,
   ) {}
@@ -241,6 +243,21 @@ export class WebhooksService {
   /** Queues a `webhook.ping` delivery; the worker sends it on its next run. */
   async ping(actor: Actor, webhookId: string): Promise<WebhookDelivery> {
     const endpoint = await this.requireEndpoint(this.dataSource.manager, actor, webhookId);
+    // Each ping is a request to an address of the caller's choosing; bound it.
+    const pingKey = `webhook-ping:${endpoint.id}`;
+    const allowed = await this.rateLimiter.consume(
+      pingKey,
+      this.config.WEBHOOK_PING_RATE_LIMIT_PER_HOUR,
+      3600,
+    );
+    if (!allowed) {
+      const retryAfter = await this.rateLimiter.secondsUntilReset(pingKey);
+      throw ApiError.rateLimited(
+        'rate_limited',
+        'Too many test deliveries for this webhook; try again later',
+        retryAfter ?? undefined,
+      );
+    }
     const now = this.clock.now();
     const eventId = randomUUID();
     const body: WebhookEventBody = {

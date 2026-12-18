@@ -254,9 +254,11 @@ publish, promote, revoke), manual rollouts and the public client protocol
 - Email is optional; with it off, no account email exists and none of the
   controls below apply. Recipients are only Shipmap accounts at their own
   address, except invitations, which go to the address an owner or admin
-  types; emails carry no tracking pixels or redirect links. Invitations have no
-  per-organization rate limit yet, so an organization owner can make the
-  instance send invitation email to arbitrary addresses (residual).
+  types; emails carry no tracking pixels or redirect links. Invitations and
+  "added to an organization" notices are limited per organization
+  (`INVITATION_EMAIL_RATE_LIMIT_PER_HOUR`, default 50) and per address (5 an
+  hour); a refused add or re-invite changes nothing. An owner can still send
+  that many emails to addresses of their choosing (residual, bounded).
 - Password-reset tokens are 256-bit, stored only as a SHA-256 hash, valid for
   1 hour, single use, replaced by a newer request and voided by a password
   change in Account. Completing a reset revokes every session of the account
@@ -264,6 +266,13 @@ publish, promote, revoke), manual rollouts and the public client protocol
   (unknown, pending and active alike) and are rate limited to 3 per address
   and to LOGIN_RATE_LIMIT_ATTEMPTS × 10 per network address per window, which
   also bounds mailbox flooding. Pending accounts get no reset email.
+- Activation and reset completion are unauthenticated: they share
+  LOGIN_RATE_LIMIT_ATTEMPTS × 10 attempts per network address and window, and
+  look the token up before hashing the new password, so a wrong token costs no
+  Argon2 work. Tokens are 256-bit, so the limit bounds load, not guessing.
+- Webhook test deliveries (`ping`) are limited per webhook
+  (`WEBHOOK_PING_RATE_LIMIT_PER_HOUR`, default 20), so the worker cannot be
+  made to send an endless stream of requests to an endpoint's address.
 - Links carry tokens after `#` so they do not reach server, proxy or analytics
   logs or `Referer` headers; the dashboard removes the fragment from the
   address bar on load. Names inside emails are HTML-escaped and headers are

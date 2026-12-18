@@ -18,6 +18,8 @@ const INVALID_CREDENTIALS = (): ApiError =>
   ApiError.unauthorized('invalid_credentials', 'Invalid email or password');
 const INVALID_REFRESH = (): ApiError =>
   ApiError.unauthorized('invalid_refresh_token', 'Refresh token is invalid or expired');
+const INVALID_ACTIVATION = (): ApiError =>
+  ApiError.unauthorized('invalid_activation_token', 'Activation token is invalid or expired');
 const INVALID_RESET = (): ApiError =>
   ApiError.unauthorized('invalid_reset_token', 'Reset link is invalid, used or expired');
 
@@ -175,8 +177,21 @@ export class AuthService {
     });
   }
 
-  async activate(activationToken: string, password: string): Promise<void> {
+  async activate(activationToken: string, password: string, clientIp: string): Promise<void> {
+    await this.limitTokenRedemption(clientIp);
     const now = this.clock.now();
+    // Look the token up before hashing: a wrong guess costs no Argon2 work.
+    const candidate = await this.dataSource
+      .getRepository(UserEntity)
+      .findOneBy({ activationTokenHash: sha256Hex(activationToken) });
+    if (
+      !candidate ||
+      candidate.status !== 'pending' ||
+      !candidate.activationExpiresAt ||
+      candidate.activationExpiresAt <= now
+    ) {
+      throw INVALID_ACTIVATION();
+    }
     const passwordHash = await this.passwords.hash(password);
     const activated = await this.dataSource.transaction(async (manager) => {
       const user = await manager
@@ -209,10 +224,7 @@ export class AuthService {
       return true;
     });
     if (!activated) {
-      throw ApiError.unauthorized(
-        'invalid_activation_token',
-        'Activation token is invalid or expired',
-      );
+      throw INVALID_ACTIVATION();
     }
   }
 
@@ -280,8 +292,25 @@ export class AuthService {
    * Sets a new password with a reset token, signs out every session of the
    * account and emails a notice. A wrong, used or expired token gets one answer.
    */
-  async completePasswordReset(resetToken: string, password: string): Promise<void> {
+  async completePasswordReset(
+    resetToken: string,
+    password: string,
+    clientIp: string,
+  ): Promise<void> {
+    await this.limitTokenRedemption(clientIp);
     const now = this.clock.now();
+    // Look the token up before hashing: a wrong guess costs no Argon2 work.
+    const candidate = await this.dataSource
+      .getRepository(UserEntity)
+      .findOneBy({ passwordResetTokenHash: sha256Hex(resetToken) });
+    if (
+      !candidate ||
+      candidate.status !== 'active' ||
+      !candidate.passwordResetExpiresAt ||
+      candidate.passwordResetExpiresAt <= now
+    ) {
+      throw INVALID_RESET();
+    }
     const passwordHash = await this.passwords.hash(password);
     const done = await this.dataSource.transaction(async (manager) => {
       const user = await manager
@@ -334,6 +363,22 @@ export class AuthService {
     });
     if (!done) {
       throw INVALID_RESET();
+    }
+  }
+
+  /**
+   * Bounds unauthenticated activation and reset completion per network
+   * address, like password-reset requests. The token check itself stays the
+   * only authority; this only slows guessing and hashing load.
+   */
+  private async limitTokenRedemption(clientIp: string): Promise<void> {
+    const allowed = await this.rateLimiter.consume(
+      `token-redemption:ip:${clientIp}`,
+      this.config.LOGIN_RATE_LIMIT_ATTEMPTS * 10,
+      this.config.LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+    );
+    if (!allowed) {
+      throw ApiError.rateLimited();
     }
   }
 

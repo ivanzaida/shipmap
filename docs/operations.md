@@ -14,7 +14,7 @@ intent is in [HANDOVER.md](../HANDOVER.md); security assumptions are in the
 | Dashboard (`apps/web`) | Static single-page app served behind the same origin as `/v1`.                                                                            | Stateless                           |
 | PostgreSQL             | Authoritative store for everything except artifact bytes.                                                                                 | **Back up**                         |
 | S3-compatible storage  | Immutable artifact objects (`artifacts/…`) and short-lived staging uploads (`staging/…`).                                                 | **Back up** `artifacts/`            |
-| Redis                  | Login, registration and report rate limits only. Losing it resets counters; nothing else depends on it.                                   | Disposable                          |
+| Redis                  | Login, token, invitation, ping, registration and report rate limits only. Losing it resets counters; nothing else depends on it.          | Disposable                          |
 | SMTP server (optional) | Delivers account email (ADR 0012) when `SMTP_URL`, `MAIL_FROM` and `PUBLIC_URL` are set.                                                  | External                            |
 
 Several API and worker instances may run at once. Workers coordinate through

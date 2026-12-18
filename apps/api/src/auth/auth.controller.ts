@@ -53,15 +53,19 @@ export class AuthController {
 
   @Post('password-reset/complete')
   @HttpCode(HttpStatus.NO_CONTENT)
-  async completePasswordReset(@Body() body: unknown): Promise<void> {
+  async completePasswordReset(@Body() body: unknown, @Req() request: Request): Promise<void> {
     const input = parseInput(PasswordResetCompleteSchema, body);
-    await this.auth.completePasswordReset(input.resetToken, input.password);
+    await this.auth.completePasswordReset(
+      input.resetToken,
+      input.password,
+      request.ip ?? 'unknown',
+    );
   }
 
   @Post('activate')
   @HttpCode(HttpStatus.NO_CONTENT)
-  async activate(@Body() body: unknown): Promise<void> {
+  async activate(@Body() body: unknown, @Req() request: Request): Promise<void> {
     const input = parseInput(ActivateAccountRequestSchema, body);
-    await this.auth.activate(input.activationToken, input.password);
+    await this.auth.activate(input.activationToken, input.password, request.ip ?? 'unknown');
   }
 }

@@ -399,6 +399,12 @@ Webhooks go only to public `https` URLs unless the instance sets
 - New installations are capped per application at
   `REGISTRATION_QUOTA_PER_APPLICATION_PER_DAY` (default 50000 per 24 hours)
   in addition to the per-IP registration rate limit (ADR 0016).
+- Account-token redemption (activation, password-reset completion) shares
+  `LOGIN_RATE_LIMIT_ATTEMPTS` × 10 per client address and window. With email
+  on, adding or re-inviting members is refused with 429 once an organization
+  has queued `INVITATION_EMAIL_RATE_LIMIT_PER_HOUR` invitation emails in an
+  hour (default 50), or an address has had 5. `POST /v1/webhooks/:id/ping` is
+  limited to `WEBHOOK_PING_RATE_LIMIT_PER_HOUR` per webhook (default 20).
 
 ## Root commands
 

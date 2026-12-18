@@ -124,6 +124,7 @@ paths:
         '204': { description: Account activated. }
         '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
   /v1/auth/password-reset:
     post:
       operationId: requestPasswordReset
@@ -163,6 +164,7 @@ paths:
         '204': { description: Password set; all sessions revoked. }
         '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
   /v1/instance:
     get:
       operationId: getInstance
@@ -573,7 +575,10 @@ paths:
         when the address belongs to an account whose mailbox is not proven
         (activated with a token someone else saw, or pending with such a
         token): the person resets their password by email, or an instance
-        administrator confirms the address.
+        administrator confirms the address. With email on, 429 when the
+        organization has queued `INVITATION_EMAIL_RATE_LIMIT_PER_HOUR`
+        invitation emails in the last hour or the address got 5; nothing is
+        added then.
       requestBody:
         required: true
         content:
@@ -589,6 +594,7 @@ paths:
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
   /v1/organizations/{orgId}/members/{userId}:
     parameters:
       [{ $ref: '#/components/parameters/OrgId' }, { $ref: '#/components/parameters/UserId' }]
@@ -635,6 +641,7 @@ paths:
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
   /v1/organizations/{orgId}/applications:
     parameters: [{ $ref: '#/components/parameters/OrgId' }]
     get:
@@ -1643,6 +1650,7 @@ paths:
     post:
       operationId: pingWebhook
       summary: Queue a webhook.ping delivery to test the endpoint
+      description: 429 after `WEBHOOK_PING_RATE_LIMIT_PER_HOUR` pings of this webhook in an hour (default 20).
       responses:
         '202':
           description: Queued; the worker sends it on its next run.
@@ -1651,6 +1659,7 @@ paths:
               schema: { $ref: '#/components/schemas/WebhookDelivery' }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
   /v1/rollouts/{rolloutId}/pause:
     parameters: [{ $ref: '#/components/parameters/RolloutId' }]
     post:

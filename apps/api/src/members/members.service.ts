@@ -26,7 +26,9 @@ import { decodeCursor, toPage } from '../common/pagination';
 import { generateSecret, sha256Hex } from '../common/secrets';
 import { MailService } from '../mail/mail.service';
 import { addedToOrganizationEmail, invitationEmail } from '@shipmap/domain';
-import { CLOCK, DATA_SOURCE, type Clock } from '../providers';
+import { RATE_LIMITER, type RateLimiter } from '../auth/rate-limiter';
+import type { ApiEnv } from '../config/env';
+import { API_CONFIG, CLOCK, DATA_SOURCE, type Clock } from '../providers';
 
 const ACTIVATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -38,6 +40,10 @@ const DENIAL_MESSAGES: Record<MembershipChangeDenial, string> = {
   last_owner: 'An organization must keep at least one owner',
 };
 
+const HOUR_SECONDS = 3600;
+/** Invitations or notices one address can get per hour, across organizations. */
+const INVITATION_EMAILS_PER_RECIPIENT_PER_HOUR = 5;
+
 function denialError(denial: MembershipChangeDenial): ApiError {
   const status = denial === 'last_owner' ? HttpStatus.CONFLICT : HttpStatus.FORBIDDEN;
   return new ApiError(status, denial, DENIAL_MESSAGES[denial]);
@@ -48,10 +54,47 @@ export class MembersService {
   constructor(
     @Inject(DATA_SOURCE) private readonly dataSource: DataSource,
     @Inject(CLOCK) private readonly clock: Clock,
+    @Inject(API_CONFIG) private readonly config: ApiEnv,
+    @Inject(RATE_LIMITER) private readonly rateLimiter: RateLimiter,
     private readonly access: AccessService,
     private readonly audit: AuditService,
     private readonly mail: MailService,
   ) {}
+
+  /**
+   * Bounds the email that adding and re-inviting members send to typed
+   * addresses: per organization and per address, per hour. Refusing rolls
+   * the whole change back, so nothing is added without its email.
+   */
+  private async limitInvitationEmail(organizationId: string, email: string): Promise<void> {
+    if (!this.mail.enabled) {
+      return;
+    }
+    const organizationKey = `invitation-email:organization:${organizationId}`;
+    const recipientKey = `invitation-email:recipient:${sha256Hex(email)}`;
+    const [organizationAllowed, recipientAllowed] = await Promise.all([
+      this.rateLimiter.consume(
+        organizationKey,
+        this.config.INVITATION_EMAIL_RATE_LIMIT_PER_HOUR,
+        HOUR_SECONDS,
+      ),
+      this.rateLimiter.consume(
+        recipientKey,
+        INVITATION_EMAILS_PER_RECIPIENT_PER_HOUR,
+        HOUR_SECONDS,
+      ),
+    ]);
+    if (!organizationAllowed || !recipientAllowed) {
+      const retryAfter = await this.rateLimiter.secondsUntilReset(
+        organizationAllowed ? recipientKey : organizationKey,
+      );
+      throw ApiError.rateLimited(
+        'rate_limited',
+        'Too many invitation emails; try again later',
+        retryAfter ?? undefined,
+      );
+    }
+  }
 
   async list(actor: Actor, organizationId: string, query: PageQuery): Promise<Page<Member>> {
     await this.access.requireOrganization(actor.principal, organizationId, 'members.read');
@@ -158,6 +201,9 @@ export class MembersService {
       // An invitation for a new account, a note for an active one; a pending
       // account that joins another organization relies on its first invitation.
       const recipient = { userId: user.id, email: user.emailNormalized };
+      if (activationToken || user.status === 'active') {
+        await this.limitInvitationEmail(organizationId, user.emailNormalized);
+      }
       let emailQueued = false;
       if (activationToken && activationExpiresAt) {
         const token = activationToken;
@@ -291,6 +337,7 @@ export class MembersService {
         );
       }
 
+      await this.limitInvitationEmail(organizationId, user.emailNormalized);
       const activationToken = generateSecret();
       const activationExpiresAt = new Date(this.clock.now().getTime() + ACTIVATION_TTL_MS);
       user.activationTokenHash = sha256Hex(activationToken);

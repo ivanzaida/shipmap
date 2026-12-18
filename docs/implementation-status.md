@@ -182,6 +182,20 @@ from this branch. On Windows the SIGTERM test makes the worker raise SIGTERM on
 itself (Windows cannot deliver it to another process); the real signal path
 runs only on Linux, in CI.
 
+## Completed after M6: abuse limits from the security review (2026-12-18)
+
+- Activation and password-reset completion: `LOGIN_RATE_LIMIT_ATTEMPTS` × 10
+  per client address and window (shared), and the token is looked up before
+  the new password is hashed, so wrong tokens cost no Argon2 work.
+- Invitation email (adding a member, re-inviting): with email on, at most
+  `INVITATION_EMAIL_RATE_LIMIT_PER_HOUR` per organization (default 50) and 5
+  per address per hour; a refused request rolls back and answers 429 with
+  `Retry-After`.
+- Webhook pings: `WEBHOOK_PING_RATE_LIMIT_PER_HOUR` per webhook (default 20).
+- Suite `m13-abuse-limits.integration.test.ts` (4 tests, including a spy that
+  no password is hashed for unknown tokens); disabling each limit, or hashing
+  before the lookup, fails its test.
+
 ## Completed after M6: fixes from the security review (2026-12-18)
 
 An independent read-only review (one high, three medium and five low
@@ -1568,10 +1582,10 @@ branches (ADRs 0014–0017, 0019, 0021); items fixed since M6 were removed.
 - Open from the security review (low): the Windows MSI adapter starts
   `msiexec.exe` by name and msiexec re-reads the file after re-verification,
   and the threat model's claim that Windows enforces the MSI's Authenticode
-  signature is unverified; invitation email, unauthenticated activation and
-  reset completion (Argon2 before the token lookup) and webhook pings have no
-  rate limit; the macOS `pkg` adapter does not compare the signer with the
-  installed application's team.
+  signature is unverified; the macOS `pkg` adapter does not compare the
+  signer with the installed application's team. (The missing rate limits on
+  invitation email, token redemption and webhook pings were fixed the same
+  day; see below.)
 
 **Accepted behavior to keep in mind**
 

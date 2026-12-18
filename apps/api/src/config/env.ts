@@ -175,6 +175,13 @@ export const ApiEnvSchema = z.object({
   LOGIN_RATE_LIMIT_ATTEMPTS: z.coerce.number().int().min(1).max(1000).default(10),
   LOGIN_RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().min(1).max(86400).default(900),
   /**
+   * Invitation and "added to an organization" emails one organization may
+   * queue per hour (ADR 0012); each address also gets at most a few per hour.
+   */
+  INVITATION_EMAIL_RATE_LIMIT_PER_HOUR: z.coerce.number().int().min(1).max(100000).default(50),
+  /** Test deliveries (`ping`) per webhook per hour. */
+  WEBHOOK_PING_RATE_LIMIT_PER_HOUR: z.coerce.number().int().min(1).max(10000).default(20),
+  /**
    * Email (ADR 0012) is on only when SMTP_URL, MAIL_FROM and PUBLIC_URL are all
    * set. The API only queues messages; the worker sends them.
    */
