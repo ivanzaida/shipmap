@@ -1,0 +1,108 @@
+# Deploying Shipmap with Docker Compose
+
+[`deploy/docker-compose.yml`](../deploy/docker-compose.yml) runs the whole
+stack on one host: PostgreSQL, Redis, S3-compatible storage (RustFS), a
+one-shot migration job, the API, the worker and Caddy, which terminates TLS,
+serves the dashboard and proxies the API. It is an example to adapt, not the
+only supported layout; [operations.md](operations.md) covers running and
+upgrading Shipmap in general.
+
+## What runs
+
+| Service    | Image                 | Role                                                                            |
+| ---------- | --------------------- | ------------------------------------------------------------------------------- |
+| `web`      | `shipmap-web` (Caddy) | Only published service (80/443). Dashboard, `/v1` → API, storage host → RustFS. |
+| `api`      | `shipmap-server`      | HTTP API on 3000 inside the network. `TRUST_PROXY=1` (Caddy is the one hop).    |
+| `worker`   | `shipmap-server`      | Rollouts, artifact verification, webhooks, email, retention.                    |
+| `migrate`  | `shipmap-server`      | Runs pending migrations, then exits; API and worker start after it.             |
+| `postgres` | `postgres:17-alpine`  | Authoritative data. **Back up** the `postgres-data` volume.                     |
+| `s3`       | `rustfs/rustfs`       | Artifact objects. **Back up** the `rustfs-data` volume.                         |
+| `s3-init`  | `rustfs/rc`           | Creates the bucket once.                                                        |
+| `redis`    | `redis:7-alpine`      | Rate-limit counters only (no persistence).                                      |
+
+Both images come from the repository's [`Dockerfile`](../Dockerfile):
+`--target server` (API, worker, migrations) and `--target web` (the built
+dashboard in Caddy).
+
+## Two host names
+
+Clients and the CLI upload and download artifacts with presigned URLs that
+point at storage directly, and the host name is part of each URL's
+signature. Storage therefore gets its own host name, proxied unchanged:
+
+- `SHIPMAP_DOMAIN` (for example `shipmap.example.com`): dashboard and API.
+  The SDK's `endpoint` and the CLI's `SHIPMAP_ENDPOINT` are
+  `https://shipmap.example.com`.
+- `SHIPMAP_STORAGE_DOMAIN` (for example `storage.shipmap.example.com`):
+  artifact storage (`S3_PUBLIC_ENDPOINT`).
+
+Point both DNS records at the host and open ports 80 and 443; Caddy obtains
+and renews certificates.
+
+## First start
+
+```bash
+cp deploy/.env.example deploy/.env
+# Fill in every value: domains, and generated POSTGRES_PASSWORD,
+# S3_SECRET_ACCESS_KEY and JWT_ACCESS_SECRET.
+docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
+docker compose -f deploy/docker-compose.yml --env-file deploy/.env ps
+curl https://shipmap.example.com/readyz
+```
+
+Then create the first owner (once per database; it also becomes the first
+instance administrator). The password is read only from the environment:
+
+```bash
+read -rs SHIPMAP_BOOTSTRAP_PASSWORD && export SHIPMAP_BOOTSTRAP_PASSWORD
+docker compose -f deploy/docker-compose.yml --env-file deploy/.env run --rm \
+  -e SHIPMAP_BOOTSTRAP_PASSWORD api node apps/api/dist/cli/bootstrap-owner.js \
+  --email you@example.com --name "Your Name" --org-slug acme --org-name "Acme"
+unset SHIPMAP_BOOTSTRAP_PASSWORD
+```
+
+Sign in at `https://shipmap.example.com`.
+
+## Email
+
+Email is off until `SMTP_URL` and `MAIL_FROM` are set in `deploy/.env`
+(`PUBLIC_URL` is set from `SHIPMAP_URL`). Without email, activation and
+password-reset tokens are shown once in the dashboard instead (ADR 0012,
+ADR 0022).
+
+## Other settings
+
+Every variable in `deploy/.env` reaches the API, the worker and the migration
+job, so limits, retention and webhook settings from the repository's
+[`.env.example`](../.env.example) can be added there. The compose file fixes
+what its topology decides: `DATABASE_URL`, `REDIS_URL`, `S3_ENDPOINT`,
+`S3_PUBLIC_ENDPOINT`, `PUBLIC_URL`, `CORS_ORIGINS` and `TRUST_PROXY`.
+
+To use a managed bucket or database instead, remove `s3`/`s3-init` or
+`postgres` and override the corresponding variables in the `x-server`
+block.
+
+## Upgrades
+
+```bash
+git pull   # or check out a tag
+docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
+```
+
+`migrate` runs first and the API and worker start only if it succeeds;
+migrations are transactional. Take a database backup before upgrading.
+
+## Checked
+
+The stack was built and run locally on 2026-12-18 (Docker Desktop, Compose
+2.28, plain HTTP on port 8088 instead of TLS):
+
+- migrations applied and the API reported ready (database, Redis, storage);
+- the dashboard and its single-page-app fallback were served by Caddy;
+- the first owner was bootstrapped inside the stack;
+- the `shipmap` CLI created, uploaded (through the storage host name),
+  published and rolled out a release, which the worker verified;
+- the SDK example updated an installation from 1.0.0 to 2.0.0 through the
+  stack, installing exactly the published bytes.
+
+TLS with real certificates was not exercised.

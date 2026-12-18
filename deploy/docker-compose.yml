@@ -1,0 +1,168 @@
+name: shipmap-stack
+
+# Example deployment of the whole Shipmap stack on one host:
+#
+#   cp deploy/.env.example deploy/.env      # then fill in every value
+#   docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
+#
+# Only Caddy (the `web` service) is published, on ports 80 and 443. It serves
+# the dashboard, proxies /v1 to the API and exposes the artifact storage on
+# its own host name. Migrations run once before the API and the worker start.
+# See docs/deployment.md.
+
+x-server: &server
+  image: shipmap-server:${SHIPMAP_IMAGE_TAG:-local}
+  build:
+    context: ..
+    dockerfile: Dockerfile
+    target: server
+  restart: unless-stopped
+  # Every setting in deploy/.env reaches the API, worker and migrations (limits,
+  # retention, email); the values below are fixed by this topology.
+  env_file:
+    - path: .env
+      required: false
+  environment: &server-environment
+    NODE_ENV: production
+    DATABASE_URL: postgresql://${POSTGRES_USER:-shipmap}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}@postgres:5432/${POSTGRES_DB:-shipmap}
+    REDIS_URL: redis://redis:6379
+    S3_ENDPOINT: http://s3:9000
+    S3_PUBLIC_ENDPOINT: ${SHIPMAP_STORAGE_URL:?set SHIPMAP_STORAGE_URL in deploy/.env}
+    S3_FORCE_PATH_STYLE: 'true'
+    PUBLIC_URL: ${SHIPMAP_URL:?set SHIPMAP_URL in deploy/.env}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-shipmap}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      POSTGRES_DB: ${POSTGRES_DB:-shipmap}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Rate-limit counters only; losing them is harmless.
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ['redis-server', '--appendonly', 'no', '--save', '']
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # S3-compatible artifact storage (ADR 0008). Swap for a managed bucket by
+  # removing s3 and s3-init and pointing S3_* at it.
+  s3:
+    image: rustfs/rustfs:1.0.7
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID:?set S3_ACCESS_KEY_ID in deploy/.env}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY in deploy/.env}
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ':9000'
+    volumes:
+      - rustfs-data:/data
+    healthcheck:
+      test: ['CMD-SHELL', 'curl -fsS http://127.0.0.1:9000/health/ready >/dev/null || exit 1']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  s3-init:
+    image: rustfs/rc:v0.1.38
+    depends_on:
+      s3:
+        condition: service_healthy
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID:?set S3_ACCESS_KEY_ID in deploy/.env}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY in deploy/.env}
+      S3_BUCKET: ${S3_BUCKET:-shipmap}
+    entrypoint: ['/bin/sh', '-c']
+    command:
+      - |
+        set -eu
+        rc alias set local http://s3:9000 "$$RUSTFS_ACCESS_KEY" "$$RUSTFS_SECRET_KEY"
+        rc bucket create --ignore-existing "local/$$S3_BUCKET"
+    restart: 'no'
+
+  migrate:
+    <<: *server
+    restart: 'no'
+    command: ['node', 'packages/database/dist/cli/migrate.js', 'run']
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *server
+    environment:
+      <<: *server-environment
+      HOST: 0.0.0.0
+      PORT: '3000'
+      # Only Caddy reaches the API: trust its one hop for client addresses.
+      TRUST_PROXY: '1'
+      CORS_ORIGINS: ${SHIPMAP_URL:?set SHIPMAP_URL in deploy/.env}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      s3-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  worker:
+    <<: *server
+    command: ['node', 'apps/worker/dist/main.js']
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      s3-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  web:
+    image: shipmap-web:${SHIPMAP_IMAGE_TAG:-local}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      target: web
+    restart: unless-stopped
+    environment:
+      SHIPMAP_DOMAIN: ${SHIPMAP_DOMAIN:?set SHIPMAP_DOMAIN in deploy/.env}
+      SHIPMAP_STORAGE_DOMAIN: ${SHIPMAP_STORAGE_DOMAIN:?set SHIPMAP_STORAGE_DOMAIN in deploy/.env}
+    ports:
+      - '${HTTP_PORT:-80}:80'
+      - '${HTTPS_PORT:-443}:443'
+      - '${HTTPS_PORT:-443}:443/udp'
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+  rustfs-data:
+  caddy-data:
+  caddy-config:

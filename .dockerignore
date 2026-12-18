@@ -1,0 +1,21 @@
+# Build context for the Dockerfile: sources only. Never send secrets,
+# dependencies or build output into the image build.
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+target
+.git
+.github
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+deploy/.env
+design
+docs
+crates
+.dsh-bundles
+.claude
+coverage
+*.log

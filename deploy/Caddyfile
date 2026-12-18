@@ -1,0 +1,40 @@
+# Shipmap edge: TLS, the dashboard, the API under the same origin, and the
+# artifact storage under its own host name.
+#
+# SHIPMAP_DOMAIN          e.g. shipmap.example.com (Caddy obtains certificates)
+# SHIPMAP_STORAGE_DOMAIN  e.g. storage.shipmap.example.com; presigned upload and
+#                         download URLs point here (S3_PUBLIC_ENDPOINT), and the
+#                         Host header is passed through unchanged because it is
+#                         part of each URL's signature.
+
+{$SHIPMAP_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		X-Frame-Options DENY
+		-Server
+	}
+
+	@api path /v1/* /healthz /readyz
+	handle @api {
+		# Caddy replaces X-Forwarded-For with the client's address; the API
+		# trusts exactly this one hop (TRUST_PROXY=1).
+		reverse_proxy api:3000
+	}
+
+	handle {
+		root * /srv
+		# Single-page app: /activate, /reset-password and every dashboard
+		# route are answered with index.html.
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+{$SHIPMAP_STORAGE_DOMAIN} {
+	header -Server
+	reverse_proxy s3:9000
+}

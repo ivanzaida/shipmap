@@ -22,6 +22,9 @@ row locks (`FOR UPDATE SKIP LOCKED`), never through Redis.
 
 ## Deploy and upgrade
 
+A complete single-host example (images, Compose file, Caddy with TLS) is in
+[deployment.md](deployment.md).
+
 1. Build images or artifacts from a tagged commit (`npm ci`, `npm run build`).
 2. Run migrations **once**, as a separate job, before starting new API and
    worker versions: `npm run migration:run:prod -w @shipmap/database` with

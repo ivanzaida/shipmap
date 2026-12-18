@@ -38,6 +38,10 @@ decisions are recorded under [docs/adr](docs/adr).
 
 ## Quick start
 
+To run Shipmap on a server, see [docs/deployment.md](docs/deployment.md): one
+Docker Compose file with the API, worker, dashboard, PostgreSQL, storage and
+Caddy for TLS. The steps below are for development.
+
 ```bash
 npm ci
 npm run setup          # creates .env with generated local secrets
@@ -585,4 +589,5 @@ it, so run the checks above locally before pushing.
 - [docs/adr](docs/adr) — architecture decision records
 - [docs/api/openapi.yaml](docs/api/openapi.yaml) — HTTP contract
 - [docs/threat-model.md](docs/threat-model.md) — assets, boundaries and threats
+- [docs/deployment.md](docs/deployment.md) — single-host Docker Compose deployment
 - [docs/operations.md](docs/operations.md) — deployment, monitoring, runbooks, backup/restore

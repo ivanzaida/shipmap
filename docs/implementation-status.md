@@ -254,6 +254,24 @@ from this branch. On Windows the SIGTERM test makes the worker raise SIGTERM on
 itself (Windows cannot deliver it to another process); the real signal path
 runs only on Linux, in CI.
 
+## Completed after M6: Docker images and a Compose deployment (2026-12-18)
+
+- `Dockerfile` with two targets: `server` (API, worker and migrations on
+  `node:24-bookworm-slim`, production dependencies only, runs as `node`) and
+  `web` (the built dashboard in Caddy). `.dockerignore` keeps secrets,
+  dependencies and build output out of the context.
+- `deploy/docker-compose.yml` (project `shipmap-stack`), `deploy/Caddyfile`
+  and `deploy/.env.example`: PostgreSQL, Redis, RustFS with bucket creation,
+  a migration job the API and worker wait for, and Caddy as the only
+  published service (dashboard with SPA fallback and security headers, `/v1`
+  to the API with `TRUST_PROXY=1`, artifact storage on its own host name so
+  presigned URLs keep their signed Host). Guide: `docs/deployment.md`.
+- Checked locally (HTTP on port 8088, no real TLS): images build, migrations
+  run, `/readyz` is ok, the owner is bootstrapped in the stack, the CLI
+  uploads through the storage host and publishes, the worker verifies, and
+  the SDK example installs 2.0.0 with the published bytes. CI's Compose job
+  also validates the deployment file.
+
 ## Completed after M6: fixes from the ADR 0021 review (2026-12-18)
 
 An independent read-only review of the signed channel heads found the client
