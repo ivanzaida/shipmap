@@ -23,7 +23,7 @@ artifacts or configure CI (see
 > **Status:** all MVP milestones (M0–M6) are implemented: the API (identity and
 > tenancy, releases and artifacts, client protocol, manual and automatic
 > rollouts with health gates, update telemetry and release metrics), the Rust
-> SDK, updater (Windows MSI and macOS adapters) and CLI, the dashboard, and operations
+> SDK, updater (Windows MSI, macOS and Linux adapters) and CLI, the dashboard, and operations
 > documentation. See [docs/operations.md](docs/operations.md) to run it. See [docs/implementation-status.md](docs/implementation-status.md)
 > for what exists, what was verified, and what is next.
 
@@ -367,7 +367,11 @@ cargo test --workspace
   installer adapters: Windows MSI (ADR 0010), and on macOS a signed `.app`
   bundle in a `zip` or `app-tar-gz` (replaced after the application exits,
   only if its code signature matches the installed bundle) or a signed `pkg`
-  opened in Installer (ADR 0013).
+  opened in Installer (ADR 0013), and on Linux an AppImage or a `tar-gz`
+  directory tree (replaced after the application exits) or a `deb` / `rpm`
+  installed by apt-get / dnf through `pkexec`, which asks the user to
+  authenticate (ADR 0014). Linux packages have no platform signature check;
+  the Shipmap manifest signature and SHA-256 are the only check.
 - `shipmap` CLI — post-build release operations for an external pipeline:
 
 ```bash

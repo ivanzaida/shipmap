@@ -29,6 +29,10 @@ pub enum InstallError {
     InvalidBundle(&'static str),
     #[error("the update's code signature is missing, invalid or from another publisher")]
     CodeSignature,
+    #[error("the application is not running from an AppImage (APPIMAGE is not set)")]
+    NotAnAppImage,
+    #[error("the required system tool {0} is not installed")]
+    MissingTool(&'static str),
     #[error("{tool} failed with exit code {code:?}")]
     Tool {
         tool: &'static str,

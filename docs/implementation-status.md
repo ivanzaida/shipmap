@@ -1,6 +1,6 @@
 # Implementation status
 
-Last updated: 2026-12-17
+Last updated: 2026-12-18
 
 ## Current milestone
 
@@ -10,6 +10,52 @@ are implemented.**
 Everything passes against real PostgreSQL and RustFS; the automatic rollout
 path was additionally exercised end to end with the real worker and checked
 in a browser. Remaining gaps are listed under "Not verified / known gaps".
+
+## Completed after M6: Linux updater adapters (ADR 0014)
+
+- **`LinuxAppImageAdapter`** (`appimage`): the installed AppImage comes from
+  `APPIMAGE` (`for_current_app()`) or an explicit absolute path and must be a
+  regular file. The artifact is streamed through the SHA-256 check into a
+  hidden staging directory next to it, must start with the ELF and AppImage
+  type 1/2 magic, gets the installed file's permissions, and a detached
+  helper (fixed `/bin/sh` script, values as positional parameters) waits up
+  to 10 minutes for the application to exit, swaps the file with a backup,
+  rolls back if the new file cannot move in, and optionally relaunches it.
+- **`LinuxTarballAdapter`** (`tar-gz`): replaces an installation directory
+  with the single top-level directory of the archive. The verified bytes are
+  streamed into GNU tar's standard input (`-x -z -f - --no-same-owner`); a
+  relaunched program must lie inside the directory and exist at the same
+  path in the new tree. Same swap helper.
+- **`LinuxPackageAdapter`** (`deb`, `rpm`): runs apt-get `install` with
+  `--yes`, `--no-remove` and dpkg options that keep changed configuration
+  files, or dnf `install` with `--assumeyes`, as root through `pkexec` on the
+  absolute path, and blocks until the package manager finishes. Missing
+  tools fail with `MissingTool`.
+- All three re-verify the artifact first, refuse other package types and
+  refuse to run off Linux. `VerifiedArtifact` gained a crate-private
+  `stream_verified` (hash while writing; `reverify` uses it). New
+  `InstallError` variants: `NotAnAppImage`, `MissingTool`. Process helpers
+  shared with the macOS adapters moved to `process.rs`. The SDK re-exports
+  the adapters and the integration example uses the AppImage adapter on
+  Linux. No platform signature is checked for any Linux format; the ADR says
+  why for each.
+- **Verification:** on Windows, 10 unit tests in `linux.rs` (commands, swap
+  parameters, `APPIMAGE` parsing, AppImage magic, relaunch path, staging and
+  installed-entry checks, tool lookup, backup name; 2 symlink tests run only
+  on Unix and 3 swap tests only on Linux), 2 in `download.rs` (`stream_verified`)
+  and 3 integration tests in `update_trust.rs` (a tampered file is never
+  installed by any Linux adapter and nothing is staged, wrong package types
+  are refused in both directions, refusal off Linux). On Linux (WSL Debian 12,
+  GNU tar 1.34) the whole updater suite passed (32 unit, 19 integration),
+  including the Linux-only swap tests (AppImage swap, directory swap with
+  relaunch, roll-back) and 4 end-to-end installs through the real helper
+  (AppImage replaced with its mode kept, non-AppImage refused, tar-gz tree
+  replaced, tree without the relaunched program refused), and
+  `cargo clippy --workspace --all-targets -- -D warnings` was clean. The
+  helper's timeout (live process, nothing changed) and a path containing
+  `$(…)` and backticks (swapped, nothing executed) were run by hand under
+  `/bin/sh` on Linux. Not run: `pkexec` with apt-get or dnf (no polkit agent
+  in WSL, no dnf), and no AppImage or package from a real application.
 
 ## Completed after M6: macOS updater adapters (ADR 0013)
 
@@ -943,8 +989,9 @@ Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
 - The Windows MSI adapter has not been run against a real Windows Installer
   in automated tests (its command line and pre-install re-verification are
   tested). The macOS adapters have not been run on a Mac: the bundle swap
-  script ran only under a POSIX shell on Windows and its Unix tests have not
-  run on a Unix machine.
+  script ran only under a POSIX shell, and its Unix tests ran only on Linux
+  (WSL). The Linux `deb` / `rpm` adapter has not run `pkexec` with apt-get or
+  dnf, and no Linux adapter has updated a real application.
 - Email was delivered only to Mailpit, never through a real provider over TLS;
   the health-gate pause alert was not exercised end to end (its template and
   fan-out are tested).
@@ -956,8 +1003,10 @@ Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
 
 **Not implemented**
 
-- Platforms: Windows MSI and macOS (`zip` / `app-tar-gz` bundles, `pkg`)
-  adapters exist; no Linux adapter and no `dmg` support. The installation credential lives in an app-scoped file, not the OS
+- Platforms: Windows MSI, macOS (`zip` / `app-tar-gz` bundles, `pkg`) and
+  Linux (`appimage`, `tar-gz`, `deb` via apt-get, `rpm` via dnf) adapters
+  exist; no `dmg` support, no zypper or pacman, and no platform signature
+  check for Linux packages (ADR 0014). The installation credential lives in an app-scoped file, not the OS
   credential store (ADR 0010).
 - Accounts: no instance-level administrator, so no disabling of users and no
   password reset while email is off; no session listing (only "sign out other
@@ -1030,9 +1079,11 @@ None. In this development environment, builds that spawn native tools need
 
 ## Next tasks
 
-1. Post-MVP candidates: a Linux updater adapter; running the macOS adapters
-   on a Mac against real signed bundles; OS credential storage in the SDK; enabling the Rust
-   end-to-end suite in GitHub Actions; deciding on ADR 0021 (metadata freshness: signed channel head vs full TUF).
+1. Post-MVP candidates: running the macOS adapters on a Mac against real
+   signed bundles and the Linux adapters against real AppImages and
+   packages; OS credential storage in the SDK; enabling the Rust
+   end-to-end suite in GitHub Actions; deciding on ADR 0021 (metadata
+   freshness: signed channel head vs full TUF).
 2. Follow-ups: user disabling, and password reset while email is off (both
    need an instance-level administrator role, which does not exist yet); moving large-artifact hashing
    to the worker; a per-application installation registration cap; running

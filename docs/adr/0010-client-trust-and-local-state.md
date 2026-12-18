@@ -100,8 +100,8 @@ while reading the download body stays a retryable `UpdateError::Http`.
 - The MSI adapter was verified by unit tests of the command it builds and by
   re-verification tests; it was not exercised against a real Windows Installer
   run in this repository's automated tests.
-- macOS adapters were added by ADR 0013. Linux adapters, OS credential
-  storage and TUF-style metadata freshness remain future work.
+- macOS adapters were added by ADR 0013 and Linux adapters by ADR 0014. OS
+  credential storage and TUF-style metadata freshness remain future work.
 
 ## Alternatives considered
 
