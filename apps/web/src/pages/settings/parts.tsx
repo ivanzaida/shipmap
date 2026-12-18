@@ -68,17 +68,19 @@ export function SettingsSection({
   badge,
   help,
   action,
+  tone,
   children,
 }: {
   title: string;
   badge?: string;
+  tone?: 'danger';
   help?: ReactNode;
   action?: ReactNode;
   children: ReactNode;
 }) {
   return (
     <Stack spacing={1.75}>
-      <SectionHeading title={title} badge={badge} help={help} action={action} />
+      <SectionHeading title={title} badge={badge} help={help} action={action} tone={tone} />
       {children}
     </Stack>
   );

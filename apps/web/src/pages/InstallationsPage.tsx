@@ -20,6 +20,7 @@ import {
   ApplicationSchema,
   ChannelDistributionSchema,
   ChannelSchema,
+  EnrollmentTokenSchema,
   InstallationSchema,
   PlatformSchema,
   pageSchema,
@@ -28,7 +29,7 @@ import {
   type Installation,
 } from '@shipmap/contracts';
 import { useInfiniteQuery, useQueries, useQuery } from '@tanstack/react-query';
-import { Lock, Monitor, Search } from 'lucide-react';
+import { Lock, Monitor, Search, Ticket, X } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { z } from 'zod';
 import { api } from '../api/client';
@@ -57,6 +58,7 @@ import {
 
 const ChannelPage = pageSchema(ChannelSchema);
 const InstallationPage = pageSchema(InstallationSchema);
+const TokenPage = pageSchema(EnrollmentTokenSchema);
 const PAGE_SIZE = 50;
 const PLATFORMS = PlatformSchema.options;
 const Uuid = z.uuid();
@@ -111,10 +113,18 @@ function FilterSelect({
 export function InstallationsPage({
   app,
   canManage,
+  canReadTokens,
+  tokenFilter,
+  onClearToken,
   onOpenSettings,
 }: {
   app: Application;
   canManage: boolean;
+  /** Owners and admins can read enrollment token names (ADR 0016). */
+  canReadTokens: boolean;
+  /** Only what this enrollment token enrolled, from its Show installations. */
+  tokenFilter: { id: string; name: string } | null;
+  onClearToken: () => void;
   onOpenSettings: () => void;
 }) {
   const toast = useToast();
@@ -147,12 +157,21 @@ export function InstallationsPage({
       api.get(`/v1/applications/${app.id}/channels?limit=100`, ChannelPage, signal),
   });
   const channelById = new Map(channels.data?.items.map((channel) => [channel.id, channel]) ?? []);
+  const enrollmentTokens = useQuery({
+    queryKey: ['enrollment-tokens', app.id],
+    enabled: canReadTokens,
+    queryFn: ({ signal }) =>
+      api.get(`/v1/applications/${app.id}/enrollment-tokens?limit=100`, TokenPage, signal),
+  });
+  const tokenName = (id: string) =>
+    enrollmentTokens.data?.items.find((token) => token.id === id)?.name;
 
   const params = new URLSearchParams({ limit: String(PAGE_SIZE) });
   if (platform) params.set('platform', platform);
   if (channelId) params.set('channelId', channelId);
   if (version) params.set('version', version);
   if (idText && idValid) params.set('id', idText);
+  if (tokenFilter) params.set('enrollmentTokenId', tokenFilter.id);
   const filtered = params.size > 1;
   const query = params.toString();
   const installations = useInfiniteQuery({
@@ -173,6 +192,7 @@ export function InstallationsPage({
     setVersionInput('');
     setVersion('');
     setIdInput('');
+    onClearToken();
   };
 
   const remove = useApiMutation(
@@ -222,6 +242,33 @@ export function InstallationsPage({
               </MenuItem>
             ))}
           </FilterSelect>
+          {tokenFilter && (
+            <Stack
+              direction="row"
+              spacing={0.75}
+              sx={{ alignItems: 'center', pl: 1.25, pr: 0.5, py: 0.5, bgcolor: tokens.accentSoft }}
+            >
+              <Ticket size={13} color={tokens.accent} />
+              <Typography sx={{ fontSize: 12, color: tokens.accent }}>
+                Enrolled with {tokenFilter.name}
+              </Typography>
+              <Box
+                component="button"
+                type="button"
+                aria-label="Clear the token filter"
+                onClick={onClearToken}
+                sx={{
+                  display: 'flex',
+                  border: 0,
+                  bgcolor: 'transparent',
+                  cursor: 'pointer',
+                  p: 0.25,
+                }}
+              >
+                <X size={13} color={tokens.accent} />
+              </Box>
+            </Stack>
+          )}
           <TextField
             size="small"
             hiddenLabel
@@ -349,12 +396,25 @@ export function InstallationsPage({
                                 />
                               </TableCell>
                               <TableCell>
-                                <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-                                  <Mono size={12}>{channel?.slug ?? '…'}</Mono>
-                                  {channel?.visibility === 'private' && (
-                                    <StatusBadge tone="neutral" label="private" />
-                                  )}
-                                </Stack>
+                                <TwoLine
+                                  primary={
+                                    <Stack
+                                      direction="row"
+                                      spacing={1}
+                                      sx={{ alignItems: 'center' }}
+                                    >
+                                      <Mono size={12}>{channel?.slug ?? '…'}</Mono>
+                                      {channel?.visibility === 'private' && (
+                                        <StatusBadge tone="neutral" label="private" />
+                                      )}
+                                    </Stack>
+                                  }
+                                  secondary={
+                                    installation.enrollmentTokenId
+                                      ? `via token ${tokenName(installation.enrollmentTokenId) ?? ''}`.trim()
+                                      : undefined
+                                  }
+                                />
                               </TableCell>
                               <TableCell>
                                 <TwoLine

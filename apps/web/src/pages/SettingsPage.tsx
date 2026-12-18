@@ -1,5 +1,12 @@
 import { Box, Stack, Tab, Tabs, Typography, type TabsActions } from '@mui/material';
-import type { Application, RoleName, WebhookEndpoint } from '@shipmap/contracts';
+import type {
+  Application,
+  ApplicationDeletion,
+  EnrollmentToken,
+  OrganizationDeletion,
+  RoleName,
+  WebhookEndpoint,
+} from '@shipmap/contracts';
 import { Copy } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { can } from '../auth/permissions';
@@ -7,6 +14,8 @@ import { PageBody, PageHeader, Panel } from '../components/ui';
 import { tokens } from '../theme';
 import { ApplicationSettings, OrganizationSettings } from './settings/ApplicationSettings';
 import { ChannelSettings } from './settings/ChannelSettings';
+import { DangerZone } from './settings/DangerZone';
+import { EnrollmentTokenSettings } from './settings/EnrollmentTokenSettings';
 import { DeliveriesView, EventSettings } from './settings/EventSettings';
 import { IncomingWebhookSettings } from './settings/IncomingWebhookSettings';
 import { ApiKeySettings, SigningKeySettings } from './settings/KeySettings';
@@ -126,6 +135,9 @@ export function SettingsPage({
   onTab,
   currentUserId,
   onOpenChannels,
+  onShowInstallations,
+  onApplicationDeleted,
+  onOrganizationDeleted,
 }: {
   orgId: string;
   orgName: string;
@@ -136,6 +148,9 @@ export function SettingsPage({
   onTab: (tab: SettingsTab) => void;
   currentUserId: string;
   onOpenChannels: () => void;
+  onShowInstallations: (token: EnrollmentToken) => void;
+  onApplicationDeleted: (result: ApplicationDeletion) => void;
+  onOrganizationDeleted: (result: OrganizationDeletion) => void;
 }) {
   const manageApps = can(role, 'applications.manage');
   const visible = TABS.filter(
@@ -174,15 +189,34 @@ export function SettingsPage({
               slug={orgSlug}
               canManage={can(role, 'organization.manage')}
             />
+            <DangerZone
+              orgId={orgId}
+              orgName={orgName}
+              orgSlug={orgSlug}
+              app={app}
+              canDeleteApplication={manageApps}
+              canDeleteOrganization={can(role, 'organization.manage')}
+              onApplicationDeleted={onApplicationDeleted}
+              onOrganizationDeleted={onOrganizationDeleted}
+            />
           </>
         )}
         {current === 'channels' && (
-          <ChannelSettings
-            appId={app.id}
-            appName={app.name}
-            canManage={manageApps}
-            onOpenChannels={onOpenChannels}
-          />
+          <>
+            <ChannelSettings
+              appId={app.id}
+              appName={app.name}
+              canManage={manageApps}
+              onOpenChannels={onOpenChannels}
+            />
+            {can(role, 'credentials.manage') && (
+              <EnrollmentTokenSettings
+                appId={app.id}
+                orgId={orgId}
+                onShowInstallations={onShowInstallations}
+              />
+            )}
+          </>
         )}
         {current === 'members' && (
           <MemberSettings

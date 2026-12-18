@@ -35,6 +35,7 @@ import { LoginPage } from './pages/LoginPage';
 import { OverviewPage, type HealthScope } from './pages/OverviewPage';
 import { ReleasesPage } from './pages/ReleasesPage';
 import { SettingsPage, type SettingsTab } from './pages/SettingsPage';
+import { DangerZone, applicationDeletedMessage } from './pages/settings/DangerZone';
 import { dashboardPath, parseDashboardPath, type DashboardTarget } from './navigation';
 import { tokens } from './theme';
 
@@ -118,6 +119,10 @@ function Dashboard() {
   const [creatingApp, setCreatingApp] = useState(false);
   const [justCreated, setJustCreated] = useState<string | null>(null);
   const [healthScope, setHealthScope] = useState<HealthScope>({ kind: 'all' });
+  // Installations opened from an enrollment token's Show installations.
+  const [installationsToken, setInstallationsToken] = useState<{ id: string; name: string } | null>(
+    null,
+  );
   const [accountOpen, setAccountOpen] = useState(false);
   // An address such as /<org>/<app>/settings/notifications (from an alert email),
   // applied once the organization and its applications are known.
@@ -272,6 +277,7 @@ function Dashboard() {
         canCreateApplication={can(role, 'applications.manage')}
         onPage={(next) => {
           setJustCreated(null);
+          setInstallationsToken(null);
           setPage(next);
         }}
         onOrganization={(id) => {
@@ -283,6 +289,7 @@ function Dashboard() {
         }}
         onApplication={(id) => {
           setJustCreated(null);
+          setInstallationsToken(null);
           setAppId(id);
           if (page === 'applications') {
             setPage('overview');
@@ -300,9 +307,16 @@ function Dashboard() {
             <PageBody>
               <Panel padded>
                 <Stack spacing={2} sx={{ alignItems: 'flex-start' }}>
-                  <Typography>You are not a member of any organization yet.</Typography>
+                  <Stack spacing={0.5}>
+                    <Typography sx={{ fontWeight: 600 }}>
+                      You&apos;re not in any organization
+                    </Typography>
+                    <Typography sx={{ fontSize: 12, color: tokens.textSecondary }}>
+                      Create one, or ask someone to add you to theirs.
+                    </Typography>
+                  </Stack>
                   <Button variant="contained" onClick={() => setCreatingOrg(true)}>
-                    Create an organization
+                    New organization
                   </Button>
                 </Stack>
               </Panel>
@@ -320,6 +334,23 @@ function Dashboard() {
               setPage('overview');
             }}
             onNew={() => setCreatingApp(true)}
+            emptyOrganizationActions={
+              <DangerZone
+                orgId={orgId}
+                orgName={membership.organizationName}
+                orgSlug={membership.organizationSlug}
+                app={null}
+                canDeleteApplication={false}
+                canDeleteOrganization={can(role, 'organization.manage')}
+                onOrganizationDeleted={() => {
+                  toast(`${membership.organizationName} was deleted.`);
+                  setOrgId(null);
+                  setAppId(null);
+                  localStorage.removeItem(APP_KEY);
+                  setPage('applications');
+                }}
+              />
+            }
           />
         ) : current === 'overview' ? (
           <OverviewPage
@@ -355,6 +386,9 @@ function Dashboard() {
           <InstallationsPage
             app={app}
             canManage={can(role, 'applications.manage')}
+            canReadTokens={can(role, 'credentials.manage')}
+            tokenFilter={installationsToken}
+            onClearToken={() => setInstallationsToken(null)}
             onOpenSettings={() => openSettings('general')}
           />
         ) : current === 'audit' ? (
@@ -375,6 +409,24 @@ function Dashboard() {
             onTab={setSettingsTab}
             currentUserId={data.user.id}
             onOpenChannels={() => setPage('channels')}
+            onShowInstallations={(token) => {
+              setInstallationsToken({ id: token.id, name: token.name });
+              setPage('installations');
+            }}
+            onApplicationDeleted={(result) => {
+              const { message, tone } = applicationDeletedMessage(app.name, result);
+              toast(message, tone);
+              setAppId(null);
+              localStorage.removeItem(APP_KEY);
+              setPage('applications');
+            }}
+            onOrganizationDeleted={() => {
+              toast(`${membership.organizationName} was deleted.`);
+              setOrgId(null);
+              setAppId(null);
+              localStorage.removeItem(APP_KEY);
+              setPage('applications');
+            }}
           />
         )}
       </Box>

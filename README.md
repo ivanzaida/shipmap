@@ -277,8 +277,9 @@ after `UPDATE_ATTEMPT_RETENTION_DAYS` (365).
 The server records its own offers, one row per installation and release
 (ADR 0016), and `GET /v1/applications/:appId/metrics/funnel` returns the
 offer → install funnel: installations offered a release in the window and how
-many of exactly those started, installed or only failed it. The dashboard does
-not show the funnel or enrollment tokens yet.
+many of exactly those started, installed or only failed it. Owners and admins
+manage enrollment tokens on Settings · Channels; the dashboard does not show
+the funnel yet.
 
 ## Crash-reporting tools (ADR 0011)
 
@@ -326,7 +327,9 @@ Webhooks go only to public `https` URLs unless the instance sets
 - Channels, applications and organizations can be deleted (ADR 0019):
   immediately and for good, by owners and admins (organizations: owners only),
   with the slug echoed as `?confirm=<slug>`. An application's objects are
-  removed from the bucket after its rows; the audit log is kept. See
+  removed from the bucket after its rows; the audit log is kept. In the
+  dashboard: Settings · General · Danger zone, and Delete channel… in the
+  channel row menu on Settings · Channels. See
   [docs/operations.md](docs/operations.md#deleting-a-channel-application-or-organization-adr-0019).
 - Update reports are capped per application at
   `UPDATE_REPORT_QUOTA_PER_APPLICATION_PER_DAY` (default 500000 per 24 hours)

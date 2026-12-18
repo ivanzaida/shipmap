@@ -80,6 +80,11 @@ export class ApiClient {
     return this.parse(await this.raw('PATCH', path, undefined, body), schema);
   }
 
+  /** DELETE for endpoints that answer with a body, e.g. what a deletion removed. */
+  async delete<T extends z.ZodType>(path: string, schema: T): Promise<z.infer<T>> {
+    return this.parse(await this.raw('DELETE', path, undefined, undefined), schema);
+  }
+
   /** For endpoints that answer 204 No Content. */
   async send(method: 'POST' | 'PUT' | 'DELETE', path: string, body?: object): Promise<void> {
     const response = await this.raw(method, path, undefined, body);

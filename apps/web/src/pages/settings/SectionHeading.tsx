@@ -8,8 +8,11 @@ export function SectionHeading({
   badge,
   help,
   action,
+  tone,
 }: {
   title: string;
+  /** `danger` for the Danger zone. */
+  tone?: 'danger';
   /** A small label beside the title, e.g. who the section is for. */
   badge?: string;
   help?: ReactNode;
@@ -23,7 +26,15 @@ export function SectionHeading({
     >
       <Stack spacing={0.5} sx={{ maxWidth: 720, flex: 1, minWidth: 0 }}>
         <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-          <Typography sx={{ fontSize: 16, fontWeight: 600 }}>{title}</Typography>
+          <Typography
+            sx={{
+              fontSize: 16,
+              fontWeight: 600,
+              color: tone === 'danger' ? tokens.danger : undefined,
+            }}
+          >
+            {title}
+          </Typography>
           {badge && (
             <Box
               component="span"

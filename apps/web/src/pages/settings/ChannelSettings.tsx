@@ -3,6 +3,7 @@ import {
   Dialog,
   DialogActions,
   DialogContent,
+  Divider,
   Menu,
   MenuItem,
   Stack,
@@ -16,23 +17,28 @@ import {
 } from '@mui/material';
 import {
   ApplicationSchema,
+  ChannelDeletionSchema,
   ChannelDistributionSchema,
   ChannelSchema,
   CreateChannelRequestSchema,
   DisplayNameSchema,
+  EnrollmentTokenSchema,
+  IncomingWebhookSchema,
   pageSchema,
   type Channel,
   type Page,
 } from '@shipmap/contracts';
 import { useQueries, useQuery } from '@tanstack/react-query';
-import { Plus } from 'lucide-react';
+import { ArrowRightLeft, History, Plus, Ticket, Webhook } from 'lucide-react';
 import { useState } from 'react';
+import { z } from 'zod';
 import { ApiRequestError, api } from '../../api/client';
 import { MutationError, useApiMutation, useOptimisticMutation } from '../../components/mutation';
 import { QueryState } from '../../components/status';
 import { useToast } from '../../components/toast';
 import { Field, Mono, Panel, StatusBadge, formatDay } from '../../components/ui';
 import { tokens } from '../../theme';
+import { DeleteDialog, type Consequence } from './DangerZone';
 import {
   DialogHeader,
   OptionCard,
@@ -44,6 +50,8 @@ import {
 } from './parts';
 
 const ChannelPage = pageSchema(ChannelSchema);
+const TokenPage = pageSchema(EnrollmentTokenSchema);
+const IncomingWebhookList = z.array(IncomingWebhookSchema);
 
 /** "Internal QA" → "internal-qa", within the slug rules. */
 const suggestSlug = (name: string): string =>
@@ -85,6 +93,11 @@ export function ChannelSettings({
   const [creating, setCreating] = useState(false);
   const [renaming, setRenaming] = useState<Channel | null>(null);
   const [menu, setMenu] = useState<{ anchor: HTMLElement; channel: Channel } | null>(null);
+  const [deleting, setDeleting] = useState<Channel | null>(null);
+  const defaultChannelId = application.data?.defaultChannelId;
+  const defaultChannel = channels.data?.items.find((channel) => channel.id === defaultChannelId);
+  const distributionOf = (channel: Channel) =>
+    distributions[channels.data?.items.findIndex((item) => item.id === channel.id) ?? -1]?.data;
   const toggle = useOptimisticMutation({
     queryKey: ['channels', appId],
     mutationFn: (input: { id: string; visibility: Channel['visibility'] }) =>
@@ -100,7 +113,7 @@ export function ChannelSettings({
   return (
     <SettingsSection
       title="Channels"
-      help="Each installation follows one channel. Public channels can be chosen by the app when it registers (the SDK's channel setting); private ones only by moving installations on the Installations page. Channels cannot be deleted."
+      help="Each installation follows one channel. Public channels can be chosen by the app when it registers (the SDK's channel setting); private ones by moving installations on the Installations page, or with an enrollment token below. The default channel cannot be deleted."
       action={
         canManage && (
           <Button variant="contained" startIcon={<Plus />} onClick={() => setCreating(true)}>
@@ -208,7 +221,38 @@ export function ChannelSettings({
         >
           Open on Channels
         </MenuItem>
+        {menu && canManage && <Divider />}
+        {menu && canManage && (
+          <MenuItem
+            disabled={menu.channel.id === defaultChannelId}
+            sx={{ color: tokens.danger, flexDirection: 'column', alignItems: 'flex-start' }}
+            onClick={() => {
+              setDeleting(menu.channel);
+              setMenu(null);
+            }}
+          >
+            Delete channel…
+            {menu.channel.id === defaultChannelId && (
+              <Typography sx={{ fontSize: 11, color: tokens.textTertiary }}>
+                The default channel can&apos;t be deleted.
+              </Typography>
+            )}
+          </MenuItem>
+        )}
       </Menu>
+      {deleting && (
+        <DeleteChannelDialog
+          appId={appId}
+          channel={deleting}
+          defaultChannelName={defaultChannel?.name ?? 'the default channel'}
+          activeRollout={distributionOf(deleting)?.activeRollout ?? null}
+          onClose={() => setDeleting(null)}
+          onDeleted={(message) => {
+            setDeleting(null);
+            toast(message);
+          }}
+        />
+      )}
       {creating && (
         <NewChannelDialog
           appId={appId}
@@ -370,5 +414,100 @@ function RenameChannelDialog({ channel, onClose }: { channel: Channel; onClose: 
         </Button>
       </DialogActions>
     </Dialog>
+  );
+}
+
+function DeleteChannelDialog({
+  appId,
+  channel,
+  defaultChannelName,
+  activeRollout,
+  onClose,
+  onDeleted,
+}: {
+  appId: string;
+  channel: Channel;
+  defaultChannelName: string;
+  activeRollout: { version: string; status: string } | null;
+  onClose: () => void;
+  onDeleted: (message: string) => void;
+}) {
+  // Counts for the dialog; missing data only drops the number.
+  const webhooks = useQuery({
+    queryKey: ['incoming-webhooks', appId],
+    retry: false,
+    queryFn: ({ signal }) =>
+      api.get(`/v1/applications/${appId}/incoming-webhooks`, IncomingWebhookList, signal),
+  });
+  const enrollmentTokens = useQuery({
+    queryKey: ['enrollment-tokens', appId],
+    retry: false,
+    queryFn: ({ signal }) =>
+      api.get(`/v1/applications/${appId}/enrollment-tokens?limit=100`, TokenPage, signal),
+  });
+  const remove = useApiMutation(
+    () =>
+      api.delete(
+        `/v1/channels/${channel.id}?confirm=${encodeURIComponent(channel.slug)}`,
+        ChannelDeletionSchema,
+      ),
+    [
+      ['channels', appId],
+      ['application', appId],
+      ['incoming-webhooks', appId],
+      ['enrollment-tokens', appId],
+      ['installations', appId],
+    ],
+    (result) =>
+      onDeleted(
+        `${channel.name} was deleted. ${result.installationsMoved} ${result.installationsMoved === 1 ? 'installation' : 'installations'} moved to ${defaultChannelName}.`,
+      ),
+  );
+  const hooks = webhooks.data?.filter((hook) => hook.channelId === channel.id).length ?? 0;
+  const activeTokens =
+    enrollmentTokens.data?.items.filter(
+      (token) => token.channelId === channel.id && token.status === 'active',
+    ).length ?? 0;
+  const consequences: Consequence[] = [
+    {
+      icon: ArrowRightLeft,
+      text: `Its installations move to ${defaultChannelName}, the default channel, and from their next check get what ${defaultChannelName} offers. They keep their credentials and history.`,
+    },
+    {
+      icon: History,
+      text: 'Its finished rollouts and their decision history are deleted. Releases stay: they belong to the application.',
+    },
+  ];
+  if (hooks > 0) {
+    consequences.push({
+      icon: Webhook,
+      danger: true,
+      text: `${hooks} incoming ${hooks === 1 ? 'webhook' : 'webhooks'} for this channel ${hooks === 1 ? 'is' : 'are'} deleted and ${hooks === 1 ? 'its URL stops' : 'their URLs stop'} working.`,
+    });
+  }
+  if (activeTokens > 0) {
+    consequences.push({
+      icon: Ticket,
+      danger: true,
+      text: `${activeTokens} enrollment ${activeTokens === 1 ? 'token' : 'tokens'} for this channel ${activeTokens === 1 ? 'stops' : 'stop'} working.`,
+    });
+  }
+  return (
+    <DeleteDialog
+      title={`Delete the ${channel.name} channel?`}
+      summary="The channel is removed now. This cannot be undone."
+      slug={channel.slug}
+      confirmLabel="Delete channel"
+      consequences={consequences}
+      refusal={
+        activeRollout
+          ? `${channel.name} has a ${activeRollout.status} rollout of ${activeRollout.version}. Cancel it on Channels, or let it finish, first.`
+          : undefined
+      }
+      busy={remove.isPending}
+      error={remove.error}
+      onConfirm={() => remove.mutate(undefined)}
+      onClose={onClose}
+    />
   );
 }

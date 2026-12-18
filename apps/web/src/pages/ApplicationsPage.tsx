@@ -24,7 +24,7 @@ import {
 } from '@shipmap/contracts';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { GitBranch, Plus } from 'lucide-react';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { ApiRequestError, api } from '../api/client';
 import { MutationError, useApiMutation } from '../components/mutation';
 import {
@@ -70,6 +70,7 @@ export function ApplicationsPage({
   canCreate,
   onOpen,
   onNew,
+  emptyOrganizationActions,
 }: {
   organizationName: string;
   applications: UseQueryResult<{ items: Application[] }>;
@@ -77,6 +78,8 @@ export function ApplicationsPage({
   canCreate: boolean;
   onOpen: (id: string) => void;
   onNew: () => void;
+  /** Shown once the organization has no applications, e.g. deleting it. */
+  emptyOrganizationActions?: ReactNode;
 }) {
   const items = applications.data?.items ?? [];
   return (
@@ -212,9 +215,10 @@ export function ApplicationsPage({
         <Typography
           sx={{ maxWidth: 720, fontSize: 12, color: tokens.textTertiary, lineHeight: 1.5 }}
         >
-          Applications cannot be deleted; close new installations instead. A slug is fixed once
-          created; the name can change in the application's Settings.
+          Delete an application in its Settings · General. A slug is fixed once created; the name
+          can change in the application's Settings.
         </Typography>
+        {applications.isSuccess && items.length === 0 && emptyOrganizationActions}
       </PageBody>
     </>
   );

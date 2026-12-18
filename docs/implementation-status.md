@@ -11,6 +11,38 @@ Everything passes against real PostgreSQL and RustFS; the automatic rollout
 path was additionally exercised end to end with the real worker and checked
 in a browser. Remaining gaps are listed under "Not verified / known gaps".
 
+## Completed after M6: dashboard for enrollment tokens and deletion
+
+- **Design:** `design/design.pen` rows "Settings — enrollment tokens" and
+  "Deleting channels, applications and organizations" (screens, states, page
+  maps), approved before porting.
+- **Enrollment tokens** (`pages/settings/EnrollmentTokenSettings.tsx`): a
+  section under Channels on Settings · Channels for owners and admins
+  (`credentials.manage`): table with name and creator, channel, uses, expiry,
+  last use and status; New token (name, a private channel, 7 / 30 / 90 days,
+  1 year or never, a use limit or No limit) and the token shown once with the
+  SDK line; Show installations and Revoke in the row menu; notes for no
+  private channel, no tokens yet and closed registration. Installations shows
+  "Enrolled with …" as a removable filter (`?enrollmentTokenId=`) and "via
+  token …" under an enrolled installation's channel.
+- **Deletion** (`pages/settings/DangerZone.tsx`): Danger zone on Settings ·
+  General (Delete application for owners and admins, Delete organization for
+  owners) and, for an organization without applications, under its
+  Applications list; Delete channel… in the channel row menu (off for the
+  default channel). Each dialog lists what goes and what stays, refuses a
+  channel with a scheduled, running or paused rollout, and needs the slug
+  typed; the toast uses the API's counts, a warning one when storage was not
+  fully purged. Deleting the current application opens Applications;
+  deleting the organization switches to the next one. Toasts gained a warning
+  tone; the API client gained `delete` for responses with a body.
+- **Verified in a browser** against the demo stack at 1440 px: creating a
+  private channel and a token (dialog, shown-once token, row), Show
+  installations with its filter, the disabled delete on the default channel,
+  the active-rollout refusal on Beta, deleting a channel with a token
+  (installations moved, token gone), deleting a scratch application and a
+  scratch organization. Not seen in a browser: an installation enrolled by a
+  token (the "via token" line), revocation, and storage leftovers.
+
 ## Completed after M6: deleting organizations, applications and channels (ADR 0019)
 
 - **Rules (ADR 0019):** hard delete, immediately, in one transaction; the
@@ -1270,14 +1302,12 @@ branches (ADRs 0014–0017, 0019, 0021); items fixed since M6 were removed.
   sessions").
 - Deletion (ADR 0019): no soft delete or undo (restore from backup); no
   preview endpoint that counts what a deletion would remove; storage is
-  purged inside the request, not by a worker job. No dashboard screens yet
-  (designed and approved in `design/design.pen`).
+  purged inside the request, not by a worker job.
 - Rollouts: a policy cannot be edited after start (cancel and start a new
   rollout); the scheduler polls (default 60 s) instead of using delayed jobs,
   which is enough at MVP scale.
-- Installations: enrollment tokens have no dashboard screens yet (API only,
-  ADR 0016; screens designed and approved). The registration quota is an
-  instance setting with no dashboard view.
+- Installations: the registration quota is an instance setting with no
+  dashboard view.
 - Telemetry: by decision (ADR 0016) the server records offers but not check
   completions (only the throttled `last_seen_at`); the funnel covers only
   offers made after the change. Metrics are computed on demand from indexed
@@ -1357,7 +1387,7 @@ None. In this development environment, builds that spawn native tools need
    Rust end-to-end suite plus worker lifecycle tests in CI, each on its own
    branch.
 2. Dashboard: port the approved designs for the instance administrator and
-   sessions, enrollment tokens, deletion and editing a rollout; design the
+   sessions and for editing a rollout once their branches merge; design the
    offer funnel on Overview and the artifact verification states on
    Releases.
 3. Post-MVP candidates: running the macOS adapters on a Mac against real
