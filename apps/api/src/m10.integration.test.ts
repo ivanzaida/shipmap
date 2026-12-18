@@ -218,8 +218,9 @@ describeIntegration('Email alerts (HTTP + PostgreSQL + S3)', () => {
         'rollout.paused',
         'api_key.expiring',
         'webhook.failing',
+        'channel_head.expiring',
       ]);
-      expect((await settings(admin)).alerts.filter((item) => item.default)).toHaveLength(3);
+      expect((await settings(admin)).alerts.filter((item) => item.default)).toHaveLength(4);
       const seen = await settings(viewer);
       expect(seen.alerts.map((item) => item.alert)).toEqual([
         'rollout.paused',
@@ -228,6 +229,7 @@ describeIntegration('Email alerts (HTTP + PostgreSQL + S3)', () => {
         'rollout.started',
         'release.revoked',
         'release.published',
+        'channel_head.expiring',
       ]);
       expect(seen.alerts.some((item) => item.enabled || item.default)).toBe(false);
     });
