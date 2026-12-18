@@ -29,6 +29,13 @@ export interface SelectionInput {
   } | null;
   /** The version the installation runs is a revoked release of this app. */
   currentReleaseRevoked: boolean;
+  /**
+   * Release IDs listed in the channel's current signed head (ADR 0021), or
+   * null when the application's freshness mode is `off`. When set, only
+   * these releases are candidates; an empty set (no head yet) offers
+   * nothing, so the server never makes offers its enforcing clients reject.
+   */
+  permitted?: ReadonlySet<string> | null;
 }
 
 export type SelectionResult =
@@ -47,6 +54,11 @@ export type SelectionResult =
 const offerable = (release: SelectableRelease): boolean =>
   release.status === 'published' && !release.withdrawn;
 
+const permittedBy =
+  (permitted: ReadonlySet<string> | null | undefined) =>
+  (release: SelectableRelease): boolean =>
+    !permitted || permitted.has(release.releaseId);
+
 const supports = (release: SelectableRelease, target: ArtifactTarget): boolean =>
   release.targets.some((candidate) => targetKey(candidate) === targetKey(target));
 
@@ -60,10 +72,13 @@ const supports = (release: SelectableRelease, target: ArtifactTarget): boolean =
  *   revoked or the installation changed channels.
  * - An active rollout's candidate goes only to installations in its cohort;
  *   everyone else falls back to the channel baseline.
+ * - With a freshness mode other than `off`, a release missing from the
+ *   channel's signed head is treated like a withdrawn one (ADR 0021).
  */
 export function selectUpdate(input: SelectionInput): SelectionResult {
   const isNewer = (release: SelectableRelease): boolean =>
     compareVersions(release.version, input.currentVersion) > 0;
+  const inHead = permittedBy(input.permitted);
 
   const options: { release: SelectableRelease; rolloutId: string | null }[] = [];
   let candidateOutsideCohort = false;
@@ -72,6 +87,7 @@ export function selectUpdate(input: SelectionInput): SelectionResult {
     rollout &&
     isActiveRollout(rollout.status) &&
     offerable(rollout.release) &&
+    inHead(rollout.release) &&
     isNewer(rollout.release)
   ) {
     const bucket = cohortBucket(rollout.rolloutId, rollout.cohortSalt, input.installationId);
@@ -81,7 +97,12 @@ export function selectUpdate(input: SelectionInput): SelectionResult {
       candidateOutsideCohort = true;
     }
   }
-  if (input.baseline && offerable(input.baseline) && isNewer(input.baseline)) {
+  if (
+    input.baseline &&
+    offerable(input.baseline) &&
+    inHead(input.baseline) &&
+    isNewer(input.baseline)
+  ) {
     options.push({ release: input.baseline, rolloutId: null });
   }
 

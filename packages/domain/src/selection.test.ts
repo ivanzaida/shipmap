@@ -207,4 +207,39 @@ describe('selectUpdate', () => {
       currentReleaseRevoked: true,
     });
   });
+
+  describe('with a signed channel head (ADR 0021)', () => {
+    it('offers only releases the head lists', () => {
+      const baseline = release('2.0.0');
+      const candidate = release('3.0.0');
+      const id = installation(true, 5000);
+      const both = input({
+        installationId: id,
+        baseline,
+        rollout: rollout(candidate, 5000),
+      });
+      expect(selectUpdate({ ...both, permitted: new Set([baseline.releaseId]) })).toMatchObject({
+        kind: 'offer',
+        releaseId: baseline.releaseId,
+      });
+      expect(
+        selectUpdate({ ...both, permitted: new Set([baseline.releaseId, candidate.releaseId]) }),
+      ).toMatchObject({ kind: 'offer', releaseId: candidate.releaseId });
+      // `null` means freshness mode off: no narrowing.
+      expect(selectUpdate({ ...both, permitted: null })).toMatchObject({
+        releaseId: candidate.releaseId,
+      });
+    });
+
+    it('offers nothing while no head exists', () => {
+      expect(selectUpdate(input({ baseline: release('2.0.0'), permitted: new Set() }))).toEqual({
+        kind: 'up_to_date',
+      });
+      expect(
+        selectUpdate(
+          input({ baseline: release('2.0.0'), permitted: new Set(), currentReleaseRevoked: true }),
+        ),
+      ).toEqual({ kind: 'current_release_revoked' });
+    });
+  });
 });
