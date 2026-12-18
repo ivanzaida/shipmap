@@ -8,7 +8,8 @@ import { loadRootDotenv } from '../config/load-env';
 const USAGE = `Usage: SHIPMAP_BOOTSTRAP_PASSWORD=... npm run bootstrap:owner -- \\
   --email <email> --name <display name> --org-slug <slug> --org-name <name>
 
-Creates the first owner account and organization. Works once per database.
+Creates the first owner account and organization and makes that account the
+first instance administrator (ADR 0018). Works once per database.
 The password is read only from SHIPMAP_BOOTSTRAP_PASSWORD so it never appears
 in process listings or shell history as an argument.`;
 

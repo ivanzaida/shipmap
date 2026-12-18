@@ -43,7 +43,12 @@ export class OrganizationsService {
       .orderBy('o.slug', 'ASC')
       .getRawMany<{ id: string; slug: string; name: string; role: RoleName }>();
     return {
-      user: { id: user.id, email: user.emailNormalized, displayName: user.displayName },
+      user: {
+        id: user.id,
+        email: user.emailNormalized,
+        displayName: user.displayName,
+        instanceAdmin: user.isInstanceAdmin,
+      },
       memberships: rows.map((row) => ({
         organizationId: row.id,
         organizationSlug: row.slug,

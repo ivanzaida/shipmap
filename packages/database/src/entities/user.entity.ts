@@ -37,6 +37,14 @@ export class UserEntity {
   @Column({ name: 'password_reset_expires_at', type: 'timestamptz', nullable: true })
   passwordResetExpiresAt!: Date | null;
 
+  /** Instance administrator (ADR 0018), independent of organization roles. */
+  @Column({ name: 'is_instance_admin', type: 'boolean', default: false })
+  isInstanceAdmin!: boolean;
+
+  /** Set exactly while the status is `disabled`. */
+  @Column({ name: 'disabled_at', type: 'timestamptz', nullable: true })
+  disabledAt!: Date | null;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz', precision: 3 })
   createdAt!: Date;
 

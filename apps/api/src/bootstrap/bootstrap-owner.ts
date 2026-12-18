@@ -34,7 +34,8 @@ export class BootstrapError extends Error {
 }
 
 /**
- * Creates the first active user, their organization and owner membership.
+ * Creates the first active user, their organization and owner membership,
+ * and makes that user the first instance administrator (ADR 0018).
  * Succeeds at most once per database: the singleton `system_bootstrap` row is
  * inserted in the same transaction, so a second run (or a concurrent one)
  * fails on its primary key and changes nothing.
@@ -84,6 +85,9 @@ export async function bootstrapOwner(
           status: 'active',
           activationTokenHash: null,
           activationExpiresAt: null,
+          // The person who set up the server is its first instance
+          // administrator (ADR 0018).
+          isInstanceAdmin: true,
         }),
       );
       const organization = await manager.save(
@@ -111,7 +115,7 @@ export async function bootstrapOwner(
         resourceId: organization.id,
         requestId: null,
       });
-      audit.details = { ownerUserId: user.id, slug: organization.slug };
+      audit.details = { ownerUserId: user.id, slug: organization.slug, instanceAdmin: true };
       await manager.save(audit);
       return { userId: user.id, organizationId: organization.id };
     });

@@ -27,4 +27,8 @@ export class AuthSessionEntity {
 
   @Column({ name: 'revoke_reason', type: 'varchar', length: 64, nullable: true })
   revokeReason!: string | null;
+
+  /** User-Agent sent at sign-in, trimmed to 512 characters (ADR 0018). */
+  @Column({ name: 'user_agent', type: 'varchar', length: 512, nullable: true })
+  userAgent!: string | null;
 }

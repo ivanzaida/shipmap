@@ -9,6 +9,7 @@ import {
   OrganizationEntity,
   ReleaseEntity,
   SigningKeyEntity,
+  UserEntity,
 } from '@shipmap/database';
 import {
   API_KEY_SCOPES,
@@ -53,6 +54,25 @@ function isApiKeyScope(permission: Permission): permission is ApiKeyScope {
 @Injectable()
 export class AccessService {
   constructor(@Inject(DATA_SOURCE) private readonly dataSource: DataSource) {}
+
+  /**
+   * Instance-level administration (ADR 0018): only an active account with the
+   * instance administrator flag passes; organization roles do not count.
+   * Pass the transaction's manager to re-check under the caller's locks.
+   */
+  async requireInstanceAdmin(
+    principal: UserPrincipal,
+    manager: EntityManager = this.dataSource.manager,
+  ): Promise<UserEntity> {
+    const user = await manager.findOneBy(UserEntity, { id: principal.userId });
+    if (!user || user.status !== 'active' || !user.isInstanceAdmin) {
+      throw ApiError.forbidden(
+        'instance_admin_required',
+        'This route requires an instance administrator',
+      );
+    }
+    return user;
+  }
 
   async requireOrganization(
     principal: UserPrincipal,
