@@ -52,12 +52,33 @@ never from committed files. Telemetry retention is set on the worker with
 `TELEMETRY_RAW_RETENTION_DAYS` (default 90) and
 `UPDATE_ATTEMPT_RETENTION_DAYS` (default 365). The API caps valid update
 reports per application with `UPDATE_REPORT_QUOTA_PER_APPLICATION_PER_DAY`
-(default 500000 per 24 hours); raise it for very large fleets. Outbound
+(default 500000 per 24 hours); raise it for very large fleets.
+New installations are capped per application with
+`REGISTRATION_QUOTA_PER_APPLICATION_PER_DAY` (default 50000 per 24 hours,
+ADR 0016); when it is used up, registration answers 429
+`registration_quota_exceeded` with `Retry-After`, existing installations keep
+updating and the SDK retries later. Raise it before a launch or a mass
+deployment that installs more than that in a day. The worker deletes offer
+records (`update_offers`) with the same `UPDATE_ATTEMPT_RETENTION_DAYS` as
+update attempts. Outbound
 webhooks (ADR 0011) are delivered by the worker every
 `WEBHOOK_DELIVERY_INTERVAL_SECONDS` (10); finished deliveries are kept
 `WEBHOOK_DELIVERY_RETENTION_DAYS` (30). `WEBHOOK_ALLOW_PRIVATE_TARGETS` and
 `WEBHOOK_ALLOW_INSECURE_HTTP` must have the same value for the API and the
 worker; keep both `false` unless receivers live inside your network.
+
+The worker verifies uploaded artifacts (ADR 0015) and therefore needs the same
+`S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`,
+`S3_SECRET_ACCESS_KEY` and `S3_FORCE_PATH_STYLE` as the API (required; it
+reads and copies objects but never issues URLs). It picks up finalize
+requests every `ARTIFACT_VERIFICATION_INTERVAL_SECONDS` (2); a claim lapses
+after `ARTIFACT_VERIFICATION_LEASE_SECONDS` (120) without renewal and is
+renewed while hashing, and a storage error is retried after
+`ARTIFACT_VERIFICATION_RETRY_SECONDS` (30). Without a running worker,
+artifacts stay `verifying` and releases cannot be published. To watch the
+backlog, alert on rows from `SELECT count(*), min(verification_requested_at)
+FROM artifacts WHERE status = 'verifying' AND verification_requested_at <
+now() - interval '15 minutes'` and on worker log lines `Artifact … failed`.
 
 Email (ADR 0012) is on only when `SMTP_URL`, `MAIL_FROM` and `PUBLIC_URL` are
 set on the API (it queues account email) and on the worker (it sends, and
@@ -191,9 +212,10 @@ Redis, so work goes on. Only startup requires both: a worker that cannot reach
 either exits with code 1 and `Failed to start Shipmap worker`, so let the
 supervisor restart it. On SIGTERM or SIGINT the worker stops its timers, waits
 for job runs in flight and then closes Redis and the database pool. A batch
-of slow webhook or SMTP deliveries can outlast a short stop grace period
+of slow webhook or SMTP deliveries, or hashing a large artifact, can outlast a short stop grace period
 (Docker's default is 10 s); being killed mid-run is safe: rollout evaluation
-runs in transactions, and webhook and email deliveries use leases.
+runs in transactions, and webhook and email deliveries and artifact
+verification claims use leases.
 
 ### Reclaim orphaned storage
 
@@ -212,10 +234,41 @@ touched, which protects uploads and finalizes in flight), `--application <id>`
 `artifacts/` in the layouts Shipmap writes are considered; anything else in the
 bucket is left alone. Objects referenced by an artifact row (every published
 release, revoked ones included) and staging objects of pending uploads are
-kept. Deletions are re-checked against the database just before they happen
+kept, and so is every object of an artifact that is being verified (ADR 0015). Deletions are re-checked against the database just before they happen
 and recorded per application as `storage.orphans_deleted` in the audit log. Run
 it after a backup when storage grows unexpectedly; it needs the API's
 `DATABASE_URL` and `S3_*` settings.
+
+### Deleting a channel, application or organization (ADR 0019)
+
+Deletion is immediate and final; there is no undo and no grace period.
+Owners and admins delete channels and applications, only owners delete
+organizations, and every request must echo the slug
+(`DELETE /v1/applications/{appId}?confirm=<slug>`).
+
+- **Channel:** refused for the default channel and while a rollout is
+  scheduled, running or paused. Installations move to the default channel.
+- **Application:** removes its rows in one transaction (installations and
+  their credentials stop working at once, API keys and webhooks too), then
+  deletes its objects from the bucket. The response's `storage.complete` is
+  false when some objects could not be deleted (for example the bucket was
+  unreachable); `storage:gc` removes those leftovers after its grace period,
+  so run it as above if that happens.
+- **Organization:** every application as above, then the memberships. Users
+  keep their accounts. The organization's audit log stays in `audit_logs`
+  (same `organization_id`, ending with `organization.deleted`) but nothing in
+  the dashboard shows it any more. To read it:
+  `SELECT * FROM audit_logs WHERE organization_id = '<id>' ORDER BY created_at`;
+  to remove it, `DELETE` the same rows.
+
+### An application or organization was deleted by mistake
+
+Restore from backup; there is no other way back. Restore the database
+snapshot and the `artifacts/` objects from **before** the deletion into a
+separate database and bucket, then copy what is needed back (or switch over if
+nothing else changed since). Installations that called the API after the
+deletion received `401` and keep retrying with backoff; they work again once
+their rows are back.
 
 ## Backup and restore
 
@@ -234,7 +287,9 @@ every finalized artifact the database references exists.
 **Ordering and consistency:** take the database backup first and the bucket
 copy after it; objects referenced by a database snapshot always exist in a
 later bucket copy because objects are never deleted outside explicit
-garbage collection.
+garbage collection and explicit deletion of an application or organization
+(ADR 0019). To be able to undo such a deletion, keep bucket copies (or object
+versioning) at least as long as database backups.
 
 **Caveat:** restoring a database snapshot taken before the initial owner was
 bootstrapped re-enables the bootstrap command.

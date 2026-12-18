@@ -91,6 +91,17 @@ describe('parseApiEnv', () => {
     expect(env.LAST_SEEN_WRITE_INTERVAL_SECONDS).toBe(300);
     expect(env.UPDATE_REPORT_RATE_LIMIT_PER_HOUR).toBe(120);
     expect(env.UPDATE_REPORT_QUOTA_PER_APPLICATION_PER_DAY).toBe(500_000);
+    expect(env.REGISTRATION_QUOTA_PER_APPLICATION_PER_DAY).toBe(50_000);
+  });
+
+  it('bounds the per-application registration quota', () => {
+    expect(
+      parseApiEnv({ ...validEnv(), REGISTRATION_QUOTA_PER_APPLICATION_PER_DAY: '1200' })
+        .REGISTRATION_QUOTA_PER_APPLICATION_PER_DAY,
+    ).toBe(1200);
+    expect(() =>
+      parseApiEnv({ ...validEnv(), REGISTRATION_QUOTA_PER_APPLICATION_PER_DAY: '0' }),
+    ).toThrow();
   });
 
   it('leaves email off unless SMTP_URL, MAIL_FROM and PUBLIC_URL are all set', () => {

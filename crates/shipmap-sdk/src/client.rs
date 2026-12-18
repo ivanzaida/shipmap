@@ -2,8 +2,10 @@
 //! verified downloads. Construction never touches the network, so the host
 //! application's startup never waits on Shipmap.
 
+use crate::backoff::{registration_retry_delay, MAX_REGISTRATION_DEFERRAL};
 use crate::config::ShipmapConfig;
 use crate::context::UpdateContext;
+use crate::credential::{CredentialStorage, Credentials, SecretStore};
 use crate::error::SdkError;
 use crate::state::{
     self, ActiveAttempt, AttemptOutcome, CompletedAttempt, PendingAttempt, QueuedReport, SdkState,
@@ -19,6 +21,7 @@ use shipmap_updater::{
 };
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
+use std::time::Duration;
 
 /// What the previous launch's pending update turned into.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,6 +113,8 @@ pub struct ShipmapClient {
     http: reqwest::blocking::Client,
     download_http: reqwest::blocking::Client,
     state: Mutex<SdkState>,
+    /// Optional OS credential store (ADR 0017); never used under `state`.
+    credentials: Credentials,
     /// Snapshot served synchronously by `update_context`; it only changes at
     /// initialization and when the installation (re-)registers.
     context: RwLock<UpdateContext>,
@@ -158,8 +163,16 @@ fn verification_error_code(error: &UpdateError) -> Option<&'static str> {
 
 impl ShipmapClient {
     /// Loads local state and resolves the previous launch's pending update.
-    /// Performs no network I/O.
+    /// Performs no network I/O and does not touch the OS credential store.
     pub fn initialize(config: ShipmapConfig) -> Result<(Self, LaunchReport), SdkError> {
+        let store = os_secret_store(&config);
+        Self::initialize_with_store(config, store)
+    }
+
+    pub(crate) fn initialize_with_store(
+        config: ShipmapConfig,
+        store: Option<Box<dyn SecretStore>>,
+    ) -> Result<(Self, LaunchReport), SdkError> {
         let base = validate_endpoint(&config.endpoint, config.allow_insecure_loopback)?;
         if config.trusted_keys.is_empty() {
             return Err(SdkError::InvalidConfig(
@@ -195,6 +208,7 @@ impl ShipmapClient {
                 http,
                 download_http,
                 state: Mutex::new(state),
+                credentials: Credentials::new(store),
                 context: RwLock::new(context),
             },
             report,
@@ -218,6 +232,15 @@ impl ShipmapClient {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Where the installation credential is kept (ADR 0017). Without the
+    /// `os-credential-store` feature this is always `StateFile`. With it,
+    /// `StateFileFallback` reports that the OS store failed and the
+    /// credential is in the state file; hosts may log it. Never contains the
+    /// credential. Synchronous; no I/O.
+    pub fn credential_storage(&self) -> CredentialStorage {
+        self.credentials.storage()
     }
 
     /// The state lock is never held across network I/O. A poisoned lock still
@@ -440,9 +463,112 @@ impl ShipmapClient {
         })
     }
 
-    fn ensure_registered(&self) -> Result<String, SdkError> {
-        if let Some(credential) = self.lock_state().credential.clone() {
+    /// The installation credential, if there is a usable one. Moves a
+    /// credential found in the state file into the OS store (migration and
+    /// recovery from an earlier fallback) and reads one the store holds.
+    /// Store I/O happens without the state lock.
+    fn current_credential(&self) -> Result<Option<String>, SdkError> {
+        let (installation_id, credential, in_store) = {
+            let state = self.lock_state();
+            (
+                state.installation_id.clone(),
+                state.credential.clone(),
+                state.credential_in_os_store,
+            )
+        };
+        let Some(installation_id) = installation_id else {
             return Ok(credential);
+        };
+        match credential {
+            Some(credential) if in_store => Ok(Some(credential)),
+            Some(credential) => {
+                if self.credentials.put(&installation_id, &credential) {
+                    let mut state = self.lock_state();
+                    if state.installation_id.as_deref() == Some(installation_id.as_str())
+                        && state.credential.as_deref() == Some(credential.as_str())
+                    {
+                        state.credential_in_os_store = true;
+                        state::save(&self.config.data_dir, &state)?;
+                    }
+                }
+                Ok(Some(credential))
+            }
+            None => {
+                let Some(credential) = self.credentials.get(&installation_id) else {
+                    return Ok(None);
+                };
+                let mut state = self.lock_state();
+                if state.installation_id.as_deref() == Some(installation_id.as_str())
+                    && state.credential.is_none()
+                {
+                    state.credential = Some(credential.clone());
+                    state.credential_in_os_store = true;
+                }
+                Ok(Some(credential))
+            }
+        }
+    }
+
+    /// Stores a fresh registration: the credential goes to the OS store when
+    /// it works (the file then never sees it), otherwise to the state file.
+    fn adopt_registration(
+        &self,
+        installation_id: String,
+        credential: String,
+    ) -> Result<(), SdkError> {
+        let in_store = self.credentials.put(&installation_id, &credential);
+        let mut state = self.lock_state();
+        state.installation_id = Some(installation_id);
+        state.credential = Some(credential);
+        state.credential_in_os_store = in_store;
+        state.registration_retry_at_unix = None;
+        state.registration_refusals = 0;
+        state::save(&self.config.data_dir, &state)?;
+        self.set_context_installation(state.installation_id.clone());
+        Ok(())
+    }
+
+    /// Drops a credential the server rejected, including its OS store entry.
+    fn forget_registration(&self) -> Result<(), SdkError> {
+        let previous = {
+            let mut state = self.lock_state();
+            let previous = state.installation_id.take();
+            state.credential = None;
+            state.credential_in_os_store = false;
+            state::save(&self.config.data_dir, &state)?;
+            previous
+        };
+        self.set_context_installation(None);
+        if let Some(installation_id) = previous {
+            self.credentials.forget(&installation_id);
+        }
+        Ok(())
+    }
+
+    /// Time left before the next registration may be tried, if the server
+    /// refused one. A stored time beyond the deferral cap is ignored.
+    fn registration_wait(&self, now: u64) -> Option<Duration> {
+        let retry_at = self.lock_state().registration_retry_at_unix?;
+        let wait = Duration::from_secs(retry_at.checked_sub(now)?);
+        (!wait.is_zero() && wait <= MAX_REGISTRATION_DEFERRAL).then_some(wait)
+    }
+
+    /// Records a refused registration and returns how long to wait.
+    fn defer_registration(&self, retry_after: Option<Duration>) -> Result<Duration, SdkError> {
+        let mut state = self.lock_state();
+        state.registration_refusals = state.registration_refusals.saturating_add(1);
+        let delay = registration_retry_delay(retry_after, state.registration_refusals);
+        state.registration_retry_at_unix = Some(now_unix().saturating_add(delay.as_secs()));
+        state::save(&self.config.data_dir, &state)?;
+        Ok(delay)
+    }
+
+    fn ensure_registered(&self) -> Result<String, SdkError> {
+        if let Some(credential) = self.current_credential()? {
+            return Ok(credential);
+        }
+        if let Some(retry_after) = self.registration_wait(now_unix()) {
+            return Err(SdkError::RegistrationDeferred { retry_after });
         }
         let mut body = json!({
             "applicationId": self.config.application_id,
@@ -455,17 +581,27 @@ impl ShipmapClient {
         if let Some(channel) = &self.config.channel {
             body["channel"] = json!(channel);
         }
+        if let Some(token) = &self.config.enrollment_token {
+            body["enrollmentToken"] = json!(token.expose());
+        }
         let response = self
             .http
             .post(format!("{}/v1/client/installations", self.base))
             .json(&body)
             .send()?;
+        if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            // Quota or rate limit: back off instead of failing or retrying hot.
+            let retry_after = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.trim().parse::<u64>().ok())
+                .map(Duration::from_secs);
+            let retry_after = self.defer_registration(retry_after)?;
+            return Err(SdkError::RegistrationDeferred { retry_after });
+        }
         let registered: RegisterResponse = parse_response(response)?;
-        let mut state = self.lock_state();
-        state.installation_id = Some(registered.installation_id);
-        state.credential = Some(registered.credential.clone());
-        state::save(&self.config.data_dir, &state)?;
-        self.set_context_installation(state.installation_id.clone());
+        self.adopt_registration(registered.installation_id, registered.credential.clone())?;
         Ok(registered.credential)
     }
 
@@ -486,11 +622,7 @@ impl ShipmapClient {
                 .json(body)
                 .send()?;
             if response.status() == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
-                let mut state = self.lock_state();
-                state.credential = None;
-                state.installation_id = None;
-                state::save(&self.config.data_dir, &state)?;
-                self.set_context_installation(None);
+                self.forget_registration()?;
                 continue;
             }
             return parse_response(response);
@@ -499,6 +631,22 @@ impl ShipmapClient {
             "installation credential rejected twice".into(),
         ))
     }
+}
+
+/// The OS credential store when the feature is on and the host did not
+/// switch it off; `None` keeps the credential in the state file.
+#[cfg(feature = "os-credential-store")]
+fn os_secret_store(config: &ShipmapConfig) -> Option<Box<dyn SecretStore>> {
+    config.use_os_credential_store.then(|| {
+        Box::new(crate::credential::OsSecretStore::new(
+            &config.application_id,
+        )) as Box<dyn SecretStore>
+    })
+}
+
+#[cfg(not(feature = "os-credential-store"))]
+fn os_secret_store(_config: &ShipmapConfig) -> Option<Box<dyn SecretStore>> {
+    None
 }
 
 fn parse_response<T: DeserializeOwned>(
@@ -673,6 +821,297 @@ mod tests {
             failed.report_queue[0].error_code.as_deref(),
             Some("not_installed")
         );
+    }
+
+    mod credential_storage {
+        use super::*;
+        use crate::credential::fake::FakeStore;
+        use shipmap_updater::{Target, TrustedKey};
+
+        const APP: &str = "6f1c2a3e-8b4d-4c5e-9f60-718293a4b5c6";
+        const INSTALLATION: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        const CREDENTIAL: &str = "smi_0f8fad5bd9cb469fa16570867728950e_secretsecretsecret";
+
+        fn config(data_dir: &Path) -> ShipmapConfig {
+            ShipmapConfig::new(
+                "https://updates.example.com",
+                APP,
+                Version::new(1, 0, 0),
+                Target {
+                    platform: "windows".into(),
+                    arch: "x86_64".into(),
+                    package_type: "msi".into(),
+                },
+                vec![TrustedKey::from_bytes([7; 32])],
+                data_dir,
+            )
+        }
+
+        fn client(data_dir: &Path, store: Option<FakeStore>) -> ShipmapClient {
+            let store = store.map(|store| Box::new(store) as Box<dyn SecretStore>);
+            ShipmapClient::initialize_with_store(config(data_dir), store)
+                .expect("initialize")
+                .0
+        }
+
+        /// A state file as written by an SDK without the OS store.
+        fn write_file_credential(data_dir: &Path) {
+            let state = SdkState {
+                installation_id: Some(INSTALLATION.into()),
+                credential: Some(CREDENTIAL.into()),
+                ..SdkState::default()
+            };
+            state::save(data_dir, &state).expect("save");
+        }
+
+        /// Any later state change (queued reports, attempts) saves again.
+        fn save_again(client: &ShipmapClient) {
+            let state = client.lock_state();
+            state::save(&client.config.data_dir, &state).expect("save");
+        }
+
+        fn file_text(data_dir: &Path) -> String {
+            std::fs::read_to_string(state::state_path(data_dir)).expect("state file")
+        }
+
+        fn assert_no_credential_in_file(data_dir: &Path) {
+            let text = file_text(data_dir);
+            assert!(
+                !text.contains("smi_"),
+                "credential left in the file: {text}"
+            );
+            let saved = state::load(data_dir).expect("load");
+            assert_eq!(saved.credential, None);
+            assert_eq!(saved.installation_id.as_deref(), Some(INSTALLATION));
+        }
+
+        #[test]
+        fn initialize_never_touches_the_store() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            write_file_credential(dir.path());
+            // A failing store would report a fallback had it been consulted.
+            let client = client(dir.path(), Some(FakeStore::failing()));
+            assert_eq!(client.credential_storage(), CredentialStorage::Pending);
+            assert!(file_text(dir.path()).contains(CREDENTIAL));
+        }
+
+        #[test]
+        fn moves_a_file_credential_into_the_store_on_first_use() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            write_file_credential(dir.path());
+            let store = FakeStore::default();
+
+            let first = client(dir.path(), Some(store.clone()));
+            assert_eq!(
+                first.current_credential().expect("credential").as_deref(),
+                Some(CREDENTIAL)
+            );
+            assert_eq!(first.credential_storage(), CredentialStorage::OsStore);
+            assert_eq!(store.get(INSTALLATION).as_deref(), Some(CREDENTIAL));
+            assert_no_credential_in_file(dir.path());
+
+            // Later saves keep the credential out of the file.
+            save_again(&first);
+            assert_no_credential_in_file(dir.path());
+
+            // The next launch reads it back from the store.
+            drop(first);
+            let second = client(dir.path(), Some(store.clone()));
+            assert_eq!(second.credential_storage(), CredentialStorage::Pending);
+            assert_eq!(
+                second.current_credential().expect("credential").as_deref(),
+                Some(CREDENTIAL)
+            );
+            assert_eq!(second.credential_storage(), CredentialStorage::OsStore);
+            assert_no_credential_in_file(dir.path());
+        }
+
+        #[test]
+        fn falls_back_to_the_file_when_the_store_fails_and_migrates_next_launch() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            write_file_credential(dir.path());
+            let store = FakeStore::failing();
+
+            let first = client(dir.path(), Some(store.clone()));
+            assert_eq!(
+                first.current_credential().expect("credential").as_deref(),
+                Some(CREDENTIAL)
+            );
+            let CredentialStorage::StateFileFallback { reason } = first.credential_storage() else {
+                panic!("expected a fallback, got {:?}", first.credential_storage());
+            };
+            assert_eq!(reason, "the keychain is locked");
+            assert!(!reason.contains(CREDENTIAL));
+            assert!(file_text(dir.path()).contains(CREDENTIAL));
+
+            // The store is not retried in the same process.
+            store.set_failing(false);
+            first.current_credential().expect("credential");
+            assert_eq!(store.get(INSTALLATION), None);
+            assert!(file_text(dir.path()).contains(CREDENTIAL));
+
+            // It is on the next launch, which completes the migration.
+            drop(first);
+            let second = client(dir.path(), Some(store.clone()));
+            second.current_credential().expect("credential");
+            assert_eq!(second.credential_storage(), CredentialStorage::OsStore);
+            assert_eq!(store.get(INSTALLATION).as_deref(), Some(CREDENTIAL));
+            assert_no_credential_in_file(dir.path());
+        }
+
+        #[test]
+        fn an_unreadable_store_means_registering_again_not_a_stuck_client() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let store = FakeStore::default();
+            let first = client(dir.path(), Some(store.clone()));
+            first
+                .adopt_registration(INSTALLATION.into(), CREDENTIAL.into())
+                .expect("adopt");
+            drop(first);
+
+            store.set_failing(true);
+            let second = client(dir.path(), Some(store.clone()));
+            assert_eq!(second.current_credential().expect("no error"), None);
+            assert!(matches!(
+                second.credential_storage(),
+                CredentialStorage::StateFileFallback { .. }
+            ));
+            // The new registration then lands in the file.
+            second
+                .adopt_registration(
+                    "11111111-1111-4111-8111-111111111111".into(),
+                    "smi_new".into(),
+                )
+                .expect("adopt");
+            let saved = state::load(dir.path()).expect("load");
+            assert_eq!(saved.credential.as_deref(), Some("smi_new"));
+        }
+
+        #[test]
+        fn a_missing_store_entry_means_registering_again() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let store = FakeStore::default();
+            let first = client(dir.path(), Some(store.clone()));
+            first
+                .adopt_registration(INSTALLATION.into(), CREDENTIAL.into())
+                .expect("adopt");
+            drop(first);
+            store.delete(INSTALLATION).expect("delete");
+
+            let second = client(dir.path(), Some(store));
+            assert_eq!(second.current_credential().expect("no error"), None);
+            assert_eq!(second.credential_storage(), CredentialStorage::OsStore);
+        }
+
+        #[test]
+        fn a_new_registration_goes_to_the_store_and_never_to_the_file() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let store = FakeStore::default();
+            let client = client(dir.path(), Some(store.clone()));
+            client
+                .adopt_registration(INSTALLATION.into(), CREDENTIAL.into())
+                .expect("adopt");
+            assert_eq!(store.get(INSTALLATION).as_deref(), Some(CREDENTIAL));
+            assert_no_credential_in_file(dir.path());
+            assert_eq!(client.installation_id().as_deref(), Some(INSTALLATION));
+        }
+
+        #[test]
+        fn a_new_registration_falls_back_to_the_file() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let client = client(dir.path(), Some(FakeStore::failing()));
+            client
+                .adopt_registration(INSTALLATION.into(), CREDENTIAL.into())
+                .expect("adopt");
+            assert!(file_text(dir.path()).contains(CREDENTIAL));
+            assert!(matches!(
+                client.credential_storage(),
+                CredentialStorage::StateFileFallback { .. }
+            ));
+        }
+
+        #[test]
+        fn a_rejected_credential_is_removed_from_the_store() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let store = FakeStore::default();
+            let client = client(dir.path(), Some(store.clone()));
+            client
+                .adopt_registration(INSTALLATION.into(), CREDENTIAL.into())
+                .expect("adopt");
+            client.forget_registration().expect("forget");
+            assert_eq!(store.get(INSTALLATION), None);
+            let saved = state::load(dir.path()).expect("load");
+            assert_eq!(saved.installation_id, None);
+            assert_eq!(saved.credential, None);
+            assert_eq!(client.installation_id(), None);
+        }
+
+        #[test]
+        fn without_a_store_the_credential_stays_in_the_file() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            write_file_credential(dir.path());
+            let client = client(dir.path(), None);
+            assert_eq!(client.credential_storage(), CredentialStorage::StateFile);
+            assert_eq!(
+                client.current_credential().expect("credential").as_deref(),
+                Some(CREDENTIAL)
+            );
+            save_again(&client);
+            assert!(file_text(dir.path()).contains(CREDENTIAL));
+        }
+
+        /// Migration against the real OS store, end to end through the
+        /// client. Runs only with `SHIPMAP_TEST_OS_CREDENTIAL_STORE=1`.
+        #[cfg(feature = "os-credential-store")]
+        #[test]
+        fn migrates_into_the_real_os_store() {
+            use crate::credential::OsSecretStore;
+
+            if std::env::var("SHIPMAP_TEST_OS_CREDENTIAL_STORE").as_deref() != Ok("1") {
+                eprintln!("skipped: set SHIPMAP_TEST_OS_CREDENTIAL_STORE=1 to use the OS store");
+                return;
+            }
+            struct Cleanup(OsSecretStore);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    let _ = self.0.delete(INSTALLATION);
+                }
+            }
+            // A unique application ID keeps the entry apart from real ones.
+            let application = format!("shipmap-sdk-test-{}", uuid::Uuid::new_v4());
+            let cleanup = Cleanup(OsSecretStore::new(&application));
+            let dir = tempfile::tempdir().expect("tempdir");
+            write_file_credential(dir.path());
+            let initialize = |data_dir: &Path| {
+                let mut config = config(data_dir);
+                config.application_id = application.clone();
+                let store: Box<dyn SecretStore> = Box::new(OsSecretStore::new(&application));
+                ShipmapClient::initialize_with_store(config, Some(store))
+                    .expect("initialize")
+                    .0
+            };
+
+            let first = initialize(dir.path());
+            assert_eq!(
+                first.current_credential().expect("credential").as_deref(),
+                Some(CREDENTIAL)
+            );
+            assert_eq!(first.credential_storage(), CredentialStorage::OsStore);
+            assert_no_credential_in_file(dir.path());
+            assert_eq!(
+                cleanup.0.read(INSTALLATION).expect("read").as_deref(),
+                Some(CREDENTIAL)
+            );
+            drop(first);
+
+            let second = initialize(dir.path());
+            assert_eq!(
+                second.current_credential().expect("credential").as_deref(),
+                Some(CREDENTIAL)
+            );
+            second.forget_registration().expect("forget");
+            assert_eq!(cleanup.0.read(INSTALLATION).expect("read"), None);
+        }
     }
 
     #[test]

@@ -5,13 +5,15 @@
 //! manifest with the publisher's own key and drives rollouts. It never builds,
 //! packages or modifies artifacts and never configures CI (ADR 0007).
 //!
-//! Exit codes: 0 success, 2 usage, 3 rejected by Shipmap (HTTP 4xx),
-//! 4 server or network error, 5 local file or key error.
+//! Exit codes: 0 success, 2 usage, 3 rejected by Shipmap (HTTP 4xx, or an
+//! artifact rejected by verification), 4 server or network error (including
+//! verification that did not finish in time), 5 local file or key error.
 
 mod api;
 mod artifacts;
 mod error;
 mod keys;
+mod wait;
 
 use api::{str_field, Api};
 use artifacts::{digest_file, format_utc, parse_artifact_spec};
@@ -24,6 +26,28 @@ use shipmap_updater::manifest::{
 };
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
+use wait::{wait_for_artifact, wait_for_release, WaitPolicy};
+
+/// How long to wait for server-side artifact verification (ADR 0015).
+#[derive(Debug, clap::Args)]
+struct WaitArgs {
+    /// Seconds to wait for Shipmap to verify uploaded artifacts.
+    #[arg(long, default_value_t = 900, value_parser = clap::value_parser!(u64).range(1..=86_400))]
+    verify_timeout: u64,
+    /// Seconds between verification status checks.
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u64).range(1..=300))]
+    poll_interval: u64,
+}
+
+impl WaitArgs {
+    fn policy(&self) -> WaitPolicy {
+        WaitPolicy {
+            timeout: Duration::from_secs(self.verify_timeout),
+            interval: Duration::from_secs(self.poll_interval),
+        }
+    }
+}
 
 /// Shipmap post-build release operations.
 #[derive(Debug, Parser)]
@@ -94,7 +118,8 @@ enum ReleaseCommand {
     /// Sign the manifest for local artifact files and publish the draft.
     ///
     /// Digests are computed from the given files, never taken from the
-    /// server, so the key only ever signs bytes the publisher holds.
+    /// server, so the key only ever signs bytes the publisher holds. Waits
+    /// first until no artifact of the release is still being verified.
     Publish {
         #[arg(long)]
         release: String,
@@ -107,6 +132,8 @@ enum ReleaseCommand {
         /// `<platform>/<arch>/<packageType>=<file>`, once per target.
         #[arg(long = "artifact", required = true)]
         artifacts: Vec<String>,
+        #[command(flatten)]
+        wait: WaitArgs,
     },
     /// Globally revoke a published release.
     Revoke {
@@ -119,7 +146,8 @@ enum ReleaseCommand {
 
 #[derive(Debug, Subcommand)]
 enum ArtifactCommand {
-    /// Upload a ready, platform-signed artifact and finalize it.
+    /// Upload a ready, platform-signed artifact, finalize it and wait until
+    /// Shipmap has verified its size and SHA-256.
     Upload {
         #[arg(long)]
         release: String,
@@ -130,6 +158,11 @@ enum ArtifactCommand {
         #[arg(long = "type")]
         package_type: String,
         file: PathBuf,
+        /// Return as soon as verification is requested (`release publish` waits for it).
+        #[arg(long)]
+        no_wait: bool,
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 }
 
@@ -225,6 +258,7 @@ async fn run(cli: &Cli) -> Result<Value, CliError> {
             version,
             signing_key,
             artifacts,
+            wait,
         }) => {
             semver::Version::parse(version)
                 .map_err(|_| CliError::Usage("--version must be SemVer".into()))?;
@@ -260,8 +294,9 @@ async fn run(cli: &Cli) -> Result<Value, CliError> {
                 "signature": key.sign(&bytes),
                 "keyId": key.key_id(),
             });
-            api(cli)?
-                .post(&format!("/v1/releases/{release}/publish"), &body)
+            let api = api(cli)?;
+            wait_for_release(&api, release, wait.policy()).await?;
+            api.post(&format!("/v1/releases/{release}/publish"), &body)
                 .await
         }
         Command::Artifact(ArtifactCommand::Upload {
@@ -270,6 +305,8 @@ async fn run(cli: &Cli) -> Result<Value, CliError> {
             arch,
             package_type,
             file,
+            no_wait,
+            wait,
         }) => {
             let api = api(cli)?;
             let (size, sha256) = digest_file(file)?;
@@ -296,8 +333,13 @@ async fn run(cli: &Cli) -> Result<Value, CliError> {
                     response.status().as_u16()
                 )));
             }
-            api.post(&format!("/v1/artifacts/{artifact_id}/finalize"), &json!({}))
-                .await
+            let finalized = api
+                .post(&format!("/v1/artifacts/{artifact_id}/finalize"), &json!({}))
+                .await?;
+            if *no_wait || str_field(&finalized, "/status")? == "finalized" {
+                return Ok(finalized);
+            }
+            wait_for_artifact(&api, release, &artifact_id, wait.policy()).await
         }
         Command::Rollout(command) => {
             let api = api(cli)?;

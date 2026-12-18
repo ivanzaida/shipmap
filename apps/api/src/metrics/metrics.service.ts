@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import type { MetricsOverview, UpdateMetrics } from '@shipmap/contracts';
+import type { MetricsOverview, UpdateFunnel, UpdateMetrics } from '@shipmap/contracts';
 import { rateBps } from '@shipmap/domain';
 import type { DataSource } from 'typeorm';
 import { AccessService } from '../access/access.service';
@@ -174,6 +174,86 @@ export class MetricsService {
         pending: int(row.pending),
       })),
       topErrors: errors.map((row) => ({ errorCode: row.error_code, attempts: int(row.n) })),
+    };
+  }
+
+  /**
+   * Offer → install funnel (ADR 0016). The cohort is the installations the
+   * server offered a release during the window (`update_offers`); later
+   * stages count only those installations, from the attempt projection
+   * (`update_attempts`), never from raw reports.
+   */
+  async funnel(
+    actor: Actor,
+    applicationId: string,
+    days: number,
+    filter: { releaseId?: string; rolloutId?: string },
+  ): Promise<UpdateFunnel> {
+    await this.access.requireApplication(actor.principal, applicationId, 'metrics.read');
+    const window = this.window(days);
+    const where = [`o.application_id = $1`, `o.last_offered_at >= $2`];
+    const params: unknown[] = [applicationId, window.from];
+    if (filter.releaseId) {
+      params.push(filter.releaseId);
+      where.push(`o.release_id = $${params.length}`);
+    }
+    if (filter.rolloutId) {
+      params.push(filter.rolloutId);
+      where.push(`o.rollout_id = $${params.length}`);
+    }
+    const cohort = `
+      WITH per_installation AS (
+        SELECT o.release_id, o.installation_id,
+               count(a.attempt_id) > 0 AS started,
+               COALESCE(bool_or(a.outcome = 'succeeded'), false) AS succeeded,
+               COALESCE(bool_or(a.outcome = 'failed'), false) AS failed
+          FROM update_offers o
+          LEFT JOIN update_attempts a
+            ON a.installation_id = o.installation_id AND a.release_id = o.release_id
+         WHERE ${where.join(' AND ')}
+         GROUP BY o.release_id, o.installation_id
+      )`;
+    const stages = `count(*) AS offered,
+           count(*) FILTER (WHERE p.started) AS started,
+           count(*) FILTER (WHERE p.succeeded) AS succeeded,
+           count(*) FILTER (WHERE p.failed AND NOT p.succeeded) AS failed`;
+    type Stages = { offered: string; started: string; succeeded: string; failed: string };
+    const [totals, byRelease] = await Promise.all([
+      this.dataSource.query(
+        `${cohort} SELECT ${stages} FROM per_installation p`,
+        params,
+      ) as Promise<Stages[]>,
+      this.dataSource.query(
+        `${cohort}
+         SELECT p.release_id, r.version, ${stages}
+           FROM per_installation p JOIN releases r ON r.id = p.release_id
+          GROUP BY p.release_id, r.version, r.version_precedence
+          ORDER BY r.version_precedence DESC LIMIT 50`,
+        params,
+      ) as Promise<(Stages & { release_id: string; version: string })[]>,
+    ]);
+    const offered = int(totals[0]?.offered);
+    const started = int(totals[0]?.started);
+    const succeeded = int(totals[0]?.succeeded);
+    return {
+      applicationId,
+      generatedAt: window.to.toISOString(),
+      window: { from: window.from.toISOString(), to: window.to.toISOString(), days },
+      filter: { releaseId: filter.releaseId ?? null, rolloutId: filter.rolloutId ?? null },
+      offered,
+      started,
+      succeeded,
+      failed: int(totals[0]?.failed),
+      startRateBps: rateBps(started, offered),
+      installRateBps: rateBps(succeeded, offered),
+      byRelease: byRelease.map((row) => ({
+        releaseId: row.release_id,
+        version: row.version,
+        offered: int(row.offered),
+        started: int(row.started),
+        succeeded: int(row.succeeded),
+        failed: int(row.failed),
+      })),
     };
   }
 }

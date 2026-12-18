@@ -5,6 +5,10 @@ function validEnv(): NodeJS.ProcessEnv {
     NODE_ENV: 'test',
     DATABASE_URL: 'postgresql://shipmap:password@localhost:5432/shipmap',
     REDIS_URL: 'redis://localhost:6379',
+    S3_ENDPOINT: 'http://localhost:9000',
+    S3_BUCKET: 'shipmap',
+    S3_ACCESS_KEY_ID: 'access',
+    S3_SECRET_ACCESS_KEY: 'secret',
   };
 }
 
@@ -14,6 +18,15 @@ describe('parseWorkerEnv', () => {
       NODE_ENV: 'test',
       DATABASE_URL: 'postgresql://shipmap:password@localhost:5432/shipmap',
       REDIS_URL: 'redis://localhost:6379',
+      S3_ENDPOINT: 'http://localhost:9000',
+      S3_REGION: 'us-east-1',
+      S3_BUCKET: 'shipmap',
+      S3_ACCESS_KEY_ID: 'access',
+      S3_SECRET_ACCESS_KEY: 'secret',
+      S3_FORCE_PATH_STYLE: true,
+      ARTIFACT_VERIFICATION_INTERVAL_SECONDS: 2,
+      ARTIFACT_VERIFICATION_LEASE_SECONDS: 120,
+      ARTIFACT_VERIFICATION_RETRY_SECONDS: 30,
       TELEMETRY_RAW_RETENTION_DAYS: 90,
       UPDATE_ATTEMPT_RETENTION_DAYS: 365,
       RETENTION_INTERVAL_MINUTES: 60,
@@ -51,6 +64,16 @@ describe('parseWorkerEnv', () => {
     delete source.DATABASE_URL;
 
     expect(() => parseWorkerEnv(source)).toThrow(EnvironmentValidationError);
+  });
+
+  it('requires the artifact bucket, which verification reads (ADR 0015)', () => {
+    const source = validEnv();
+    delete source.S3_BUCKET;
+
+    expect(() => parseWorkerEnv(source)).toThrow(EnvironmentValidationError);
+    expect(() =>
+      parseWorkerEnv({ ...validEnv(), ARTIFACT_VERIFICATION_LEASE_SECONDS: '5' }),
+    ).toThrow(EnvironmentValidationError);
   });
 
   it('rejects an invalid Redis URL', () => {

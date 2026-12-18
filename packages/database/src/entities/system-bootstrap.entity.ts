@@ -9,8 +9,9 @@ export class SystemBootstrapEntity {
   @Column({ name: 'user_id', type: 'uuid' })
   userId!: string;
 
-  @Column({ name: 'organization_id', type: 'uuid' })
-  organizationId!: string;
+  /** Null once the bootstrap organization has been deleted (ADR 0019). */
+  @Column({ name: 'organization_id', type: 'uuid', nullable: true })
+  organizationId!: string | null;
 
   @CreateDateColumn({ name: 'completed_at', type: 'timestamptz' })
   completedAt!: Date;

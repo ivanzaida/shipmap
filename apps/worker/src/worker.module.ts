@@ -1,9 +1,11 @@
 import { Logger, Module } from '@nestjs/common';
 import { createAppDataSource } from '@shipmap/database';
 import { AlertsJob } from './alerts.job';
+import { createWorkerS3Client, S3ArtifactObjects } from './artifact-objects';
+import { ArtifactVerificationJob } from './artifact-verification.job';
 import { parseWorkerEnv, type WorkerEnv } from './config/env';
 import { EmailDeliveryJob } from './email-delivery.job';
-import { DATA_SOURCE, REDIS, WORKER_CONFIG } from './providers';
+import { ARTIFACT_OBJECTS, DATA_SOURCE, REDIS, WORKER_CONFIG } from './providers';
 import { createRedis } from './redis-connection';
 import { RetentionJob } from './retention.job';
 import { RolloutSchedulerJob } from './rollout-scheduler.job';
@@ -26,12 +28,19 @@ import { WorkerRuntime } from './worker-runtime.service';
       useFactory: (config: WorkerEnv) => createRedis(config.REDIS_URL, new Logger('Redis')),
       inject: [WORKER_CONFIG],
     },
+    {
+      provide: ARTIFACT_OBJECTS,
+      useFactory: (config: WorkerEnv) =>
+        new S3ArtifactObjects(createWorkerS3Client(config), config.S3_BUCKET),
+      inject: [WORKER_CONFIG],
+    },
     WorkerRuntime,
     RetentionJob,
     RolloutSchedulerJob,
     WebhookDeliveryJob,
     EmailDeliveryJob,
     AlertsJob,
+    ArtifactVerificationJob,
   ],
 })
 export class WorkerModule {}

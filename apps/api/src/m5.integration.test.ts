@@ -114,7 +114,8 @@ describeIntegration('M5 update telemetry and release metrics (HTTP + PostgreSQL 
     await harness
       .as(ciKeyFor(application))
       .post(`/v1/artifacts/${prepared.artifact.id}/finalize`)
-      .expect(200);
+      .expect(202);
+    await harness.verifyArtifacts();
     const manifest = Buffer.from(
       canonicalJson({
         schema: 'shipmap.manifest.v1',

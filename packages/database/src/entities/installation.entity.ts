@@ -36,6 +36,10 @@ export class InstallationEntity {
   @Column({ name: 'sdk_version', type: 'varchar', length: 64, nullable: true })
   sdkVersion!: string | null;
 
+  /** The enrollment token it registered with (ADR 0016), if any. */
+  @Column({ name: 'enrollment_token_id', type: 'uuid', nullable: true })
+  enrollmentTokenId!: string | null;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz', precision: 3 })
   createdAt!: Date;
 

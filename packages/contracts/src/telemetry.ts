@@ -122,3 +122,34 @@ export const UpdateMetricsSchema = z.object({
   topErrors: z.array(z.object({ errorCode: z.string(), attempts: z.number().int() })),
 });
 export type UpdateMetrics = z.infer<typeof UpdateMetricsSchema>;
+
+/**
+ * Offer → install funnel (ADR 0016). Counts distinct installations: those the
+ * server offered a release during the window, and how many of exactly those
+ * started an attempt for it, installed it, or only failed. Each stage is a
+ * subset of the one before, so every rate is against `offered`.
+ */
+export const UpdateFunnelSchema = z.object({
+  applicationId: z.uuid(),
+  generatedAt: z.iso.datetime(),
+  window: WindowSchema,
+  filter: z.object({ releaseId: z.uuid().nullable(), rolloutId: z.uuid().nullable() }),
+  offered: z.number().int(),
+  started: z.number().int(),
+  succeeded: z.number().int(),
+  /** Started and failed without any successful attempt for the release. */
+  failed: z.number().int(),
+  startRateBps: z.number().int().nullable(),
+  installRateBps: z.number().int().nullable(),
+  byRelease: z.array(
+    z.object({
+      releaseId: z.uuid(),
+      version: z.string(),
+      offered: z.number().int(),
+      started: z.number().int(),
+      succeeded: z.number().int(),
+      failed: z.number().int(),
+    }),
+  ),
+});
+export type UpdateFunnel = z.infer<typeof UpdateFunnelSchema>;

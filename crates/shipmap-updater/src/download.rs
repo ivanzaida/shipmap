@@ -42,6 +42,14 @@ impl VerifiedArtifact {
     /// Re-hashes the file right before installation, so a file replaced on
     /// disk after download is never handed to an installer.
     pub fn reverify(&self) -> Result<(), UpdateError> {
+        self.stream_verified(&mut std::io::sink())
+    }
+
+    /// Writes the file's bytes to `destination` while hashing them, and
+    /// fails unless exactly the signed size and SHA-256 went through. The
+    /// caller must discard what it received when this fails: the mismatch is
+    /// only known after the last byte.
+    pub(crate) fn stream_verified(&self, destination: &mut impl Write) -> Result<(), UpdateError> {
         let metadata = fs::symlink_metadata(&self.path)?;
         if !metadata.is_file() {
             return Err(UpdateError::UnsafeDirectory);
@@ -52,12 +60,23 @@ impl VerifiedArtifact {
         let mut file = File::open(&self.path)?;
         let mut hasher = Sha256::new();
         let mut buffer = vec![0_u8; 64 * 1024];
+        let mut total: u64 = 0;
         loop {
             let read = file.read(&mut buffer)?;
             if read == 0 {
                 break;
             }
-            hasher.update(&buffer[..read]);
+            let chunk = buffer.get(..read).ok_or(UpdateError::SizeMismatch)?;
+            total = total.saturating_add(read as u64);
+            if total > self.size {
+                return Err(UpdateError::SizeMismatch);
+            }
+            hasher.update(chunk);
+            destination.write_all(chunk)?;
+        }
+        destination.flush()?;
+        if total != self.size {
+            return Err(UpdateError::SizeMismatch);
         }
         if hex(&hasher.finalize()) != self.sha256 {
             return Err(UpdateError::DigestMismatch);
@@ -207,4 +226,47 @@ pub fn download_verified(
         size: expected.size,
         sha256,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn artifact(dir: &Path, bytes: &[u8]) -> VerifiedArtifact {
+        let path = dir.join("shipmap-x.AppImage");
+        fs::write(&path, bytes).expect("artifact");
+        VerifiedArtifact {
+            path,
+            release_id: "x".into(),
+            version: Version::new(2, 0, 0),
+            package_type: "appimage".into(),
+            size: bytes.len() as u64,
+            sha256: hex(&Sha256::digest(bytes)),
+        }
+    }
+
+    #[test]
+    fn streams_exactly_the_verified_bytes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let artifact = artifact(dir.path(), b"verified bytes");
+        let mut copy = Vec::new();
+        artifact.stream_verified(&mut copy).expect("intact");
+        assert_eq!(copy, b"verified bytes");
+    }
+
+    #[test]
+    fn reports_bytes_changed_after_download() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let artifact = artifact(dir.path(), b"verified bytes");
+        fs::write(artifact.path(), b"verified bytez").expect("tamper");
+        assert!(matches!(
+            artifact.stream_verified(&mut Vec::new()),
+            Err(UpdateError::DigestMismatch)
+        ));
+        fs::write(artifact.path(), b"verified").expect("truncate");
+        assert!(matches!(
+            artifact.stream_verified(&mut Vec::new()),
+            Err(UpdateError::SizeMismatch)
+        ));
+    }
 }

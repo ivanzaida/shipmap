@@ -7,6 +7,7 @@ import { NestFactory } from '@nestjs/core';
 import { createAppDataSource, type SchedulerRun } from '@shipmap/database';
 import type Redis from 'ioredis';
 import type { DataSource } from 'typeorm';
+import { ArtifactVerificationJob } from './artifact-verification.job';
 import { DATA_SOURCE, REDIS } from './providers';
 import { RetentionJob } from './retention.job';
 import { RolloutSchedulerJob } from './rollout-scheduler.job';
@@ -20,6 +21,13 @@ import { WorkerModule } from './worker.module';
  */
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL ?? '';
 const TEST_REDIS_URL = process.env.TEST_REDIS_URL ?? '';
+/** Artifact storage (ADR 0015); the worker does not contact it at startup, so placeholders do without it. */
+const TEST_S3 = {
+  endpoint: process.env.TEST_S3_ENDPOINT || 'http://127.0.0.1:9000',
+  bucket: process.env.TEST_S3_BUCKET || 'shipmap-test',
+  accessKeyId: process.env.TEST_S3_ACCESS_KEY_ID || 'unused',
+  secretAccessKey: process.env.TEST_S3_SECRET_ACCESS_KEY || 'unused',
+};
 const describeWorker = TEST_DATABASE_URL && TEST_REDIS_URL ? describe : describe.skip;
 
 const workerRoot = resolve(__dirname, '..');
@@ -93,6 +101,11 @@ const WORKER_KEYS = [
   'SCHEDULER_INTERVAL_SECONDS',
   'WEBHOOK_DELIVERY_INTERVAL_SECONDS',
   'ALERTS_INTERVAL_SECONDS',
+  'S3_ENDPOINT',
+  'S3_BUCKET',
+  'S3_ACCESS_KEY_ID',
+  'S3_SECRET_ACCESS_KEY',
+  'S3_FORCE_PATH_STYLE',
 ] as const;
 
 function workerEnv(databaseUrl: string, redisUrl: string): Record<string, string> {
@@ -107,6 +120,11 @@ function workerEnv(databaseUrl: string, redisUrl: string): Record<string, string
     SCHEDULER_INTERVAL_SECONDS: '5',
     WEBHOOK_DELIVERY_INTERVAL_SECONDS: '1',
     ALERTS_INTERVAL_SECONDS: '1',
+    S3_ENDPOINT: TEST_S3.endpoint,
+    S3_BUCKET: TEST_S3.bucket,
+    S3_ACCESS_KEY_ID: TEST_S3.accessKeyId,
+    S3_SECRET_ACCESS_KEY: TEST_S3.secretAccessKey,
+    S3_FORCE_PATH_STYLE: 'true',
   };
 }
 
@@ -114,7 +132,10 @@ describeWorker('worker connection lifecycle (PostgreSQL, Redis)', () => {
   const saved = new Map<string, string | undefined>();
   const databaseHost = new URL(TEST_DATABASE_URL);
   const redisHost = new URL(TEST_REDIS_URL);
-  const secrets = secretsOf(TEST_DATABASE_URL, TEST_REDIS_URL);
+  const secrets = [
+    ...secretsOf(TEST_DATABASE_URL, TEST_REDIS_URL),
+    ...(TEST_S3.secretAccessKey.length >= 8 ? [TEST_S3.secretAccessKey] : []),
+  ];
   let consoleError: jest.SpyInstance;
 
   async function startWorker(
@@ -186,6 +207,9 @@ describeWorker('worker connection lifecycle (PostgreSQL, Redis)', () => {
         evaluated: expect.any(Number),
       });
       await expect(nextRun(() => app.get(RetentionJob).runOnce())).resolves.not.toBeNull();
+      await expect(
+        nextRun(() => app.get(ArtifactVerificationJob).runOnce()),
+      ).resolves.not.toBeNull();
     } finally {
       await app.close();
     }

@@ -26,6 +26,7 @@ function printReport(report: GcReport): void {
   console.log(`${mode}: scanned ${report.scanned} objects.`);
   console.log(
     `Kept: ${report.kept.referenced} referenced, ${report.kept.pending_upload} pending uploads, ` +
+      `${report.kept.verifying} copies being verified, ` +
       `${report.kept.recent} within the grace period, ${report.kept.unknown_layout} outside known layouts.`,
   );
   const bytes = report.orphans.reduce((sum, orphan) => sum + orphan.size, 0);

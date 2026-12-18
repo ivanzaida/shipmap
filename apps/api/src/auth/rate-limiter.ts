@@ -9,6 +9,8 @@ export interface RateLimiter {
    * count, so a caller that keeps retrying stays limited until the window ends.
    */
   consume(key: string, limit: number, windowSeconds: number, cost?: number): Promise<boolean>;
+  /** Seconds until `key`'s current window ends, or null when it has none. */
+  secondsUntilReset(key: string): Promise<number | null>;
 }
 
 /** Fixed-window counter in Redis. Redis is scheduling/limiting state only. */
@@ -34,6 +36,12 @@ export class RedisRateLimiter implements RateLimiter {
     const count = Number(first[1]);
     return count <= limit;
   }
+
+  async secondsUntilReset(key: string): Promise<number | null> {
+    // -2: no such key, -1: no expiry (never set by consume).
+    const ttl = await this.redis.ttl(`shipmap:ratelimit:${key}`);
+    return ttl >= 0 ? ttl : null;
+  }
 }
 
 /** Process-local limiter for tests and single-process tools. */
@@ -54,6 +62,12 @@ export class InMemoryRateLimiter implements RateLimiter {
     }
     current.count += cost;
     return Promise.resolve(current.count <= limit);
+  }
+
+  secondsUntilReset(key: string): Promise<number | null> {
+    const current = this.windows.get(key);
+    const remaining = current ? current.resetAt - this.now() : 0;
+    return Promise.resolve(remaining > 0 ? Math.ceil(remaining / 1000) : null);
   }
 }
 

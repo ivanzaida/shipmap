@@ -1,4 +1,4 @@
-import { ApplicationEntity, ArtifactEntity } from '@shipmap/database';
+import { ApplicationEntity, ArtifactEntity, type ArtifactStatus } from '@shipmap/database';
 import { In, type DataSource } from 'typeorm';
 import type { AuditService } from '../audit/audit.service';
 import type { ArtifactStorage, StoredObject } from './artifact-storage';
@@ -26,23 +26,30 @@ export function parseStorageKey(key: string): StorageKey | null {
 
 /** What the database says about the artifact a key names. */
 export interface ArtifactRecord {
-  status: 'pending' | 'finalized';
+  status: ArtifactStatus;
   objectKey: string | null;
 }
 
 export type OrphanReason =
   'staging_without_artifact' | 'staging_of_finalized' | 'unreferenced_object';
 
-export type Verdict =
-  | { keep: true; why: 'referenced' | 'pending_upload' | 'recent' | 'unknown_layout' }
-  | { keep: false; reason: OrphanReason };
+export type KeepReason =
+  'referenced' | 'pending_upload' | 'verifying' | 'recent' | 'unknown_layout';
+
+export type Verdict = { keep: true; why: KeepReason } | { keep: false; reason: OrphanReason };
 
 /**
  * Pure decision for one object. Only the two known layouts are ever
- * collected; anything else in the bucket is left alone. Objects younger than
- * the grace period are kept, which covers a finalize that has copied bytes but
- * not yet committed its row. Finalized objects are only ever written under a
- * fresh random key, so an unreferenced old key can never become referenced.
+ * collected; anything else in the bucket is left alone. The staging object of
+ * any artifact that is not finalized is kept: a pending, verifying or
+ * rejected artifact may still be verified from it. While an artifact is
+ * verifying, every object under its key prefix is kept, since the worker's
+ * copy is not referenced until the result commits, however long hashing
+ * takes (ADR 0015); a worker that loses its claim deletes its own copy, and
+ * a crashed worker's copy becomes collectable once the artifact leaves
+ * `verifying`. Objects younger than the grace period are kept too.
+ * Finalized objects are only ever written under a fresh random key, so an
+ * unreferenced old key can never become referenced.
  */
 export function classifyObject(
   object: StoredObject,
@@ -55,11 +62,13 @@ export function classifyObject(
     return { keep: true, why: 'unknown_layout' };
   }
   if (parsed.kind === 'staging') {
-    if (record?.status === 'pending') {
+    if (record && record.status !== 'finalized') {
       return { keep: true, why: 'pending_upload' };
     }
   } else if (record?.objectKey === object.key) {
     return { keep: true, why: 'referenced' };
+  } else if (record?.status === 'verifying') {
+    return { keep: true, why: 'verifying' };
   }
   if (now.getTime() - object.lastModified.getTime() < graceMs) {
     return { keep: true, why: 'recent' };
@@ -81,7 +90,7 @@ export interface Orphan extends StoredObject {
 export interface GcReport {
   dryRun: boolean;
   scanned: number;
-  kept: Record<'referenced' | 'pending_upload' | 'recent' | 'unknown_layout', number>;
+  kept: Record<KeepReason, number>;
   orphans: Orphan[];
   deleted: number;
   deletedBytes: number;
@@ -112,7 +121,7 @@ export async function collectStorageGarbage(options: GcOptions): Promise<GcRepor
   const report: GcReport = {
     dryRun: !options.apply,
     scanned: 0,
-    kept: { referenced: 0, pending_upload: 0, recent: 0, unknown_layout: 0 },
+    kept: { referenced: 0, pending_upload: 0, verifying: 0, recent: 0, unknown_layout: 0 },
     orphans: [],
     deleted: 0,
     deletedBytes: 0,
@@ -250,4 +259,66 @@ async function auditDeletions(
       });
     }
   });
+}
+
+export interface ApplicationObjectsPurge {
+  objectsDeleted: number;
+  bytesDeleted: number;
+  objectsFailed: number;
+  /** False when listing or any delete failed; `storage:gc` removes leftovers. */
+  complete: boolean;
+}
+
+const PURGE_CONCURRENCY = 8;
+
+/**
+ * Deletes the objects of an application whose rows are already gone
+ * (ADR 0019): everything under its staging and artifact prefixes that matches
+ * the two layouts the release workflow writes, like `storage:gc`, but without
+ * a grace period because no row can refer to them any more and application
+ * ids are never reused. Other layouts are left alone. Never call this before
+ * the deleting transaction has committed.
+ */
+export async function purgeApplicationObjects(
+  storage: ArtifactStorage,
+  applicationId: string,
+): Promise<ApplicationObjectsPurge> {
+  const result: ApplicationObjectsPurge = {
+    objectsDeleted: 0,
+    bytesDeleted: 0,
+    objectsFailed: 0,
+    complete: true,
+  };
+  const remove = async (objects: StoredObject[]) => {
+    const outcomes = await Promise.allSettled(objects.map((object) => storage.delete(object.key)));
+    outcomes.forEach((outcome, index) => {
+      if (outcome.status === 'fulfilled') {
+        result.objectsDeleted += 1;
+        result.bytesDeleted += objects[index]?.size ?? 0;
+      } else {
+        result.objectsFailed += 1;
+        result.complete = false;
+      }
+    });
+  };
+  for (const prefix of [`staging/${applicationId}/`, `artifacts/${applicationId}/`]) {
+    try {
+      let batch: StoredObject[] = [];
+      for await (const object of storage.list(prefix)) {
+        if (parseStorageKey(object.key)?.applicationId !== applicationId) {
+          continue;
+        }
+        batch.push(object);
+        if (batch.length >= PURGE_CONCURRENCY) {
+          await remove(batch);
+          batch = [];
+        }
+      }
+      await remove(batch);
+    } catch {
+      // Listing failed (storage unreachable): what is left is an orphan.
+      result.complete = false;
+    }
+  }
+  return result;
 }

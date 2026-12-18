@@ -1,4 +1,5 @@
 use shipmap_updater::UpdateError;
+use std::time::Duration;
 
 /// SDK errors. None of them should stop the host application: treat any error
 /// as "no update right now" and try again later.
@@ -20,4 +21,20 @@ pub enum SdkError {
     NotAuthorized(String),
     #[error("local state error: {0}")]
     State(String),
+    /// Shipmap refused to register the installation for now (its per-IP
+    /// limit or the application's registration quota). The SDK makes no
+    /// registration request until `retry_after` has passed, including across
+    /// restarts; nothing else is affected.
+    #[error("registration deferred by the server; retry in {} s", retry_after.as_secs())]
+    RegistrationDeferred { retry_after: Duration },
+}
+
+impl SdkError {
+    /// How long to wait before trying again, when the server said so.
+    pub fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::RegistrationDeferred { retry_after } => Some(*retry_after),
+            _ => None,
+        }
+    }
 }
