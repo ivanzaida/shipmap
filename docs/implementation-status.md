@@ -974,7 +974,8 @@ Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
   PostgreSQL tables and were only exercised at test scale.
 - Artifacts: finalize hashes the artifact inside the API request (fine for the
   4 GiB default bound; a worker job would suit very large files). There is no
-  TUF-style metadata freshness (ADR 0004).
+  TUF-style metadata freshness (ADR 0004); ADR 0021 (Proposed) evaluates
+  options and recommends a signed, expiring channel head.
 - Audit log: filtering by application or time range (proposed in the design)
   needs API changes.
 
@@ -1031,7 +1032,7 @@ None. In this development environment, builds that spawn native tools need
 
 1. Post-MVP candidates: a Linux updater adapter; running the macOS adapters
    on a Mac against real signed bundles; OS credential storage in the SDK; enabling the Rust
-   end-to-end suite in GitHub Actions; evaluating TUF for metadata freshness.
+   end-to-end suite in GitHub Actions; deciding on ADR 0021 (metadata freshness: signed channel head vs full TUF).
 2. Follow-ups: user disabling, and password reset while email is off (both
    need an instance-level administrator role, which does not exist yet); moving large-artifact hashing
    to the worker; a per-application installation registration cap; running
