@@ -64,7 +64,11 @@ paths:
     post:
       operationId: login
       summary: Exchange email and password for a token pair
-      description: Rate limited per account and per client IP. Unknown, inactive and wrong-password logins are indistinguishable.
+      description: |
+        Rate limited per account and per client IP. Unknown, pending and
+        wrong-password logins are indistinguishable (401 `invalid_credentials`).
+        A disabled account with the right password gets 403 `account_disabled`
+        (ADR 0018).
       security: []
       requestBody:
         required: true
@@ -75,6 +79,7 @@ paths:
         '200': { $ref: '#/components/responses/TokenPair' }
         '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
         '429': { $ref: '#/components/responses/Error' }
   /v1/auth/refresh:
     post:
@@ -225,6 +230,213 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RevokedSessionsResponse' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /v1/me/sessions:
+    get:
+      operationId: listOwnSessions
+      summary: The caller's live sessions, newest first (ADR 0018)
+      description: |
+        Sessions neither revoked nor expired, at most 200. Shipmap stores no
+        user agent or network address for sessions, so none are returned.
+        `current` marks the session of the request's access token.
+      responses:
+        '200':
+          description: Live sessions.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthSessionList' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /v1/me/sessions/{sessionId}:
+    parameters:
+      - { name: sessionId, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: revokeOwnSession
+      summary: Sign one of the caller's own sessions out, the current one included
+      description: |
+        Another user's session, an unknown id and an already revoked or expired
+        session all answer 404 `not_found`.
+      responses:
+        '204': { description: Session revoked. }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/admin/users:
+    get:
+      operationId: adminListUsers
+      summary: Every account on the instance, oldest first (instance administrator)
+      description: |
+        Instance administration (ADR 0018). All `/v1/admin` routes need a user
+        session of an active instance administrator: other users get 403
+        `instance_admin_required`, API keys 403 `user_credentials_required`.
+      parameters:
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Cursor' }
+        - name: q
+          in: query
+          required: false
+          description: Case-insensitive part of the email address or display name, matched literally.
+          schema: { type: string, minLength: 1, maxLength: 254 }
+        - name: status
+          in: query
+          required: false
+          schema: { $ref: '#/components/schemas/AccountStatus' }
+        - name: instanceAdmin
+          in: query
+          required: false
+          schema: { type: string, enum: ['true', 'false'] }
+      responses:
+        '200':
+          description: Page of accounts.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminUserPage' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /v1/admin/users/{userId}:
+    parameters: [{ $ref: '#/components/parameters/UserId' }]
+    get:
+      operationId: adminGetUser
+      summary: An account with its memberships and live session count (instance administrator)
+      responses:
+        '200':
+          description: The account.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminUserDetail' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/admin/users/{userId}/disable:
+    parameters: [{ $ref: '#/components/parameters/UserId' }]
+    post:
+      operationId: adminDisableUser
+      summary: Disable an account and revoke all its sessions (instance administrator)
+      description: |
+        Erases any pending activation or password-reset token and revokes every
+        live session and with it every refresh token; memberships and audit
+        history stay. Sign-in with the right password then answers 403
+        `account_disabled`. Refused with 403 `cannot_disable_self`, 409
+        `last_instance_admin`, or 409 `sole_owner` when the account is the only
+        active owner of an organization (`details.organizations` lists them;
+        ownership is never transferred implicitly). A disabled account is
+        returned unchanged. Audited as `user.disabled`.
+      responses:
+        '200':
+          description: The disabled account.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DisableUserResponse' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409':
+          description: Last active administrator, or the only active owner of organizations.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /v1/admin/users/{userId}/enable:
+    parameters: [{ $ref: '#/components/parameters/UserId' }]
+    post:
+      operationId: adminEnableUser
+      summary: Enable a disabled account (instance administrator)
+      description: |
+        An account with a password becomes active; one that never activated
+        becomes pending again and needs a new activation token. Revoked
+        sessions stay revoked. An enabled account is returned unchanged.
+        Audited as `user.enabled`.
+      responses:
+        '200':
+          description: The account.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminUser' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/admin/users/{userId}/instance-admin:
+    parameters: [{ $ref: '#/components/parameters/UserId' }]
+    put:
+      operationId: adminGrantInstanceAdmin
+      summary: Make an active account an instance administrator (idempotent)
+      responses:
+        '200':
+          description: The account.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminUser' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: adminRevokeInstanceAdmin
+      summary: Take the instance administrator flag away (idempotent)
+      description: Refused with 409 `last_instance_admin` when no other active administrator would remain.
+      responses:
+        '200':
+          description: The account.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminUser' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /v1/admin/users/{userId}/password-reset:
+    parameters: [{ $ref: '#/components/parameters/UserId' }]
+    post:
+      operationId: adminIssuePasswordReset
+      summary: Issue a one-time password-reset token for an active account (instance administrator)
+      description: |
+        Works with email on or off. The token is shown once and completes at
+        `POST /v1/auth/password-reset/complete`, with the rules of the emailed
+        reset: valid one hour, replaces an earlier one, single use, signs out
+        every session. Only its hash is stored; it is never logged or audited.
+        409 `user_not_active` for pending or disabled accounts.
+      responses:
+        '201':
+          description: The token, shown once.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminPasswordResetResponse' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /v1/admin/audit:
+    get:
+      operationId: adminListAuditEntries
+      summary: Instance-level audit history (entries with no organization), newest first
+      parameters:
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Cursor' }
+        - name: action
+          in: query
+          required: false
+          schema: { type: string, pattern: '^[a-z_.]{1,100}$', example: user.disabled }
+        - name: actorType
+          in: query
+          required: false
+          schema: { type: string, enum: [user, api_key, system, incoming_webhook] }
+        - { name: actorId, in: query, required: false, schema: { type: string, format: uuid } }
+        - name: resourceType
+          in: query
+          required: false
+          schema: { type: string, pattern: '^[a-z_]{1,64}$', example: user }
+        - { name: resourceId, in: query, required: false, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Page of audit entries.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuditPage' }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
   /v1/organizations:
@@ -2434,6 +2646,92 @@ components:
       required: [revokedSessions]
       properties:
         revokedSessions: { type: integer, minimum: 0 }
+    AuthSession:
+      type: object
+      required: [id, createdAt, lastUsedAt, expiresAt, current]
+      properties:
+        id: { type: string, format: uuid }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+        lastUsedAt:
+          description: Last sign-in or token refresh.
+          type: [string, 'null']
+          format: date-time
+        expiresAt: { $ref: '#/components/schemas/Timestamp' }
+        current: { type: boolean }
+    AuthSessionList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/AuthSession' } }
+    AccountStatus:
+      type: string
+      enum: [pending, active, disabled]
+    AdminUser:
+      type: object
+      required: [id, email, displayName, status, instanceAdmin, createdAt, disabledAt]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string }
+        displayName: { type: string }
+        status: { $ref: '#/components/schemas/AccountStatus' }
+        instanceAdmin: { type: boolean }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+        disabledAt:
+          type: [string, 'null']
+          format: date-time
+    AdminUserPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/AdminUser' } }
+        nextCursor: { type: [string, 'null'] }
+    AdminUserDetail:
+      allOf:
+        - { $ref: '#/components/schemas/AdminUser' }
+        - type: object
+          required: [memberships, activeSessions]
+          properties:
+            memberships:
+              type: array
+              items:
+                type: object
+                required: [organizationId, organizationSlug, organizationName, role]
+                properties:
+                  organizationId: { type: string, format: uuid }
+                  organizationSlug: { type: string }
+                  organizationName: { type: string }
+                  role: { $ref: '#/components/schemas/Role' }
+            activeSessions: { type: integer, minimum: 0 }
+    DisableUserResponse:
+      type: object
+      required: [user, revokedSessions]
+      properties:
+        user: { $ref: '#/components/schemas/AdminUser' }
+        revokedSessions: { type: integer, minimum: 0 }
+    AdminPasswordResetResponse:
+      type: object
+      required: [resetToken, resetUrl, expiresAt]
+      properties:
+        resetToken:
+          { type: string, description: Shown once; hand it to the account holder out of band. }
+        resetUrl:
+          description: '`PUBLIC_URL/reset-password#token=�` when PUBLIC_URL is set.'
+          type: [string, 'null']
+        expiresAt: { $ref: '#/components/schemas/Timestamp' }
+    SoleOwnerDetails:
+      description: '`details` of the 409 `sole_owner` error.'
+      type: object
+      required: [organizations]
+      properties:
+        organizations:
+          type: array
+          items:
+            type: object
+            required: [id, slug, name]
+            properties:
+              id: { type: string, format: uuid }
+              slug: { type: string }
+              name: { type: string }
     TokenPair:
       type: object
       required: [tokenType, accessToken, accessTokenExpiresAt, refreshToken, refreshTokenExpiresAt]
@@ -2449,11 +2747,14 @@ components:
       properties:
         user:
           type: object
-          required: [id, email, displayName]
+          required: [id, email, displayName, instanceAdmin]
           properties:
             id: { type: string, format: uuid }
             email: { type: string }
             displayName: { type: string }
+            instanceAdmin:
+              type: boolean
+              description: Instance administrator (ADR 0018); independent of organization roles.
         memberships:
           type: array
           items:

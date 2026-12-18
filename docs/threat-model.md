@@ -57,7 +57,8 @@ publish, promote, revoke), manual rollouts and the public client protocol
 - Changing the password requires the current password (rate-limited per user,
   so a stolen access token cannot guess it or lock the owner out) and revokes
   every other session; users can also revoke their other sessions directly.
-  There is no email-based reset, so there is no reset-token flow to attack.
+  There is no email-based reset, so there is no reset-token flow to attack
+  (superseded by ADR 0012 and ADR 0018 below).
 - Login rate limiting is per account and per client IP in Redis. Behind a
   reverse proxy, the API must be configured to see real client IPs before the
   per-IP limit is meaningful; without Redis, login fails closed.
@@ -239,6 +240,44 @@ publish, promote, revoke), manual rollouts and the public client protocol
 - Residual: an invitation link is valid for 7 days; anyone who receives a
   forwarded invitation can activate the account first. The owner or admin can
   remove the member or issue a new token.
+
+## Instance administrator controls and residual risks (ADR 0018)
+
+- The instance administrator flag is separate from organization roles. All
+  `/v1/admin` routes re-check, inside their transaction, that the caller's
+  account is active and flagged; API keys and installation credentials are
+  refused. Granting it over HTTP needs an existing administrator; the first
+  one comes only from server-side commands with database access
+  (`bootstrap:owner`, `admin:grant`), never from configuration or the first
+  sign-up, and the migration grants nobody.
+- At least one active administrator always remains: revoking and disabling
+  serialize on an advisory lock and a deferred constraint trigger refuses any
+  write that leaves none. An administrator cannot disable their own account.
+- Disabling revokes every session (and so every refresh token and access
+  token, which are checked against the session per request) and erases
+  pending activation and reset tokens; a database check keeps disabled
+  accounts free of them. Sign-in reveals `account_disabled` only after the
+  right password; otherwise the answer stays `invalid_credentials`.
+- Disabling never moves ownership: it is refused while the account is the
+  only active owner of an organization, so no organization is left without a
+  usable owner by it.
+- Administrator-issued reset tokens follow the emailed-reset rules (256-bit,
+  SHA-256 hash only, 1 hour, single use, replaced by a newer one, completion
+  revokes every session). The token is returned once and is never logged or
+  written to the audit log; `user.password_reset_issued` records who issued it.
+- Users list and revoke only their own sessions; another user's session id
+  answers 404 like an unknown one.
+- Residual: an instance administrator can take over any account, including
+  every organization owner's, by issuing a reset token and using it. The
+  action is audited at instance level and the holder is signed out (and
+  emailed with email on), but nothing prevents it. Grant the flag sparingly.
+- Residual: the reset token travels through the administrator to the user out
+  of band; whoever sees it in that hour can set the password.
+- Residual: CI API keys created by a disabled account keep working; they are
+  application credentials and are revoked per application.
+- Residual: membership changes still count a disabled owner as an owner, so an
+  organization owner can be removed or demoted while the only other owner is
+  disabled; an instance administrator can enable that account again.
 
 ## Residual risks (known from the handover)
 

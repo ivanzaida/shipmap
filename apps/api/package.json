@@ -11,7 +11,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "jest --runInBand",
     "bootstrap:owner": "node dist/cli/bootstrap-owner.js",
-    "storage:gc": "node dist/cli/storage-gc.js"
+    "storage:gc": "node dist/cli/storage-gc.js",
+    "admin:grant": "node dist/cli/grant-instance-admin.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1190.0",

@@ -34,7 +34,14 @@ row locks (`FOR UPDATE SKIP LOCKED`), never through Redis.
    artifact bucket are reachable. Use `GET /healthz` for liveness.
 5. First install only: create the initial owner with
    `SHIPMAP_BOOTSTRAP_PASSWORD=… npm run bootstrap:owner -w @shipmap/api -- …`.
-   It works once per database.
+   It works once per database and makes that owner the first instance
+   administrator (ADR 0018).
+6. Upgrading an installation bootstrapped before ADR 0018: after the
+   migration, nobody is an instance administrator. Make one from the server:
+   `npm run admin:grant -w @shipmap/api -- --email <email>` (an existing,
+   active account; needs `DATABASE_URL`; idempotent; audited as a system
+   action). Further administrators are best granted by an existing one with
+   `PUT /v1/admin/users/:userId/instance-admin`.
 
 Production requirements: TLS in front of the API and dashboard, the API
 configured to see real client IPs behind the proxy (rate limits are per IP),
@@ -144,8 +151,32 @@ only pause that one channel's rollout.
 
 With email on, they use **Forgot your password?** on the sign-in page; the
 link expires after 1 hour and setting a password signs out every session.
-With email off there is no recovery yet. If reset emails do not arrive, check
-the failed-email query above; an owner or admin cannot see or resend them.
+With email off, or if reset emails do not arrive (check the failed-email
+query above), an instance administrator issues a token with
+`POST /v1/admin/users/:userId/password-reset` and hands the token or
+`resetUrl` to the person out of band (not by the email address that may be
+compromised). It is shown once, valid 1 hour, single use, and setting a
+password signs out every session. If no administrator can sign in, grant the
+flag to another active account with `npm run admin:grant` on the server.
+
+### Someone leaves, or an account is compromised
+
+An instance administrator disables the account with
+`POST /v1/admin/users/:userId/disable`: sign-in stops (403
+`account_disabled`), every session and refresh token is revoked at once, and
+pending activation or reset tokens are erased. Memberships and audit history
+stay. A 409 `sole_owner` lists organizations where the account is the only
+active owner: make another member an owner there first. CI API keys the person
+created keep working; revoke them per application if needed. A user who only
+suspects a stolen session can end it from `GET /v1/me/sessions` and
+`DELETE /v1/me/sessions/:sessionId`, or sign out everywhere by changing the
+password.
+
+### Every instance administrator is locked out
+
+Run `npm run admin:grant -w @shipmap/api -- --email <email>` on the server
+for another active account, then use it to issue a reset for the original
+administrator.
 
 ### SMTP credentials leaked
 

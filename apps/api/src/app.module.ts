@@ -4,6 +4,8 @@ import { APP_FILTER, APP_GUARD } from '@nestjs/core';
 import { createAppDataSource } from '@shipmap/database';
 import Redis from 'ioredis';
 import { AccessService } from './access/access.service';
+import { AdminController } from './admin/admin.controller';
+import { AdminUsersService } from './admin/admin-users.service';
 import { ApiKeysController } from './api-keys/api-keys.controller';
 import { ApiKeysService } from './api-keys/api-keys.service';
 import { ApplicationsController } from './applications/applications.controller';
@@ -62,6 +64,7 @@ import { createS3Client } from './s3-client';
     InstanceController,
     AuthController,
     AccountController,
+    AdminController,
     WebhooksController,
     NotificationsController,
     IncomingWebhooksController,
@@ -142,6 +145,7 @@ import { createS3Client } from './s3-client';
     MailService,
     AuthService,
     AccountService,
+    AdminUsersService,
     WebhooksService,
     IncomingWebhooksService,
     AccessService,

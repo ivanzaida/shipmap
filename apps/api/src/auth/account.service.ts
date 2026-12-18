@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
-import type { RevokedSessionsResponse } from '@shipmap/contracts';
+import type { AuthSessionList, RevokedSessionsResponse } from '@shipmap/contracts';
 import { AuthSessionEntity, UserEntity } from '@shipmap/database';
-import { DataSource, IsNull, Not, type EntityManager } from 'typeorm';
+import { DataSource, IsNull, MoreThan, Not, type EntityManager } from 'typeorm';
 import { ApiError } from '../common/api-error';
 import type { ApiEnv } from '../config/env';
 import { API_CONFIG, CLOCK, DATA_SOURCE, type Clock } from '../providers';
@@ -10,6 +10,9 @@ import { passwordChangedEmail } from '@shipmap/domain';
 import { PasswordHasher } from './password-hasher';
 import { RATE_LIMITER, type RateLimiter } from './rate-limiter';
 import type { UserPrincipal } from './principal';
+
+/** Most recent live sessions returned by the session list. */
+const SESSION_LIST_LIMIT = 200;
 
 /** Self-service account operations for the signed-in user. */
 @Injectable()
@@ -91,6 +94,49 @@ export class AccountService {
     return this.dataSource.transaction(async (manager) => ({
       revokedSessions: await this.revokeOthers(manager, principal, 'signed_out_elsewhere'),
     }));
+  }
+
+  /**
+   * The caller's live sessions (neither revoked nor expired), newest first.
+   * Only what is stored is returned: no user agent or network address.
+   */
+  async listSessions(principal: UserPrincipal): Promise<AuthSessionList> {
+    const sessions = await this.dataSource.getRepository(AuthSessionEntity).find({
+      where: {
+        userId: principal.userId,
+        revokedAt: IsNull(),
+        expiresAt: MoreThan(this.clock.now()),
+      },
+      order: { createdAt: 'DESC', id: 'DESC' },
+      take: SESSION_LIST_LIMIT,
+    });
+    return {
+      items: sessions.map((session) => ({
+        id: session.id,
+        createdAt: session.createdAt.toISOString(),
+        lastUsedAt: session.lastUsedAt?.toISOString() ?? null,
+        expiresAt: session.expiresAt.toISOString(),
+        current: session.id === principal.sessionId,
+      })),
+    };
+  }
+
+  /**
+   * Revokes one of the caller's own live sessions, the current one included
+   * (which signs this client out). Another user's session, a revoked one and
+   * an unknown id all answer 404, so ids of others reveal nothing.
+   */
+  async revokeSession(principal: UserPrincipal, sessionId: string): Promise<void> {
+    const now = this.clock.now();
+    const result = await this.dataSource
+      .getRepository(AuthSessionEntity)
+      .update(
+        { id: sessionId, userId: principal.userId, revokedAt: IsNull(), expiresAt: MoreThan(now) },
+        { revokedAt: now, revokeReason: 'revoked_by_user' },
+      );
+    if ((result.affected ?? 0) === 0) {
+      throw ApiError.notFound('Session');
+    }
   }
 
   private async revokeOthers(

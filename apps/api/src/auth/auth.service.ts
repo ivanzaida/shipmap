@@ -56,12 +56,19 @@ export class AuthService {
     const user = normalized
       ? await this.dataSource.getRepository(UserEntity).findOneBy({ emailNormalized: normalized })
       : null;
-    if (!user || user.status !== 'active' || !user.passwordHash) {
+    if (!user || user.status === 'pending' || !user.passwordHash) {
       await this.passwords.verifyAgainstDummy(password);
       throw INVALID_CREDENTIALS();
     }
     if (!(await this.passwords.verify(user.passwordHash, password))) {
       throw INVALID_CREDENTIALS();
+    }
+    // Told only to someone who knows the password, so it reveals nothing new.
+    if (user.status !== 'active') {
+      throw ApiError.forbidden(
+        'account_disabled',
+        'This account is disabled; ask an instance administrator',
+      );
     }
 
     const now = this.clock.now();

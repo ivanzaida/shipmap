@@ -114,7 +114,32 @@ Signed-in users change their password with `POST /v1/me/password` (current
 password required, rate-limited) and sign out their other sessions with
 `POST /v1/me/sessions/revoke-others`; both are under the account menu (click
 your email) in the dashboard. A password change also signs out every other
-session.
+session. `GET /v1/me/sessions` lists the caller's live sessions (created, last
+used, expiry, which one is current; no user agent or IP is stored) and
+`DELETE /v1/me/sessions/:sessionId` signs one of them out.
+
+## Instance administrators (ADR 0018)
+
+An instance administrator manages the server's accounts, independent of
+organization roles (which stay unchanged and grant nothing here). The
+bootstrap owner above is the first one; on an installation bootstrapped
+before this existed, grant it from the server (needs `DATABASE_URL`, not
+reachable over HTTP):
+
+```bash
+npm run admin:grant -w @shipmap/api -- --email you@example.com
+```
+
+Administrators use `/v1/admin`: list and inspect accounts
+(`GET /v1/admin/users`, `GET /v1/admin/users/:userId`), disable and enable
+them (`POST …/disable`, `POST …/enable`), grant and revoke the flag
+(`PUT` / `DELETE …/instance-admin`), issue a one-time password-reset token
+when email is off (`POST …/password-reset`, shown once, valid 1 hour) and read
+instance-level audit entries (`GET /v1/admin/audit`). Disabling revokes every
+session and pending token but keeps memberships and history; it is refused
+for the only active owner of an organization (make someone else owner first)
+and for the last active administrator. `GET /v1/me` reports
+`user.instanceAdmin`. The dashboard has no screens for this yet.
 
 ## Email (ADR 0012)
 

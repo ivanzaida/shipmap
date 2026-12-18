@@ -1,6 +1,6 @@
 # Implementation status
 
-Last updated: 2026-12-17
+Last updated: 2026-12-18
 
 ## Current milestone
 
@@ -10,6 +10,63 @@ are implemented.**
 Everything passes against real PostgreSQL and RustFS; the automatic rollout
 path was additionally exercised end to end with the real worker and checked
 in a browser. Remaining gaps are listed under "Not verified / known gaps".
+
+## Completed after M6: instance administrator (ADR 0018)
+
+- **Data:** migration `1798092000000-AddInstanceAdmin` adds
+  `users.is_instance_admin` and `users.disabled_at`, checks that `disabled_at`
+  is set exactly while disabled, that disabled accounts hold no activation or
+  reset token and that pending accounts are never administrators, and a
+  deferred constraint trigger that refuses any write leaving no active
+  administrator once one exists.
+- **First administrator:** `bootstrap:owner` now makes the bootstrap owner an
+  instance administrator; `npm run admin:grant -w @shipmap/api -- --email …`
+  (new CLI, needs `DATABASE_URL`) grants it on existing installations and for
+  lock-out recovery. No env bootstrap, no first-user rule, and the migration
+  grants nobody.
+- **Domain:** pure `evaluateDisableUser`, `evaluateInstanceAdminChange` and
+  `statusAfterEnable` with unit tests.
+- **API (`/v1/admin`, instance administrators only, re-checked in each
+  transaction):** list accounts (paged; `q`, `status`, `instanceAdmin`
+  filters), account detail with memberships and live session count, disable
+  / enable, grant / revoke the flag (`PUT` / `DELETE …/instance-admin`), issue
+  a one-time password-reset token (`POST …/password-reset`, shown once,
+  `resetUrl` when `PUBLIC_URL` is set) and the instance-level audit log
+  (`GET /v1/admin/audit`, entries with no organization). Disabling revokes
+  every session and pending token, keeps memberships and history and is
+  refused with 409 `sole_owner` (listing the organizations) while the account
+  is the only active owner somewhere: no implicit transfer. Also refused: 403
+  `cannot_disable_self`, 409 `last_instance_admin`, 409 `user_not_active`.
+  Sign-in of a disabled account with the right password answers 403
+  `account_disabled`. Audit actions `user.disabled`, `user.enabled`,
+  `user.instance_admin_granted` / `_revoked`, `user.password_reset_issued`
+  (never the token). `GET /v1/me` reports `user.instanceAdmin`.
+- **Own sessions:** `GET /v1/me/sessions` (live sessions, newest first, at most
+  200: created, last used, expiry, current flag; no user agent or IP, which are
+  not stored) and `DELETE /v1/me/sessions/:sessionId` (own sessions only;
+  another user's id answers 404).
+- **Contracts and docs:** `packages/contracts/src/admin.ts`, OpenAPI, README,
+  operations (first administrator, runbooks for leavers and lock-out), threat
+  model, ADR 0018.
+- **Tests:** `apps/api/src/m11.integration.test.ts` (20 cases): permission
+  probes on every admin route for an organization owner without the flag, a
+  CI API key and anonymous callers; flag grant/revoke including the last
+  administrator and the database trigger; disabling (self, sole owner with a
+  disabled co-owner, sessions and refresh tokens revoked, sign-in errors,
+  memberships kept, activation and reset tokens erased, enable back to active
+  or pending); administrator-issued reset (hash only, not in the audit log,
+  single use, replaced, expires, signs out every session, refused for pending
+  accounts, no link without `PUBLIC_URL`); own sessions (listing scope,
+  current flag, revoking another user's session answers 404, revoking the
+  current one, expired sessions omitted).
+- **Not built:** dashboard screens (to come from a Pencil design). Needed: an
+  administration area shown when `me.user.instanceAdmin` (accounts list with
+  search and status filter; account detail with memberships, sessions count,
+  disable/enable with the `sole_owner` organization list, grant/revoke
+  administrator, issue reset showing the token/link once; instance audit log)
+  and a sessions list with per-session sign-out in the account dialog.
+  `apps/web/src/auth/permissions.ts` models organization roles only and needs
+  no change; the dashboard should read `me.user.instanceAdmin`.
 
 ## Completed after M6: macOS updater adapters (ADR 0013)
 
@@ -959,9 +1016,9 @@ Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
 - Platforms: Windows MSI and macOS (`zip` / `app-tar-gz` bundles, `pkg`)
   adapters exist; no Linux adapter and no `dmg` support. The installation credential lives in an app-scoped file, not the OS
   credential store (ADR 0010).
-- Accounts: no instance-level administrator, so no disabling of users and no
-  password reset while email is off; no session listing (only "sign out other
-  sessions").
+- Accounts: no dashboard screens yet for instance administration or the
+  session list (the API exists, ADR 0018). Sessions store no user agent or IP.
+  Membership changes still count a disabled owner as an owner.
 - Deletion: organizations, applications and channels cannot be deleted.
 - Rollouts: a policy cannot be edited after start (cancel and start a new
   rollout); the scheduler polls (default 60 s) instead of using delayed jobs,
@@ -1011,6 +1068,10 @@ Reviewed against the code on 2026-12-17; items fixed since M6 were removed.
   Refresh, activation and API-key secrets are 256-bit random values hashed with
   SHA-256 (they are not passwords).
 - Non-members get `404`, members without permission get `403`.
+- Instance administrator (ADR 0018, accepted 2026-12-18): a user flag separate
+  from organization roles; the first one comes from `bootstrap:owner` or the
+  `admin:grant` CLI; disabling refuses (never transfers) for the only active
+  owner of an organization; administrator-issued reset tokens follow ADR 0012.
 - Email (ADR 0012, accepted 2026-12-17): optional SMTP via `nodemailer`
   (`SMTP_URL`, `MAIL_FROM`, `PUBLIC_URL`), a mail queue in PostgreSQL sent by
   the worker, invitation, added-to-organization, password-reset and
@@ -1032,7 +1093,7 @@ None. In this development environment, builds that spawn native tools need
 1. Post-MVP candidates: a Linux updater adapter; running the macOS adapters
    on a Mac against real signed bundles; OS credential storage in the SDK; enabling the Rust
    end-to-end suite in GitHub Actions; evaluating TUF for metadata freshness.
-2. Follow-ups: user disabling, and password reset while email is off (both
-   need an instance-level administrator role, which does not exist yet); moving large-artifact hashing
+2. Follow-ups: dashboard screens for instance administration and own
+   sessions (ADR 0018); moving large-artifact hashing
    to the worker; a per-application installation registration cap; running
    the workflow on GitHub.

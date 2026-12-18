@@ -44,6 +44,8 @@ export const MeResponseSchema = z.object({
     id: z.uuid(),
     email: z.string(),
     displayName: z.string(),
+    /** Instance administrator (ADR 0018); independent of the roles below. */
+    instanceAdmin: z.boolean(),
   }),
   memberships: z.array(
     z.object({
