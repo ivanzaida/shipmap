@@ -1,6 +1,6 @@
 # Implementation status
 
-Last updated: 2026-12-18
+Last updated: 2026-12-22
 
 ## Current milestone
 
@@ -10,6 +10,21 @@ are implemented.**
 Everything passes against real PostgreSQL and RustFS; the automatic rollout
 path was additionally exercised end to end with the real worker and checked
 in a browser. Remaining gaps are listed under "Not verified / known gaps".
+
+## Released: v0.1.0 (2026-12-22)
+
+- The first GitHub release, `v0.1.0`, is on `408cc12`. It has no binaries or
+  images attached: the Compose stack and the CLI are built from the tag.
+- The first run on the tag (2026-12-18, `0ee6d67`) failed in the worker's
+  database outage test. On Linux the PostgreSQL driver reports a dropped
+  connection without an error code, so the job failure line said only
+  `QueryFailedError`. `errorLabel` now also reads the wrapped driver error's
+  code and shows three known connection-loss messages; the tag was moved to
+  the fix.
+- All four jobs passed on GitHub for `408cc12`: Node (651 tests: contracts 9,
+  domain 284, database 53, API 270, worker 35 incl. the lifecycle suite), Rust
+  (120 tests), Rust end-to-end (8 tests: `m4.e2e`, `m21.e2e`) and Compose
+  config.
 
 ## Completed after M6: signed, expiring channel heads (ADR 0021, option B)
 
@@ -238,7 +253,8 @@ DESC)`. Another organization's application ID matches nothing. Entries now
     disconnects such a client, and waits (bounded) for a connected one to
     end after `QUIT`.
   - Job failure lines now carry the error code (`Error ECONNREFUSED`, a
-    PostgreSQL SQLSTATE) besides the name; never the message.
+    PostgreSQL SQLSTATE) besides the name, or one of three known
+    connection-loss messages (since v0.1.0); never any other message.
 
 ## CI end-to-end and worker lifecycle verification performed
 
@@ -249,8 +265,9 @@ DESC)`. Another organization's application ID matches nothing. Entries now
 | Full AGENTS.md list with the scratch env (`TEST_DATABASE_URL`, `TEST_S3_*`, `TEST_REDIS_URL`, `TEST_SMTP_URL`, `TEST_MAILPIT_URL`, `TEST_RUST_E2E=1`)                                                            | Passed: lint, format, typecheck, build, `npm test` 478 tests (contracts 9, domain 217, database 43, API 176 incl. 4 M4 end-to-end, worker 33 incl. 8 lifecycle), `cargo fmt`, `cargo clippy -D warnings`, `cargo test --workspace` 51 tests |
 | Same list after merging main (`446ea95`, ADRs 0014–0017, 0019, 0021)                                                                                                                                             | Passed: `npm test` 524 tests (contracts 9, domain 225, database 45, API 210 incl. the M4 end-to-end suite, worker 35 incl. 8 lifecycle), `cargo test --workspace` 82 tests, lint, format, typecheck, build, fmt and clippy clean            |
 
-The workflow itself runs only on GitHub after a push; it was not run there
-from this branch. On Windows the SIGTERM test makes the worker raise SIGTERM on
+The workflow was not run on GitHub from this branch. On the v0.1.0 tag the Rust
+end-to-end job first passed there on 2026-12-18 and the lifecycle suite on
+2026-12-22. On Windows the SIGTERM test makes the worker raise SIGTERM on
 itself (Windows cannot deliver it to another process); the real signal path
 runs only on Linux, in CI.
 
@@ -1649,11 +1666,9 @@ branches (ADRs 0014–0017, 0019, 0021); items fixed since M6 were removed.
 
 **Never run for real**
 
-- GitHub Actions ran once (2026-12-17, push of `5e0a5d3`: Node, Rust and
-  Compose jobs green, the Unix-only updater tests included). The new "Rust
-  end-to-end" job (`TEST_RUST_E2E=1`) and the worker lifecycle suite in the
-  Node job have not run on GitHub yet (locally both pass on Windows), and the
-  merged gap branches have not been pushed.
+- All GitHub Actions jobs pass for v0.1.0 (see above), but CI has no mail
+  server, so the SMTP suite (`mail-sender.integration.test.ts`, 3 tests) is skipped
+  there and runs only locally against Mailpit.
 - The Windows MSI adapter has not been run against a real Windows Installer
   in automated tests (its command line and pre-install re-verification are
   tested). The macOS adapters have not been run on a Mac: the bundle swap
@@ -1696,9 +1711,8 @@ branches (ADRs 0014–0017, 0019, 0021); items fixed since M6 were removed.
   PostgreSQL tables and were only exercised at test scale.
 - Artifacts: verification moved to the worker (ADR 0015); hashing speed for
   multi-gigabyte artifacts was not measured, and the worker must run for
-  artifacts to finalize. There is no TUF-style metadata freshness (ADR 0004);
-  ADR 0021 (Proposed) evaluates options and recommends a signed, expiring
-  channel head.
+  artifacts to finalize. Metadata freshness is the optional signed, expiring
+  channel head (ADR 0021); full TUF is not implemented.
 - Audit log: filtering by application or time range exists in the API
   (ADR 0020) but the dashboard does not offer it yet.
 
@@ -1778,13 +1792,9 @@ None. In this development environment, builds that spawn native tools need
 
 ## Next tasks
 
-1. Push a tag (CI now runs only on tags or by hand, not on pushes to main)
-   so GitHub Actions runs the new Rust end-to-end job and the worker
-   lifecycle tests for the first time.
-2. Dashboard: design the offer funnel on Overview, the artifact
+1. Dashboard: design the offer funnel on Overview, the artifact
    verification states on Releases, the instance audit log
    (`GET /v1/admin/audit`) and the audit filters by application and time.
-3. Post-MVP candidates: running the macOS adapters on a Mac against real
+2. Post-MVP candidates: running the macOS adapters on a Mac against real
    signed bundles, the Linux adapters against real AppImages and packages,
-   and the SDK's OS credential store on macOS and Linux; deciding on ADR 0021
-   (metadata freshness: signed channel head vs full TUF).
+   and the SDK's OS credential store on macOS and Linux.
