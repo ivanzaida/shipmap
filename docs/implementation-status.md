@@ -11,10 +11,24 @@ Everything passes against real PostgreSQL and RustFS; the automatic rollout
 path was additionally exercised end to end with the real worker and checked
 in a browser. Remaining gaps are listed under "Not verified / known gaps".
 
+## Released: v0.1.1 (2026-12-22)
+
+- Same application as v0.1.0; it adds the published Docker images. Pushing a
+  `v*` tag now runs CI and then the Images workflow, which builds
+  `ghcr.io/ivanzaida/shipmap-server` and `shipmap-web` (`linux/amd64`), starts
+  the Compose stack with them (`scripts/smoke-images.sh`) and pushes them under
+  the release version.
+- GitHub's registry refused the first push of each new package and took the
+  same push of `shipmap-server` on the next run, so the workflow tries each
+  push up to three times.
+- The Node job starts Mailpit and runs the SMTP suite, which was skipped for
+  v0.1.0 (worker 38 tests, none skipped).
+
 ## Released: v0.1.0 (2026-12-22)
 
-- The first GitHub release, `v0.1.0`, is on `408cc12`. It has no binaries or
-  images attached: the Compose stack and the CLI are built from the tag.
+- The first GitHub release, `v0.1.0`, is on `408cc12`. The CLI has no
+  binaries; it is built from the tag. Its images are incomplete: only
+  `shipmap-server:0.1.0` was published, so deploy v0.1.1 instead.
 - The first run on the tag (2026-12-18, `0ee6d67`) failed in the worker's
   database outage test. On Linux the PostgreSQL driver reports a dropped
   connection without an error code, so the job failure line said only
@@ -1666,9 +1680,6 @@ branches (ADRs 0014–0017, 0019, 0021); items fixed since M6 were removed.
 
 **Never run for real**
 
-- The SMTP suite (`mail-sender.integration.test.ts`, 3 tests) was skipped in
-  the v0.1.0 run on GitHub, which had no mail server. The Node job now starts
-  Mailpit for it; that has not run on GitHub yet.
 - The Windows MSI adapter has not been run against a real Windows Installer
   in automated tests (its command line and pre-install re-verification are
   tested). The macOS adapters have not been run on a Mac: the bundle swap

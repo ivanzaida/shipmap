@@ -26,7 +26,7 @@ dashboard in Caddy).
 
 ## Images
 
-Every release tag `vX.Y.Z` publishes both images for `linux/amd64` to GitHub's
+From v0.1.1 on, every release tag `vX.Y.Z` publishes both images for `linux/amd64` to GitHub's
 container registry, once all CI jobs have passed and the whole stack has
 started with them:
 
@@ -68,7 +68,7 @@ and renews certificates.
 
 ```bash
 cp deploy/.env.example deploy/.env
-# Fill in every value: domains, SHIPMAP_IMAGE_TAG (for example 0.1.0), and
+# Fill in every value: domains, SHIPMAP_IMAGE_TAG (for example 0.1.1), and
 # generated POSTGRES_PASSWORD, S3_SECRET_ACCESS_KEY and JWT_ACCESS_SECRET.
 docker compose -f deploy/docker-compose.yml --env-file deploy/.env pull
 docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --no-build
