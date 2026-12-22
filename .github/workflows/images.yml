@@ -59,7 +59,17 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
+          # The registry can refuse the first push of a new package ("denied"
+          # after all layers are up) and accept the same push right after.
+          push() {
+            for attempt in 1 2 3; do
+              if docker push "$1"; then return 0; fi
+              echo "::warning::Push $attempt of 3 failed for $1"
+              sleep $((attempt * 10))
+            done
+            return 1
+          }
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           for target in server web; do
-            docker push "$IMAGE-$target:$VERSION"
+            push "$IMAGE-$target:$VERSION"
           done
