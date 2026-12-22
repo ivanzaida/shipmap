@@ -347,8 +347,10 @@ time it is entered.
 
 The worker survives PostgreSQL and Redis outages without restarting. Job runs
 during a database outage fail with one error line each (`Rollout evaluation
-failed: Error ECONNREFUSED` and the like: error name and code only, never the
-message or URL) and the next run after recovery succeeds. A lost Redis
+failed: Error ECONNREFUSED` and the like: error name and code only, taken
+from the driver error when a query fails, or `(Connection terminated
+unexpectedly)` for a lost connection, which has no code on Linux; never any
+other message or URL) and the next run after recovery succeeds. A lost Redis
 connection logs one `Redis connection lost` warning and one `Redis connection
 restored` line, however many reconnect attempts fail in between; no job needs
 Redis, so work goes on. Only startup requires both: a worker that cannot reach
