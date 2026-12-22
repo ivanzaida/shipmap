@@ -578,10 +578,27 @@ cargo build -p shipmap-cli -p shipmap-sdk --bin shipmap --example e2e_update
 TEST_RUST_E2E=1 npm test -w @shipmap/api -- m4.e2e m21.e2e   # with TEST_DATABASE_URL and TEST_S3_*
 ```
 
-CI (`.github/workflows/ci.yml`) runs only when a tag is pushed
-(`git tag v0.2.0 && git push origin v0.2.0`) or when started by hand from the
-Actions tab (Run workflow); pushes to branches and pull requests do not run
-it, so run the checks above locally before pushing.
+CI (`.github/workflows/ci.yml`) runs only when a tag is pushed or when started
+by hand from the Actions tab (Run workflow); pushes to branches and pull
+requests do not run it, so run the checks above locally before pushing.
+
+## Releasing Shipmap
+
+Set the version under `[workspace.package]` in `Cargo.toml`, let `cargo check`
+update `Cargo.lock`, commit and push, then push an annotated tag:
+
+```bash
+git tag -a v0.2.0 -m "Shipmap 0.2.0" -m "What this release is about."
+git push origin v0.2.0
+```
+
+A `v*` tag runs every CI job, publishes the Docker images
+([docs/deployment.md](docs/deployment.md#images)) and then creates the release
+page. Its notes are the tag's text below the first line (optional), the images,
+and the commits since the previous release; `bash scripts/release-notes.sh
+v0.2.0` prints them beforehand from the local tag. A tag with a suffix, such as
+`v0.2.0-rc.1`, becomes a pre-release. A page that already exists is never
+changed: edit it on GitHub.
 
 ## Documentation
 

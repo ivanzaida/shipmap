@@ -23,6 +23,10 @@ in a browser. Remaining gaps are listed under "Not verified / known gaps".
   push up to three times.
 - The Node job starts Mailpit and runs the SMTP suite, which was skipped for
   v0.1.0 (worker 38 tests, none skipped).
+- Added after v0.1.1: the `Release page` job creates the GitHub release once
+  the images are published (`scripts/release-notes.sh`). Its steps were tested
+  locally against a stand-in for `gh`; it first runs on GitHub with the next
+  `v*` tag.
 
 ## Released: v0.1.0 (2026-12-22)
 

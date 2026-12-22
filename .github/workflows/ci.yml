@@ -173,3 +173,33 @@ jobs:
     uses: ./.github/workflows/images.yml
     with:
       tag: ${{ github.ref_name }}
+
+  release:
+    # The release page, once the images it names are published. A page that
+    # already exists (written by hand, or from an earlier run) is left alone.
+    name: Release page
+    needs: images
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # checkout replaces the annotated tag with its commit, losing its text.
+      - run: git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+      - name: Create the release
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::notice::Release $TAG already exists; it is left as it is"
+            exit 0
+          fi
+          bash scripts/release-notes.sh "$TAG" > "$RUNNER_TEMP/notes.md"
+          options=()
+          if [[ "$TAG" == *-* ]]; then options+=(--prerelease); fi
+          gh release create "$TAG" --verify-tag --title "Shipmap ${TAG#v}" \
+            --notes-file "$RUNNER_TEMP/notes.md" "${options[@]}"
