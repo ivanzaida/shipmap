@@ -3,7 +3,12 @@ name: shipmap-stack
 # Example deployment of the whole Shipmap stack on one host:
 #
 #   cp deploy/.env.example deploy/.env      # then fill in every value
-#   docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
+#   docker compose -f deploy/docker-compose.yml --env-file deploy/.env pull
+#   docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --no-build
+#
+# This runs the published images of the release in SHIPMAP_IMAGE_TAG. To build
+# them from this checkout instead, keep the tag `local`, skip the pull and use
+# `up -d --build`.
 #
 # Only Caddy (the `web` service) is published, on ports 80 and 443. It serves
 # the dashboard, proxies /v1 to the API and exposes the artifact storage on
@@ -11,7 +16,7 @@ name: shipmap-stack
 # See docs/deployment.md.
 
 x-server: &server
-  image: shipmap-server:${SHIPMAP_IMAGE_TAG:-local}
+  image: ghcr.io/ivanzaida/shipmap-server:${SHIPMAP_IMAGE_TAG:-local}
   build:
     context: ..
     dockerfile: Dockerfile
@@ -141,7 +146,7 @@ services:
         condition: service_healthy
 
   web:
-    image: shipmap-web:${SHIPMAP_IMAGE_TAG:-local}
+    image: ghcr.io/ivanzaida/shipmap-web:${SHIPMAP_IMAGE_TAG:-local}
     build:
       context: ..
       dockerfile: Dockerfile

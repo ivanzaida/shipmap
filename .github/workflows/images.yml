@@ -1,0 +1,65 @@
+name: Images
+
+# Builds the server and web images from a release tag, starts the Compose
+# stack with them and, only if it comes up, pushes them to GitHub's container
+# registry as <repository>-server and <repository>-web. ci.yml calls this once
+# every check on a pushed v* tag has passed; run it by hand to publish the
+# images of an existing tag.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag, for example v0.1.0
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    name: Docker images
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag }}
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - name: Read the version from the tag
+        run: |
+          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            echo "::error::Release tags look like v1.2.3 or v1.2.3-rc.1"
+            exit 1
+          fi
+          echo "VERSION=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+      # The images come from the tag, which can be older than this workflow.
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          path: source
+          persist-credentials: false
+      - name: Build
+        run: |
+          for target in server web; do
+            docker build --target "$target" \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.version=$VERSION" \
+              --label "org.opencontainers.image.revision=$(git -C source rev-parse HEAD)" \
+              --tag "$IMAGE-$target:$VERSION" source
+          done
+      - name: Start the stack with the images
+        run: bash scripts/smoke-images.sh "$VERSION"
+      - name: Push
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for target in server web; do
+            docker push "$IMAGE-$target:$VERSION"
+          done

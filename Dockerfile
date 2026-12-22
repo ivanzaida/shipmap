@@ -5,7 +5,8 @@
 #   docker build --target server -t shipmap-server .   # API, worker, migrations
 #   docker build --target web    -t shipmap-web .      # dashboard + reverse proxy (Caddy)
 #
-# deploy/docker-compose.yml builds both. Nothing here builds, signs or
+# Release tags publish both (.github/workflows/images.yml) and
+# deploy/docker-compose.yml runs or builds them. Nothing here builds, signs or
 # changes desktop artifacts (ADR 0007): these are the Shipmap services only.
 
 ARG NODE_IMAGE=node:24-bookworm-slim

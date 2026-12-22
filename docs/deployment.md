@@ -24,6 +24,31 @@ Both images come from the repository's [`Dockerfile`](../Dockerfile):
 `--target server` (API, worker, migrations) and `--target web` (the built
 dashboard in Caddy).
 
+## Images
+
+Every release tag `vX.Y.Z` publishes both images for `linux/amd64` to GitHub's
+container registry, once all CI jobs have passed and the whole stack has
+started with them:
+
+- `ghcr.io/ivanzaida/shipmap-server:X.Y.Z`
+- `ghcr.io/ivanzaida/shipmap-web:X.Y.Z`
+
+There is no `latest` tag: `SHIPMAP_IMAGE_TAG` in `deploy/.env` names the release
+to run. While the packages are private, the host needs a GitHub token (classic)
+with the `read:packages` scope:
+
+```bash
+docker login ghcr.io -u <github user>   # paste the token as the password
+```
+
+To build the images on the host instead (also for other architectures), keep
+`SHIPMAP_IMAGE_TAG=local`, skip `pull` below and replace `--no-build` with
+`--build`.
+
+The workflow is `.github/workflows/images.yml`. Run it by hand with a tag to
+publish the images of an existing release again; `scripts/smoke-images.sh <tag>`
+runs its start-up check against local images.
+
 ## Two host names
 
 Clients and the CLI upload and download artifacts with presigned URLs that
@@ -43,9 +68,10 @@ and renews certificates.
 
 ```bash
 cp deploy/.env.example deploy/.env
-# Fill in every value: domains, and generated POSTGRES_PASSWORD,
-# S3_SECRET_ACCESS_KEY and JWT_ACCESS_SECRET.
-docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
+# Fill in every value: domains, SHIPMAP_IMAGE_TAG (for example 0.1.0), and
+# generated POSTGRES_PASSWORD, S3_SECRET_ACCESS_KEY and JWT_ACCESS_SECRET.
+docker compose -f deploy/docker-compose.yml --env-file deploy/.env pull
+docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --no-build
 docker compose -f deploy/docker-compose.yml --env-file deploy/.env ps
 curl https://shipmap.example.com/readyz
 ```
@@ -86,7 +112,9 @@ block.
 
 ```bash
 git pull   # or check out a tag
-docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
+# Set SHIPMAP_IMAGE_TAG in deploy/.env to the new release, then:
+docker compose -f deploy/docker-compose.yml --env-file deploy/.env pull
+docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --no-build
 ```
 
 `migrate` runs first and the API and worker start only if it succeeds;
