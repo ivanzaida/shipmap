@@ -84,7 +84,9 @@ the `shipmap-test` bucket if missing) and is skipped without them. Set
 limiter against real Redis. With both `TEST_DATABASE_URL` and `TEST_REDIS_URL`
 the worker lifecycle suite starts the worker against real PostgreSQL and Redis,
 cuts each connection through a local TCP proxy (the shared servers keep
-running) and checks shutdown, including SIGTERM on the compiled worker.
+running) and checks shutdown, including SIGTERM on the compiled worker. Set
+`TEST_SMTP_URL=smtp://localhost:1025` and
+`TEST_MAILPIT_URL=http://localhost:8025` to also send real mail to Mailpit.
 
 ## First sign-in
 

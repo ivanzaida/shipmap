@@ -1666,9 +1666,9 @@ branches (ADRs 0014–0017, 0019, 0021); items fixed since M6 were removed.
 
 **Never run for real**
 
-- All GitHub Actions jobs pass for v0.1.0 (see above), but CI has no mail
-  server, so the SMTP suite (`mail-sender.integration.test.ts`, 3 tests) is skipped
-  there and runs only locally against Mailpit.
+- The SMTP suite (`mail-sender.integration.test.ts`, 3 tests) was skipped in
+  the v0.1.0 run on GitHub, which had no mail server. The Node job now starts
+  Mailpit for it; that has not run on GitHub yet.
 - The Windows MSI adapter has not been run against a real Windows Installer
   in automated tests (its command line and pre-install re-verification are
   tested). The macOS adapters have not been run on a Mac: the bundle swap

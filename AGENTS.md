@@ -96,7 +96,8 @@ cargo test --workspace
 `npm test` runs the database integration test only when `TEST_DATABASE_URL` is
 set; the release/rollout suites also need `TEST_S3_*`, and the Rust end-to-end
 suite additionally `TEST_RUST_E2E=1`; the Redis rate-limiter test needs
-`TEST_REDIS_URL`. If native builds fail with access errors
+`TEST_REDIS_URL` and the SMTP suite `TEST_SMTP_URL` and `TEST_MAILPIT_URL`.
+If native builds fail with access errors
 on temporary files, point `TMP`/`TEMP` at `target/tmp`. For a real PostgreSQL database, run the migration suite against a scratch
 database:
 
