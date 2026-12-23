@@ -4,6 +4,7 @@ A desktop app for trying everything Shipmap gives to desktop apps by hand, on
 Windows and macOS. It uses the [Rust SDK](../../crates/shipmap-sdk) from this
 repository and [lurq](https://crates.io/crates/lurq) for its window. It is an
 example, not part of the product: it has its own Cargo workspace and lock file.
+Its code is under the [MIT license](LICENSE), like the SDK: copy what you need.
 
 ## What it can try
 

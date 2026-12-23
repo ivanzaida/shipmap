@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "description": "Shipmap web dashboard",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
     "dev": "vite",

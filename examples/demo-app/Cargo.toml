@@ -3,6 +3,7 @@ name = "shipmap-demo"
 description = "A desktop app for trying everything Shipmap gives to desktop apps"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 publish = false
 
 # A workspace of its own: the UI toolkit and its GPU dependencies stay out of

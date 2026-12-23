@@ -17,8 +17,7 @@ repository had no license, so nobody else was allowed to embed it at all.
   depends on the updater, so both have to be. `shipmap-cli` is not: it is
   a release tool, built from a tag.
 - **Both are under the MIT license**, each with its own `LICENSE`. The rest of
-  the repository (server, dashboard, CLI) stays without a license: all rights
-  reserved.
+  the repository had no license at the time; ADR 0024 gives it one.
 - **They have the version of the Shipmap release** and are published by its
   tag, after every check has passed. The SDK takes exactly its own version of
   the updater (`=x.y.z`): the two are tested only together, and a forgotten

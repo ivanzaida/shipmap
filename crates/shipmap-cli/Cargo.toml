@@ -3,6 +3,7 @@ name = "shipmap-cli"
 description = "Shipmap post-build release-operations CLI (not a build tool)"
 version.workspace = true
 edition.workspace = true
+license = "AGPL-3.0-only"
 publish = false
 
 [[bin]]

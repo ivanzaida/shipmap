@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "description": "Framework-independent domain logic for Shipmap",
+  "license": "AGPL-3.0-only",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {

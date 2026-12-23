@@ -607,6 +607,22 @@ v0.2.0` prints them beforehand from the local tag. A tag with a suffix, such as
 `v0.2.0-rc.1`, becomes a pre-release. A page that already exists is never
 changed: edit it on GitHub.
 
+## License
+
+Copyright (C) 2026 Ivan Zaida
+
+- **Rust SDK, updater and demo app** (`crates/shipmap-sdk`,
+  `crates/shipmap-updater`, `examples/demo-app`):
+  [MIT](crates/shipmap-sdk/LICENSE), so an application under any license can
+  embed or copy them.
+- **Everything else** (server, worker, dashboard, CLI, deployment files):
+  [GNU Affero General Public License, version 3 only](LICENSE). You may run,
+  study, change and share it. Copies you pass on stay under the same license
+  with their source, and if you let others use a changed version over
+  a network, you must offer them the source of that version.
+
+The reasons are in [ADR 0024](docs/adr/0024-licensing.md).
+
 ## Documentation
 
 - [HANDOVER.md](HANDOVER.md) — product and engineering specification

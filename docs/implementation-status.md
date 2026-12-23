@@ -11,6 +11,15 @@ Everything passes against real PostgreSQL and RustFS; the automatic rollout
 path was additionally exercised end to end with the real worker and checked
 in a browser. Remaining gaps are listed under "Not verified / known gaps".
 
+## After v0.1.2: license (ADR 0024)
+
+- The server, worker, dashboard, CLI and deployment files are under
+  AGPL-3.0-only (`LICENSE`); `shipmap-sdk` and `shipmap-updater` stay under
+  MIT, and `examples/demo-app` is now under it too. Before this, nobody else was allowed to run the public images.
+- Both images now carry the license text and name it in
+  `org.opencontainers.image.licenses`; the web image used to name only
+  Caddy's. The first images with it are those of the next release.
+
 ## Release v0.1.2 (2026-12-23): SDK on crates.io, first deployment, demo app
 
 - **crates.io (ADR 0023):** the tag also publishes `shipmap-sdk` and
