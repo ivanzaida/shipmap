@@ -508,6 +508,9 @@ async fn reports_verification_failures_and_honors_the_opt_out() {
         };
         let artifact = client.download(&offer, &quiet_data).expect("download");
         client.begin_install(&artifact).expect("begin");
+        let artifact = client.download(&offer, &quiet_data).expect("download");
+        client.begin_install(&artifact).expect("begin again");
+        assert_eq!(client.queued_reports(), 0);
         assert_eq!(client.flush_reports().expect("flush"), 0);
     })
     .await;
@@ -522,6 +525,122 @@ async fn reports_verification_failures_and_honors_the_opt_out() {
         ["update.download.started", "update.verification.failed"]
     );
     assert!(reported_states(&quiet).await.is_empty());
+}
+
+/// The first install does not happen (the installer was refused the file, or
+/// the user cancelled it) and the application, still running, downloads the
+/// update again: both attempts end.
+#[tokio::test]
+async fn reports_an_install_that_did_not_happen_when_the_update_is_downloaded_again() {
+    let server = MockServer::start().await;
+    let key = SigningKey::from_bytes(&[7; 32]);
+    mock_reports(&server).await;
+    mock_api(
+        &server,
+        offer_body(&key, &key, &server.uri(), "2.0.0"),
+        ARTIFACT,
+    )
+    .await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (uri, data) = (server.uri(), dir.path().to_path_buf());
+
+    let (first, second) = blocking(move || {
+        let (client, _) =
+            ShipmapClient::initialize(config(&uri, &key, &data, Version::new(1, 0, 0)))
+                .expect("init");
+        let UpdateCheck::Available(offer) = client.check_for_update().expect("check") else {
+            panic!("expected an offer");
+        };
+        let artifact = client.download(&offer, &data).expect("download");
+        let first = client.begin_install(&artifact).expect("begin");
+        let artifact = client.download(&offer, &data).expect("download again");
+        let second = client.begin_install(&artifact).expect("begin again");
+        drop(client);
+
+        let (client, report) =
+            ShipmapClient::initialize(config(&uri, &key, &data, Version::new(2, 0, 0)))
+                .expect("init");
+        assert_eq!(
+            report,
+            LaunchReport::UpdateSucceeded {
+                attempt_id: second.clone(),
+                version: "2.0.0".into()
+            }
+        );
+        client.flush_reports().expect("flush");
+        (first, second)
+    })
+    .await;
+
+    assert_ne!(first, second);
+    let states = reported_states(&server).await;
+    let of = |attempt: &str| {
+        states
+            .iter()
+            .filter(|(id, _)| id == attempt)
+            .map(|(_, state)| state.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        of(&first),
+        [
+            "update.download.started",
+            "update.download.completed",
+            "update.install.started",
+            "update.install.failed"
+        ]
+    );
+    assert_eq!(
+        of(&second),
+        [
+            "update.download.started",
+            "update.download.completed",
+            "update.install.started",
+            "update.install.succeeded"
+        ]
+    );
+}
+
+/// A second press of "Install" is no failure: health gates count those.
+#[tokio::test]
+async fn starting_the_same_install_again_continues_its_attempt() {
+    let server = MockServer::start().await;
+    let key = SigningKey::from_bytes(&[7; 32]);
+    mock_reports(&server).await;
+    mock_api(
+        &server,
+        offer_body(&key, &key, &server.uri(), "2.0.0"),
+        ARTIFACT,
+    )
+    .await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (uri, data) = (server.uri(), dir.path().to_path_buf());
+
+    let attempt = blocking(move || {
+        let (client, _) =
+            ShipmapClient::initialize(config(&uri, &key, &data, Version::new(1, 0, 0)))
+                .expect("init");
+        let UpdateCheck::Available(offer) = client.check_for_update().expect("check") else {
+            panic!("expected an offer");
+        };
+        let artifact = client.download(&offer, &data).expect("download");
+        let attempt = client.begin_install(&artifact).expect("begin");
+        assert_eq!(client.begin_install(&artifact).expect("again"), attempt);
+        drop(client);
+
+        let (client, _) =
+            ShipmapClient::initialize(config(&uri, &key, &data, Version::new(2, 0, 0)))
+                .expect("init");
+        client.flush_reports().expect("flush");
+        attempt
+    })
+    .await;
+
+    let states = reported_states(&server).await;
+    assert!(states.iter().all(|(id, _)| *id == attempt));
+    assert!(states
+        .iter()
+        .all(|(_, state)| state != "update.install.failed"));
 }
 
 const ENROLLMENT_TOKEN: &str =

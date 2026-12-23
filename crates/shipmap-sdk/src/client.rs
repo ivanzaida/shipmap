@@ -558,7 +558,17 @@ impl ShipmapClient {
             return Ok(());
         }
         let mut state = self.lock_state();
-        state.queue_report(QueuedReport {
+        state.queue_report(self.report(attempt, report_state, error_code));
+        state::save(&self.config.data_dir, &state)
+    }
+
+    fn report(
+        &self,
+        attempt: &ActiveAttempt,
+        report_state: &str,
+        error_code: Option<&str>,
+    ) -> QueuedReport {
+        QueuedReport {
             attempt_id: attempt.attempt_id.clone(),
             state: report_state.to_owned(),
             occurred_at: format_utc(now_unix()),
@@ -566,36 +576,57 @@ impl ShipmapClient {
             release_id: Some(attempt.release_id.clone()),
             rollout_id: attempt.rollout_id.clone(),
             error_code: error_code.map(str::to_owned),
-        });
-        state::save(&self.config.data_dir, &state)
+        }
     }
 
     /// Records the attempt before the installer starts, so the next launch can
     /// confirm success. Returns the attempt id.
+    ///
+    /// Called again for the same release, it continues the attempt already
+    /// recorded. When the release was downloaded again since, or another one
+    /// is installed, the earlier install did not happen: that attempt ends as
+    /// failed, as it would on the next launch.
     pub fn begin_install(&self, artifact: &VerifiedArtifact) -> Result<String, SdkError> {
-        let active = {
-            let state = self.lock_state();
-            state
-                .active_attempt
-                .clone()
-                .filter(|active| active.release_id == artifact.release_id())
-        };
-        let attempt = active.unwrap_or_else(|| ActiveAttempt {
-            attempt_id: uuid::Uuid::new_v4().to_string(),
-            release_id: artifact.release_id().to_owned(),
-            rollout_id: None,
-            target_version: artifact.version().to_string(),
-        });
-        self.queue(&attempt, "update.install.started", None)?;
         let mut state = self.lock_state();
-        state.active_attempt = None;
-        state.pending_attempt = Some(PendingAttempt {
+        let same_release = |release_id: &str| release_id == artifact.release_id();
+        let attempt = state
+            .active_attempt
+            .take()
+            .filter(|active| same_release(&active.release_id))
+            .or_else(|| {
+                let pending = state.pending_attempt.as_ref()?;
+                same_release(&pending.release_id).then(|| ActiveAttempt {
+                    attempt_id: pending.attempt_id.clone(),
+                    release_id: pending.release_id.clone(),
+                    rollout_id: pending.rollout_id.clone(),
+                    target_version: pending.target_version.clone(),
+                })
+            })
+            .unwrap_or_else(|| ActiveAttempt {
+                attempt_id: uuid::Uuid::new_v4().to_string(),
+                release_id: artifact.release_id().to_owned(),
+                rollout_id: None,
+                target_version: artifact.version().to_string(),
+            });
+        let earlier = state.pending_attempt.replace(PendingAttempt {
             attempt_id: attempt.attempt_id.clone(),
             release_id: attempt.release_id.clone(),
             rollout_id: attempt.rollout_id.clone(),
             target_version: artifact.version().to_string(),
             started_at_unix: now_unix(),
         });
+        if let Some(earlier) = earlier.filter(|earlier| earlier.attempt_id != attempt.attempt_id) {
+            complete_attempt(
+                &mut state,
+                earlier,
+                AttemptOutcome::Failed,
+                &self.config.current_version,
+            );
+        }
+        state.queue_report(self.report(&attempt, "update.install.started", None));
+        if !self.config.report_update_attempts {
+            state.report_queue.clear();
+        }
         state::save(&self.config.data_dir, &state)?;
         Ok(attempt.attempt_id)
     }
@@ -916,6 +947,36 @@ fn highest(current: &Version, recorded: Option<&str>) -> Version {
     }
 }
 
+/// Ends an attempt whose installer was started: queues its report and keeps
+/// it among the completed ones.
+fn complete_attempt(
+    state: &mut SdkState,
+    attempt: PendingAttempt,
+    outcome: AttemptOutcome,
+    current: &Version,
+) {
+    let (report_state, error_code) = match outcome {
+        AttemptOutcome::Succeeded => ("update.install.succeeded", None),
+        AttemptOutcome::Failed => ("update.install.failed", Some("not_installed")),
+    };
+    state.queue_report(QueuedReport {
+        attempt_id: attempt.attempt_id.clone(),
+        state: report_state.into(),
+        occurred_at: format_utc(now_unix()),
+        app_version: current.to_string(),
+        release_id: Some(attempt.release_id.clone()),
+        rollout_id: attempt.rollout_id.clone(),
+        error_code: error_code.map(str::to_owned),
+    });
+    state.push_completed(CompletedAttempt {
+        attempt_id: attempt.attempt_id,
+        release_id: attempt.release_id,
+        target_version: attempt.target_version,
+        outcome,
+        rollout_id: attempt.rollout_id,
+    });
+}
+
 /// Resolves the pending attempt from the previous launch (next-launch
 /// success confirmation) and records the highest running version.
 fn confirm_previous_launch(state: &mut SdkState, current: &Version) -> LaunchReport {
@@ -930,30 +991,7 @@ fn confirm_previous_launch(state: &mut SdkState, current: &Version) -> LaunchRep
             } else {
                 AttemptOutcome::Failed
             };
-            state.queue_report(QueuedReport {
-                attempt_id: pending.attempt_id.clone(),
-                state: if reached {
-                    "update.install.succeeded".into()
-                } else {
-                    "update.install.failed".into()
-                },
-                occurred_at: format_utc(now_unix()),
-                app_version: current.to_string(),
-                release_id: Some(pending.release_id.clone()),
-                rollout_id: pending.rollout_id.clone(),
-                error_code: if reached {
-                    None
-                } else {
-                    Some("not_installed".into())
-                },
-            });
-            state.push_completed(CompletedAttempt {
-                attempt_id: pending.attempt_id.clone(),
-                release_id: pending.release_id,
-                target_version: pending.target_version.clone(),
-                outcome,
-                rollout_id: pending.rollout_id,
-            });
+            complete_attempt(state, pending.clone(), outcome, current);
             if reached {
                 LaunchReport::UpdateSucceeded {
                     attempt_id: pending.attempt_id,

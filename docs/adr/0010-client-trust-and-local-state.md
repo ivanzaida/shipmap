@@ -56,6 +56,9 @@ and re-hash the file immediately before launching the installer.
   network I/O. A pending attempt is resolved there: if the running version is
   at least the attempt's target, the update succeeded and the highest
   confirmed version is raised; otherwise it is recorded as failed.
+  When the application is still running and starts an install after
+  downloading again, the earlier attempt did not happen either and is recorded
+  as failed then; starting the same install twice continues one attempt.
 - Every request has connect and total timeouts. Background polling uses
   exponential backoff with jitter (`backoff::next_poll_delay`).
 - HTTPS is required; plain HTTP is accepted only for loopback endpoints with
