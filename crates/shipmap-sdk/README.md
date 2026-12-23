@@ -1,0 +1,90 @@
+# shipmap-sdk
+
+The Rust client of [Shipmap](https://github.com/ivanzaida/shipmap), a
+self-hosted service that rolls out updates to desktop apps. It registers the
+installation, asks for an update, verifies it against keys built into your app
+and downloads it, for Windows, macOS and Linux. It has no UI and does not need
+an async runtime.
+
+- **Nothing unverified reaches an installer.** An offer must be signed by a key
+  pinned in the app, be for this app and platform, and be newer than anything
+  installed before. The download must match the signed size and SHA-256, and is
+  checked again right before the installer starts.
+- **Startup never waits.** `initialize` does no network I/O, and every request
+  has a timeout.
+- **Installers:** MSI on Windows; `.app` in a zip or tarball, and `pkg`, on
+  macOS; AppImage, tarball, deb and rpm on Linux.
+
+You need a Shipmap server and a published release:
+[how to publish one](https://github.com/ivanzaida/shipmap#publishing-a-release-m2).
+
+```toml
+[dependencies]
+shipmap-sdk = "0.1"
+semver = "1"
+```
+
+The calls block, so make them on a thread of your own, never inside an async
+task:
+
+```rust,no_run
+use semver::Version;
+use shipmap_sdk::{
+    MsiUi, PlatformAdapter, ShipmapClient, ShipmapConfig, Target, TrustedKey, UpdateCheck,
+    WindowsMsiAdapter,
+};
+
+fn update() -> Result<(), Box<dyn std::error::Error>> {
+    let data_dir = std::env::temp_dir().join("my-app");
+    let mut config = ShipmapConfig::new(
+        "https://updates.example.com",
+        "00000000-0000-0000-0000-000000000000", // the application's ID
+        Version::parse(env!("CARGO_PKG_VERSION"))?,
+        Target {
+            platform: "windows".into(),
+            arch: std::env::consts::ARCH.into(),
+            package_type: "msi".into(),
+        },
+        // Pinned in the app; never take keys from the server.
+        vec![TrustedKey::from_base64url("<the key of `shipmap key generate`>")?],
+        &data_dir,
+    );
+    config.channel = Some("stable".into());
+
+    // Also says whether the previous launch's update succeeded.
+    let (client, _previous_update) = ShipmapClient::initialize(config)?;
+    if let UpdateCheck::Available(offer) = client.check_for_update()? {
+        let artifact = client.download(&offer, &data_dir)?;
+        client.begin_install(&artifact)?;
+        WindowsMsiAdapter {
+            ui: MsiUi::Passive,
+            log_path: data_dir.join("install.log"),
+        }
+        .install(&artifact)?;
+        // Exit now, so that the installer can replace the app.
+    }
+    Ok(())
+}
+```
+
+[`integration.rs`](https://github.com/ivanzaida/shipmap/blob/main/crates/shipmap-sdk/examples/integration.rs)
+does this for all three systems with background checks, and
+[`demo-app`](https://github.com/ivanzaida/shipmap/tree/main/examples/demo-app)
+is a whole app.
+
+## Features
+
+| Feature               | Default | What                                                                                                                               |
+| --------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `os-credential-store` | no      | Keep the installation's credential in Windows Credential Manager, the macOS Keychain or the Linux Secret Service instead of a file |
+
+## Privacy
+
+The SDK reports only how updates went: downloaded, verified, installed or
+failed. `report_update_attempts = false` turns that off. It sends no usage data
+and no crash reports.
+
+## License
+
+MIT. It covers this crate and `shipmap-updater`, not the rest of the Shipmap
+repository.

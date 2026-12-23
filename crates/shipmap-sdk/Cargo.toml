@@ -1,9 +1,13 @@
 [package]
 name = "shipmap-sdk"
-description = "Shipmap client SDK: installation registration, update checks and verified downloads"
+description = "Client SDK of Shipmap, a self-hosted update service for desktop apps: signed update checks, verified downloads and installers"
 version.workspace = true
 edition.workspace = true
-publish.workspace = true
+repository.workspace = true
+license = "MIT"
+readme = "README.md"
+keywords = ["updater", "auto-update", "self-update", "desktop", "shipmap"]
+categories = ["os", "network-programming"]
 
 [dependencies]
 base64.workspace = true
@@ -14,7 +18,7 @@ semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-shipmap-updater = { path = "../shipmap-updater" }
+shipmap-updater.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 
@@ -44,6 +48,9 @@ ed25519-dalek.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 wiremock.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
 
 [lints]
 workspace = true

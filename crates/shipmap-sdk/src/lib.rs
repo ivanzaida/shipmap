@@ -32,6 +32,11 @@ pub use shipmap_updater::{
 /// The version of this SDK crate, reported to the server as `sdkVersion`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Keeps the README's example compiling.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 #[cfg(test)]
 mod tests {
     use super::VERSION;

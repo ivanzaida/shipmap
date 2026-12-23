@@ -1,9 +1,13 @@
 [package]
 name = "shipmap-updater"
-description = "Shipmap updater primitives: download, verification and platform adapter interfaces"
+description = "Signed manifests, verified downloads and installer adapters behind shipmap-sdk"
 version.workspace = true
 edition.workspace = true
-publish.workspace = true
+repository.workspace = true
+license = "MIT"
+readme = "README.md"
+keywords = ["updater", "msi", "appimage", "signature", "shipmap"]
+categories = ["os", "network-programming"]
 
 [dependencies]
 base64.workspace = true

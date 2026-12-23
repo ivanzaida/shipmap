@@ -95,6 +95,8 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      # What crates.io would refuse shows here, not at a release (ADR 0023).
+      - run: cargo package --locked -p shipmap-updater -p shipmap-sdk
 
   e2e:
     # The end-to-end suites (apps/api/src/m4.e2e.test.ts, m21.e2e.test.ts):
@@ -177,11 +179,25 @@ jobs:
     with:
       tag: ${{ github.ref_name }}
 
-  release:
-    # The release page, once the images it names are published. A page that
-    # already exists (written by hand, or from an earlier run) is left alone.
-    name: Release page
+  crates:
+    # The Rust SDK on crates.io (ADR 0023). After the images: a version
+    # published there can never be replaced.
+    name: Crates
     needs: images
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: bash scripts/publish-crates.sh "$GITHUB_REF_NAME"
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  release:
+    # The release page, once what it names is published. A page that already
+    # exists (written by hand, or from an earlier run) is left alone.
+    name: Release page
+    needs: [images, crates]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

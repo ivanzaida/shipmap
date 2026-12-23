@@ -494,7 +494,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-- `shipmap-sdk` — embed in the desktop application: `ShipmapClient::initialize`
+- `shipmap-sdk` — embed in the desktop application (`cargo add shipmap-sdk`,
+  from v0.1.2 on crates.io under the MIT license): `ShipmapClient::initialize`
   (no network), `check_for_update`, `download` (authorize + verified download),
   `begin_install`; see `crates/shipmap-sdk/examples/integration.rs`, and
   [`examples/demo-app`](examples/demo-app) for a small windowed app to try
@@ -586,8 +587,10 @@ requests do not run it, so run the checks above locally before pushing.
 
 ## Releasing Shipmap
 
-Set the version under `[workspace.package]` in `Cargo.toml`, let `cargo check`
-update `Cargo.lock`, commit and push, then push an annotated tag:
+Set the version in `Cargo.toml`, under `[workspace.package]` and for
+`shipmap-updater` under `[workspace.dependencies]`, let `cargo check` update
+`Cargo.lock` here and in `examples/demo-app`, commit and push, then push an
+annotated tag:
 
 ```bash
 git tag -a v0.2.0 -m "Shipmap 0.2.0" -m "What this release is about."
@@ -595,9 +598,11 @@ git push origin v0.2.0
 ```
 
 A `v*` tag runs every CI job, publishes the Docker images
-([docs/deployment.md](docs/deployment.md#images)) and then creates the release
-page. Its notes are the tag's text below the first line (optional), the images,
-and the commits since the previous release; `bash scripts/release-notes.sh
+([docs/deployment.md](docs/deployment.md#images)) and the Rust SDK on crates.io
+([ADR 0023](docs/adr/0023-sdk-on-crates-io.md), with the repository secret
+`CARGO_REGISTRY_TOKEN`), and then creates the release page. Its notes are the
+tag's text below the first line (optional), the images, the SDK, and the commits
+since the previous release; `bash scripts/release-notes.sh
 v0.2.0` prints them beforehand from the local tag. A tag with a suffix, such as
 `v0.2.0-rc.1`, becomes a pre-release. A page that already exists is never
 changed: edit it on GitHub.

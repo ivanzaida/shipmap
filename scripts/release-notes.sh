@@ -3,8 +3,8 @@
 #
 #   bash scripts/release-notes.sh v1.2.3
 #
-# The text of the annotated tag below its first line, the Docker images, and
-# the commits since the previous release. A final release is compared with the
+# The text of the annotated tag below its first line, the Docker images, the
+# Rust SDK, and the commits since the previous release. A final release is compared with the
 # previous final release, a pre-release (v1.2.3-rc.1) with whatever came last.
 # Needs the full history and the tags.
 set -euo pipefail
@@ -30,6 +30,16 @@ cat <<NOTES
 
 Both are for \`linux/amd64\`. Set \`SHIPMAP_IMAGE_TAG=$version\` in \`deploy/.env\` and follow the [deployment guide]($url/blob/$tag/docs/deployment.md).
 NOTES
+
+# Published from v0.1.2 on (ADR 0023).
+if git cat-file -e "$tag:crates/shipmap-sdk/LICENSE" 2> /dev/null; then
+  cat <<NOTES
+
+## Rust SDK
+
+\`shipmap-sdk = "$version"\`, on [crates.io](https://crates.io/crates/shipmap-sdk/$version) with its [documentation](https://docs.rs/shipmap-sdk/$version).
+NOTES
+fi
 
 finals=(--exclude '*-*')
 case $version in *-*) finals=() ;; esac
