@@ -9,3 +9,5 @@ Cargo.lock
 design/
 HANDOVER.md
 .claude/
+# WiX installers: XML, which Prettier takes for a kind of JavaScript.
+*.wxs

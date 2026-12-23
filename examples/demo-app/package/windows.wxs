@@ -1,0 +1,36 @@
+<!-- Installs for the current user only, so neither the first install nor an
+     update asks for an administrator. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="Shipmap Demo"
+    Manufacturer="Shipmap"
+    Version="$(Version)"
+    UpgradeCode="6A3B1D0E-5C0B-4F57-9B0D-2B6C1D9E7A41"
+    Scope="perUser">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Shipmap Demo is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Shipmap Demo" />
+      </Directory>
+    </StandardDirectory>
+
+    <Component Id="App" Directory="INSTALLFOLDER" Guid="B7F0C6B2-6E0F-4B8B-8E53-0D5B6A6B0C1E">
+      <File Id="AppExe" Name="shipmap-demo.exe" Source="$(Exe)" />
+      <RegistryValue Root="HKCU" Key="Software\Shipmap Demo" Name="Version" Type="string" Value="$(Version)" KeyPath="yes" />
+      <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+    </Component>
+
+    <Component Id="StartMenu" Directory="ProgramMenuFolder" Guid="*">
+      <Shortcut Id="StartMenuShortcut" Name="Shipmap Demo" Target="[INSTALLFOLDER]shipmap-demo.exe" WorkingDirectory="INSTALLFOLDER" />
+      <RegistryValue Root="HKCU" Key="Software\Shipmap Demo" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <!-- The app closes to be updated; the new version is opened in its place. -->
+    <CustomAction Id="OpenApp" FileRef="AppExe" ExeCommand="" Return="asyncNoWait" />
+    <InstallExecuteSequence>
+      <Custom Action="OpenApp" After="InstallFinalize" Condition="WIX_UPGRADE_DETECTED" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

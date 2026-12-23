@@ -496,7 +496,9 @@ cargo test --workspace
 
 - `shipmap-sdk` — embed in the desktop application: `ShipmapClient::initialize`
   (no network), `check_for_update`, `download` (authorize + verified download),
-  `begin_install`; see `crates/shipmap-sdk/examples/integration.rs`. The API
+  `begin_install`; see `crates/shipmap-sdk/examples/integration.rs`, and
+  [`examples/demo-app`](examples/demo-app) for a small windowed app to try
+  updates with on Windows and macOS. The API
   is synchronous (blocking with timeouts): call it from a background thread,
   or from `spawn_blocking` in an async application — never directly inside an
   async task. No async runtime is required. Pin the publisher's public key in

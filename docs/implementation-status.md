@@ -1,6 +1,6 @@
 # Implementation status
 
-Last updated: 2026-12-22
+Last updated: 2026-12-23
 
 ## Current milestone
 
@@ -43,6 +43,40 @@ in a browser. Remaining gaps are listed under "Not verified / known gaps".
   domain 284, database 53, API 270, worker 35 incl. the lifecycle suite), Rust
   (120 tests), Rust end-to-end (8 tests: `m4.e2e`, `m21.e2e`) and Compose
   config.
+
+## Completed after v0.1.1: first deployment, demo app and an SDK fix (2026-12-23)
+
+Not released yet.
+
+- **Portainer deployment:** `deploy/portainer-stack.yml` runs the published
+  images behind an existing Traefik (`docs/deployment.md`, "Portainer"). The
+  v0.1.1 images run this way on a server with Let's Encrypt certificates: the
+  first real pull and the first real certificates. Both Compose files now name
+  every storage and signing variable, because an env file without `S3_BUCKET`
+  left the API restarting in a loop. CI validates the new file.
+- **Demo app:** `examples/demo-app`, a windowed app on the Rust SDK with its own
+  Cargo workspace, tries what the SDK offers: every answer to a check, download
+  and install as separate steps, channels, enrollment tokens, signed heads,
+  update reports, the OS credential store, the update context, background
+  checks, and drills that must be refused.
+- **SDK:** `begin_install` ends an earlier attempt as failed
+  (`not_installed`) when the update was downloaded again since. That attempt
+  was forgotten before and stayed pending in Shipmap forever. Starting the
+  same install twice continues one attempt, so it is no failure for a health
+  gate.
+
+**Verified on Windows against the deployed server:** an installed MSI updated
+itself twice (0.2.0 to 0.3.0 with a progress bar, 0.3.0 to 0.4.0 silently) and
+confirmed both on the next launch; a changed file, a key that is not pinned and
+a package over the size limit were refused; a missing head and a release not in
+the head were refused under `Enforce`, and signed heads accepted; a revoked
+release was reported and then replaced; the SDK fix gave the first of two
+failed installs its outcome. Rust: 109 tests, plus 5 in the demo app.
+
+**Not verified:** the demo app and its package on a Mac (it only compiles for
+`aarch64-apple-darwin`; lurq 0.84.0 to 0.85.1 do not compile there with their
+`image` feature, so the app leaves it out), registration with an enrollment
+token from the app, and uninstalling the MSI.
 
 ## Completed after M6: signed, expiring channel heads (ADR 0021, option B)
 

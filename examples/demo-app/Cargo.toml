@@ -1,0 +1,30 @@
+[package]
+name = "shipmap-demo"
+description = "A desktop app for trying everything Shipmap gives to desktop apps"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# A workspace of its own: the UI toolkit and its GPU dependencies stay out of
+# the main workspace, its lock file and its CI.
+[workspace]
+
+[dependencies]
+# Without `image`: lurq 0.84.0 to 0.85.1 do not compile for macOS with it.
+lurq = { version = "0.85.1", default-features = false, features = ["winit", "wgpu", "clipboard"] }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+shipmap-sdk = { path = "../../crates/shipmap-sdk", features = ["os-credential-store"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+strip = true
