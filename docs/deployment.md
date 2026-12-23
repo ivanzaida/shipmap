@@ -34,12 +34,7 @@ started with them:
 - `ghcr.io/ivanzaida/shipmap-web:X.Y.Z`
 
 There is no `latest` tag: `SHIPMAP_IMAGE_TAG` in `deploy/.env` names the release
-to run. While the packages are private, the host needs a GitHub token (classic)
-with the `read:packages` scope:
-
-```bash
-docker login ghcr.io -u <github user>   # paste the token as the password
-```
+to run. The images are public, so the host needs no login to pull them.
 
 To build the images on the host instead (also for other architectures), keep
 `SHIPMAP_IMAGE_TAG=local`, skip `pull` below and replace `--no-build` with
@@ -99,11 +94,8 @@ the storage host by labels.
 
 1. Point both host names at the server. If the DNS provider offers a proxy
    (Cloudflare), turn it off for the storage host: it limits upload sizes.
-2. While the packages are private, Portainer needs a login for `ghcr.io` under
-   **Registries**: a GitHub user name and a token (classic) with
-   `read:packages`.
-3. **Stacks > Add stack > Web editor**: paste `portainer-stack.yml`.
-4. **Environment variables > Advanced mode**: set these. A missing one stops
+2. **Stacks > Add stack > Web editor**: paste `portainer-stack.yml`.
+3. **Environment variables > Advanced mode**: set these. A missing one stops
    the deployment and is named in the error.
 
    ```bash
@@ -119,9 +111,9 @@ the storage host by labels.
    (`websecure`), `TRAEFIK_CERT_RESOLVER` (`letsencrypt`), and any setting under
    [Other settings](#other-settings) or [Email](#email).
 
-5. Deploy. `shipmap-migrate` and `shipmap-s3-init` finish and stay stopped; that
+4. Deploy. `shipmap-migrate` and `shipmap-s3-init` finish and stay stopped; that
    is expected.
-6. Create the first owner in the console of the `shipmap-api` container
+5. Create the first owner in the console of the `shipmap-api` container
    (`/bin/bash`):
 
    ```bash
