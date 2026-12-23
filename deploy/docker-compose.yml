@@ -34,6 +34,10 @@ x-server: &server
     S3_ENDPOINT: http://s3:9000
     S3_PUBLIC_ENDPOINT: ${SHIPMAP_STORAGE_URL:?set SHIPMAP_STORAGE_URL in deploy/.env}
     S3_FORCE_PATH_STYLE: 'true'
+    S3_BUCKET: ${S3_BUCKET:-shipmap}
+    S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?set S3_ACCESS_KEY_ID in deploy/.env}
+    S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY in deploy/.env}
+    JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?set JWT_ACCESS_SECRET in deploy/.env}
     PUBLIC_URL: ${SHIPMAP_URL:?set SHIPMAP_URL in deploy/.env}
 
 services:

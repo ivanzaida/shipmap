@@ -89,6 +89,52 @@ unset SHIPMAP_BOOTSTRAP_PASSWORD
 
 Sign in at `https://shipmap.example.com`.
 
+## Portainer
+
+[`deploy/portainer-stack.yml`](../deploy/portainer-stack.yml) is the same stack
+for a standalone Docker environment in Portainer (not Swarm) that already runs
+Traefik. It needs no checkout, runs the published images only and publishes no
+port: Traefik obtains the certificates and routes the dashboard, the API and
+the storage host by labels.
+
+1. Point both host names at the server. If the DNS provider offers a proxy
+   (Cloudflare), turn it off for the storage host: it limits upload sizes.
+2. While the packages are private, Portainer needs a login for `ghcr.io` under
+   **Registries**: a GitHub user name and a token (classic) with
+   `read:packages`.
+3. **Stacks > Add stack > Web editor**: paste `portainer-stack.yml`.
+4. **Environment variables > Advanced mode**: set these. A missing one stops
+   the deployment and is named in the error.
+
+   ```bash
+   SHIPMAP_IMAGE_TAG=0.1.1
+   SHIPMAP_DOMAIN=shipmap.example.com
+   SHIPMAP_STORAGE_DOMAIN=storage.shipmap.example.com
+   POSTGRES_PASSWORD=<generated>
+   S3_SECRET_ACCESS_KEY=<generated>
+   JWT_ACCESS_SECRET=<generated, at least 32 characters>
+   ```
+
+   Optional: `TRAEFIK_NETWORK` (default `traefik`), `TRAEFIK_ENTRYPOINT`
+   (`websecure`), `TRAEFIK_CERT_RESOLVER` (`letsencrypt`), and any setting under
+   [Other settings](#other-settings) or [Email](#email).
+
+5. Deploy. `shipmap-migrate` and `shipmap-s3-init` finish and stay stopped; that
+   is expected.
+6. Create the first owner in the console of the `shipmap-api` container
+   (`/bin/bash`):
+
+   ```bash
+   read -rs SHIPMAP_BOOTSTRAP_PASSWORD && export SHIPMAP_BOOTSTRAP_PASSWORD
+   node apps/api/dist/cli/bootstrap-owner.js \
+     --email you@example.com --name "Your Name" --org-slug acme --org-name "Acme"
+   ```
+
+To upgrade, back up the database, change `SHIPMAP_IMAGE_TAG` in the stack and
+update it. Traefik closes requests that take longer than its entry point's
+`respondingTimeouts.readTimeout` (60 seconds by default), so raise that for large
+artifacts on slow connections.
+
 ## Email
 
 Email is off until `SMTP_URL` and `MAIL_FROM` are set in `deploy/.env`

@@ -1,0 +1,187 @@
+# The Shipmap stack for Portainer (standalone Docker, not Swarm) behind an
+# existing Traefik: the services of docker-compose.yml with the published
+# images only. Traefik terminates TLS and routes the dashboard, the API and the
+# artifact storage; nothing here publishes a port.
+#
+# Paste this file into Stacks > Add stack > Web editor and set the environment
+# variables listed in docs/deployment.md. Keep it in step with
+# docker-compose.yml. Service names are unique because they become DNS names on
+# the Traefik network, which other stacks share.
+
+x-server: &server
+  image: ghcr.io/ivanzaida/shipmap-server:${SHIPMAP_IMAGE_TAG:?set SHIPMAP_IMAGE_TAG to a release, for example 0.1.1}
+  restart: unless-stopped
+  # Portainer writes the stack's environment variables to stack.env, so optional
+  # settings (limits, retention, email) reach the API, worker and migrations;
+  # the values below are fixed by this topology.
+  env_file:
+    - stack.env
+  environment: &server-environment
+    NODE_ENV: production
+    DATABASE_URL: postgresql://${POSTGRES_USER:-shipmap}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@shipmap-postgres:5432/${POSTGRES_DB:-shipmap}
+    REDIS_URL: redis://shipmap-redis:6379
+    S3_ENDPOINT: http://shipmap-s3:9000
+    S3_PUBLIC_ENDPOINT: https://${SHIPMAP_STORAGE_DOMAIN:?set SHIPMAP_STORAGE_DOMAIN}
+    S3_FORCE_PATH_STYLE: 'true'
+    S3_BUCKET: ${S3_BUCKET:-shipmap}
+    S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-shipmap}
+    S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY}
+    JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?set JWT_ACCESS_SECRET}
+    PUBLIC_URL: https://${SHIPMAP_DOMAIN:?set SHIPMAP_DOMAIN}
+
+services:
+  shipmap-postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-shipmap}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-shipmap}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Rate-limit counters only; losing them is harmless.
+  shipmap-redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ['redis-server', '--appendonly', 'no', '--save', '']
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # S3-compatible artifact storage (ADR 0008). Traefik passes the Host header
+  # through unchanged: it is part of each presigned URL's signature.
+  shipmap-s3:
+    image: rustfs/rustfs:1.0.7
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID:-shipmap}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY}
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ':9000'
+    volumes:
+      - rustfs-data:/data
+    networks: [default, traefik]
+    labels:
+      traefik.enable: 'true'
+      traefik.docker.network: ${TRAEFIK_NETWORK:-traefik}
+      traefik.http.routers.shipmap-storage.rule: Host(`${SHIPMAP_STORAGE_DOMAIN}`)
+      traefik.http.routers.shipmap-storage.entrypoints: ${TRAEFIK_ENTRYPOINT:-websecure}
+      traefik.http.routers.shipmap-storage.tls.certresolver: ${TRAEFIK_CERT_RESOLVER:-letsencrypt}
+      traefik.http.routers.shipmap-storage.service: shipmap-storage
+      traefik.http.services.shipmap-storage.loadbalancer.server.port: '9000'
+    healthcheck:
+      test: ['CMD-SHELL', 'curl -fsS http://127.0.0.1:9000/health/ready >/dev/null || exit 1']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  shipmap-s3-init:
+    image: rustfs/rc:v0.1.38
+    depends_on:
+      shipmap-s3:
+        condition: service_healthy
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID:-shipmap}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY}
+      S3_BUCKET: ${S3_BUCKET:-shipmap}
+    entrypoint: ['/bin/sh', '-c']
+    command:
+      - |
+        set -eu
+        rc alias set local http://shipmap-s3:9000 "$$RUSTFS_ACCESS_KEY" "$$RUSTFS_SECRET_KEY"
+        rc bucket create --ignore-existing "local/$$S3_BUCKET"
+    restart: 'no'
+
+  shipmap-migrate:
+    <<: *server
+    restart: 'no'
+    command: ['node', 'packages/database/dist/cli/migrate.js', 'run']
+    depends_on:
+      shipmap-postgres:
+        condition: service_healthy
+
+  # Traefik reaches the API directly instead of through shipmap-web, so there is
+  # exactly one proxy hop and per-IP limits see real client addresses.
+  shipmap-api:
+    <<: *server
+    environment:
+      <<: *server-environment
+      HOST: 0.0.0.0
+      PORT: '3000'
+      TRUST_PROXY: '1'
+      CORS_ORIGINS: https://${SHIPMAP_DOMAIN}
+    depends_on:
+      shipmap-migrate:
+        condition: service_completed_successfully
+      shipmap-s3-init:
+        condition: service_completed_successfully
+      shipmap-redis:
+        condition: service_healthy
+    networks: [default, traefik]
+    labels:
+      traefik.enable: 'true'
+      traefik.docker.network: ${TRAEFIK_NETWORK:-traefik}
+      traefik.http.routers.shipmap-api.rule: Host(`${SHIPMAP_DOMAIN}`) && (PathPrefix(`/v1/`) || Path(`/healthz`) || Path(`/readyz`))
+      traefik.http.routers.shipmap-api.entrypoints: ${TRAEFIK_ENTRYPOINT:-websecure}
+      traefik.http.routers.shipmap-api.tls.certresolver: ${TRAEFIK_CERT_RESOLVER:-letsencrypt}
+      traefik.http.routers.shipmap-api.service: shipmap-api
+      traefik.http.services.shipmap-api.loadbalancer.server.port: '3000'
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  shipmap-worker:
+    <<: *server
+    command: ['node', 'apps/worker/dist/main.js']
+    depends_on:
+      shipmap-migrate:
+        condition: service_completed_successfully
+      shipmap-s3-init:
+        condition: service_completed_successfully
+      shipmap-redis:
+        condition: service_healthy
+
+  # The dashboard's static files, over plain HTTP inside the Docker network.
+  shipmap-web:
+    image: ghcr.io/ivanzaida/shipmap-web:${SHIPMAP_IMAGE_TAG:?set SHIPMAP_IMAGE_TAG to a release, for example 0.1.1}
+    restart: unless-stopped
+    environment:
+      SHIPMAP_DOMAIN: http://${SHIPMAP_DOMAIN}
+      SHIPMAP_STORAGE_DOMAIN: http://${SHIPMAP_STORAGE_DOMAIN}
+    depends_on:
+      shipmap-api:
+        condition: service_healthy
+    networks: [default, traefik]
+    labels:
+      traefik.enable: 'true'
+      traefik.docker.network: ${TRAEFIK_NETWORK:-traefik}
+      traefik.http.routers.shipmap-web.rule: Host(`${SHIPMAP_DOMAIN}`)
+      traefik.http.routers.shipmap-web.entrypoints: ${TRAEFIK_ENTRYPOINT:-websecure}
+      traefik.http.routers.shipmap-web.tls.certresolver: ${TRAEFIK_CERT_RESOLVER:-letsencrypt}
+      traefik.http.routers.shipmap-web.service: shipmap-web
+      traefik.http.services.shipmap-web.loadbalancer.server.port: '80'
+
+networks:
+  traefik:
+    external: true
+    name: ${TRAEFIK_NETWORK:-traefik}
+
+volumes:
+  postgres-data:
+  rustfs-data:

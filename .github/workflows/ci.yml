@@ -161,6 +161,9 @@ jobs:
       - run: cp .env.example .env
       - run: docker compose config --quiet
       - run: docker compose -f deploy/docker-compose.yml --env-file deploy/.env.example config --quiet
+      # Portainer writes stack.env itself.
+      - run: cp deploy/.env.example deploy/stack.env
+      - run: docker compose -f deploy/portainer-stack.yml --env-file deploy/stack.env config --quiet
 
   images:
     # Release tags only, and only after every check above has passed.
