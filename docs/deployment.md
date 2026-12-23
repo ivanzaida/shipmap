@@ -68,7 +68,7 @@ and renews certificates.
 
 ```bash
 cp deploy/.env.example deploy/.env
-# Fill in every value: domains, SHIPMAP_IMAGE_TAG (for example 0.1.1), and
+# Fill in every value: domains, SHIPMAP_IMAGE_TAG (for example 0.1.2), and
 # generated POSTGRES_PASSWORD, S3_SECRET_ACCESS_KEY and JWT_ACCESS_SECRET.
 docker compose -f deploy/docker-compose.yml --env-file deploy/.env pull
 docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --no-build
@@ -107,7 +107,7 @@ the storage host by labels.
    the deployment and is named in the error.
 
    ```bash
-   SHIPMAP_IMAGE_TAG=0.1.1
+   SHIPMAP_IMAGE_TAG=0.1.2
    SHIPMAP_DOMAIN=shipmap.example.com
    SHIPMAP_STORAGE_DOMAIN=storage.shipmap.example.com
    POSTGRES_PASSWORD=<generated>
