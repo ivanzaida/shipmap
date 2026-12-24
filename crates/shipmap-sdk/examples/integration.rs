@@ -18,6 +18,11 @@ use shipmap_sdk::{
 use std::path::Path;
 use std::time::Duration;
 
+/// Failed installs of a release after which this application stops installing
+/// it on its own. Installing closes the application, so without a limit a user
+/// who declines the installer's permission prompt loses it after every launch.
+const MAX_FAILED_INSTALLS: u32 = 2;
+
 /// The package this build installs: an MSI on Windows, a zipped `.app` on
 /// macOS and an AppImage on Linux.
 fn target() -> Target {
@@ -83,6 +88,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut failures = 0;
         loop {
             match client.check_for_update() {
+                Ok(UpdateCheck::Available(offer))
+                    if offer.failed_installs() >= MAX_FAILED_INSTALLS =>
+                {
+                    // A real application would keep running, show the update
+                    // and install it when the user asks. A newer release
+                    // starts at zero again.
+                    println!(
+                        "update {} failed to install {} times; leaving it to the user",
+                        offer.version(),
+                        offer.failed_installs()
+                    );
+                    failures = 0;
+                }
                 Ok(UpdateCheck::Available(offer)) => {
                     match client.download(&offer, &data_dir) {
                         Ok(artifact) => {

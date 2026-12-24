@@ -344,6 +344,68 @@ async fn re_registers_once_when_the_credential_is_rejected() {
     .await;
 }
 
+/// A 401 that arrives when another thread has already registered again is
+/// about the old credential, not about the new one.
+#[tokio::test]
+async fn a_late_rejection_does_not_drop_the_new_registration() {
+    let server = MockServer::start().await;
+    let registered = std::sync::atomic::AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .and(path("/v1/client/installations"))
+        .respond_with(move |_: &wiremock::Request| {
+            let number = registered.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            ResponseTemplate::new(201).set_body_json(json!({
+                "installationId": format!("{number:08}-0000-4000-8000-000000000000"),
+                "credential": format!("smi_{number}"),
+                "channel": { "id": "11111111-1111-4111-8111-111111111111", "slug": "stable" }
+            }))
+        })
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/client/updates/check"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "up_to_date" })))
+        .mount(&server)
+        .await;
+    for (delay, times) in [(0, 1), (700, 10)] {
+        Mock::given(method("POST"))
+            .and(path("/v1/client/updates/check"))
+            .and(header("authorization", "Bearer smi_stale"))
+            .respond_with(
+                ResponseTemplate::new(401)
+                    .set_delay(Duration::from_millis(delay))
+                    .set_body_json(json!({
+                        "code": "invalid_installation_credential", "message": "x", "requestId": "r"
+                    })),
+            )
+            .up_to_n_times(times)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+    }
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("shipmap-state.json"),
+        r#"{"credential":"smi_stale","installationId":"x"}"#,
+    )
+    .expect("state");
+    let (uri, data) = (server.uri(), dir.path().to_path_buf());
+    blocking(move || {
+        let (client, _) =
+            ShipmapClient::initialize(config(&uri, &key, &data, Version::new(1, 0, 0)))
+                .expect("init");
+        std::thread::scope(|scope| {
+            for check in [(); 2].map(|()| scope.spawn(|| client.check_for_update())) {
+                let result = check.join().expect("thread");
+                assert!(matches!(result, Ok(UpdateCheck::UpToDate)), "{result:?}");
+            }
+        });
+    })
+    .await;
+    assert_eq!(registration_requests(&server).await.len(), 1);
+}
+
 #[test]
 fn startup_never_waits_on_an_unreachable_server() {
     let key = SigningKey::from_bytes(&[7; 32]);
@@ -641,6 +703,136 @@ async fn starting_the_same_install_again_continues_its_attempt() {
     assert!(states
         .iter()
         .all(|(_, state)| state != "update.install.failed"));
+}
+
+/// The application does not start an installer it could not record, so there
+/// is no failed install to report or to count.
+#[tokio::test]
+async fn an_install_that_could_not_be_recorded_did_not_happen() {
+    let server = MockServer::start().await;
+    let key = SigningKey::from_bytes(&[7; 32]);
+    mock_reports(&server).await;
+    mock_api(
+        &server,
+        offer_body(&key, &key, &server.uri(), "2.0.0"),
+        ARTIFACT,
+    )
+    .await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (uri, data) = (server.uri(), dir.path().to_path_buf());
+
+    let attempt = blocking(move || {
+        let launch = || {
+            ShipmapClient::initialize(config(&uri, &key, &data, Version::new(1, 0, 0)))
+                .expect("init")
+        };
+        let offer = |client: &ShipmapClient| match client.check_for_update().expect("check") {
+            UpdateCheck::Available(offer) => offer,
+            other => panic!("expected an offer, got {other:?}"),
+        };
+        let (client, _) = launch();
+        let artifact = client.download(&offer(&client), &data).expect("download");
+        // Nothing can be saved: a directory holds the name of the state file.
+        let path = data.join("shipmap-state.json");
+        std::fs::remove_file(&path).expect("remove");
+        std::fs::create_dir(&path).expect("dir");
+        let result = client.begin_install(&artifact);
+        assert!(matches!(result, Err(SdkError::State(_))), "{result:?}");
+        std::fs::remove_dir(&path).expect("remove dir");
+        // Later calls save the state again.
+        offer(&client);
+        drop(client);
+
+        let (client, report) = launch();
+        assert_eq!(report, LaunchReport::NoPendingUpdate);
+        assert_eq!(offer(&client).failed_installs(), 0);
+        // The download is not lost either: the install continues its attempt.
+        let attempt = client.begin_install(&artifact).expect("begin");
+        client.flush_reports().expect("flush");
+        attempt
+    })
+    .await;
+
+    let states = reported_states(&server).await;
+    assert_eq!(
+        states
+            .iter()
+            .map(|(_, state)| state.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "update.download.started",
+            "update.download.completed",
+            "update.install.started"
+        ]
+    );
+    assert!(states.iter().all(|(id, _)| *id == attempt));
+}
+
+/// Two threads send the same reports; one that is queued before the slower
+/// of them is done must not go with them.
+#[tokio::test]
+async fn sending_reports_twice_at_once_loses_none() {
+    let server = MockServer::start().await;
+    let key = SigningKey::from_bytes(&[7; 32]);
+    mock_reports(&server).await;
+    // The first of the two answers at once, the second later.
+    for delay in [0, 700] {
+        Mock::given(method("POST"))
+            .and(path("/v1/client/update-attempts"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(delay))
+                    .set_body_json(json!({
+                        "accepted": 2, "duplicates": 0, "rejected": [], "reportingDisabled": false
+                    })),
+            )
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+    }
+    mock_api(
+        &server,
+        offer_body(&key, &key, &server.uri(), "2.0.0"),
+        ARTIFACT,
+    )
+    .await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (uri, data) = (server.uri(), dir.path().to_path_buf());
+
+    blocking(move || {
+        let (client, _) =
+            ShipmapClient::initialize(config(&uri, &key, &data, Version::new(1, 0, 0)))
+                .expect("init");
+        let UpdateCheck::Available(offer) = client.check_for_update().expect("check") else {
+            panic!("expected an offer");
+        };
+        let artifact = client.download(&offer, &data).expect("download");
+        assert_eq!(client.queued_reports(), 2);
+        std::thread::scope(|scope| {
+            let (done, first_done) = std::sync::mpsc::channel();
+            for _ in 0..2 {
+                let (done, client) = (done.clone(), &client);
+                scope.spawn(move || {
+                    client.flush_reports().expect("flush");
+                    let _ = done.send(());
+                });
+            }
+            first_done.recv().expect("one of them is done");
+            client.begin_install(&artifact).expect("begin");
+        });
+        client.flush_reports().expect("flush");
+        assert_eq!(client.queued_reports(), 0);
+    })
+    .await;
+
+    let states = reported_states(&server).await;
+    assert_eq!(
+        states.last().map(|(_, state)| state.as_str()),
+        Some("update.install.started"),
+        "{states:?}"
+    );
+    assert_eq!(states.len(), 5, "both sent the first two: {states:?}");
 }
 
 const ENROLLMENT_TOKEN: &str =
@@ -1468,5 +1660,835 @@ mod freshness {
             ShipmapClient::initialize(shared),
             Err(SdkError::InvalidConfig(_))
         ));
+    }
+}
+
+// Trouble on the user's computer --------------------------------------------
+
+/// A missing folder or a file that cannot be written says nothing about the
+/// release: reported as failures, they would pause its rollout for everyone.
+#[tokio::test]
+async fn trouble_on_this_computer_is_not_reported_as_a_bad_release() {
+    let server = MockServer::start().await;
+    let key = SigningKey::from_bytes(&[7; 32]);
+    mock_reports(&server).await;
+    mock_api(
+        &server,
+        offer_body(&key, &key, &server.uri(), "2.0.0"),
+        ARTIFACT,
+    )
+    .await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (uri, data) = (server.uri(), dir.path().to_path_buf());
+
+    blocking(move || {
+        let (client, _) =
+            ShipmapClient::initialize(config(&uri, &key, &data, Version::new(1, 0, 0)))
+                .expect("init");
+        let UpdateCheck::Available(offer) = client.check_for_update().expect("check") else {
+            panic!("expected an offer");
+        };
+        let missing = client.download(&offer, &data.join("missing"));
+        assert!(
+            matches!(missing, Err(SdkError::Update(UpdateError::UnsafeDirectory))),
+            "{missing:?}"
+        );
+        // A directory holds the name of the finished download.
+        let blocked = data.join("blocked");
+        std::fs::create_dir_all(blocked.join(format!("shipmap-{RELEASE}.msi"))).expect("dir");
+        let failed = client.download(&offer, &blocked);
+        assert!(
+            matches!(failed, Err(SdkError::Update(UpdateError::Io(_)))),
+            "{failed:?}"
+        );
+        client.download(&offer, &data).expect("the retry works");
+        client.flush_reports().expect("flush");
+    })
+    .await;
+
+    let states = reported_states(&server).await;
+    assert!(
+        states
+            .iter()
+            .all(|(_, state)| state != "update.verification.failed"),
+        "{states:?}"
+    );
+    assert_eq!(
+        states.last().map(|(_, state)| state.as_str()),
+        Some("update.download.completed")
+    );
+    // The retries belong to one attempt, like retries after a network error.
+    assert!(states.iter().all(|(id, _)| *id == states[0].0));
+}
+
+/// An application that closes itself to install has to know when to stop: the
+/// user may decline the installer's prompt every time.
+#[tokio::test]
+async fn an_offer_says_how_many_installs_of_its_release_failed() {
+    let server = MockServer::start().await;
+    let key = SigningKey::from_bytes(&[7; 32]);
+    mock_reports(&server).await;
+    mock_api(
+        &server,
+        offer_body(&key, &key, &server.uri(), "2.0.0"),
+        ARTIFACT,
+    )
+    .await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (uri, data) = (server.uri(), dir.path().to_path_buf());
+
+    blocking(move || {
+        // Another release failed too, and this one is on record as succeeded
+        // (say, before the user went back to an older version).
+        let mut state = shipmap_sdk::state::SdkState::default();
+        for (release_id, outcome) in [("another", "failed"), (RELEASE, "succeeded")] {
+            state.push_completed(
+                serde_json::from_value(json!({
+                    "attemptId": "a", "releaseId": release_id,
+                    "targetVersion": "2.0.0", "outcome": outcome
+                }))
+                .expect("attempt"),
+            );
+        }
+        shipmap_sdk::state::save(&data, &state).expect("save");
+
+        for failed in 0..4 {
+            let (client, _) =
+                ShipmapClient::initialize(config(&uri, &key, &data, Version::new(1, 0, 0)))
+                    .expect("init");
+            let UpdateCheck::Available(offer) = client.check_for_update().expect("check") else {
+                panic!("the update stays on offer");
+            };
+            assert_eq!(offer.failed_installs(), failed);
+            let artifact = client.download(&offer, &data).expect("download");
+            // The installer starts, the application closes, nothing changes.
+            client.begin_install(&artifact).expect("begin");
+        }
+    })
+    .await;
+}
+
+mod damaged_state {
+    use super::*;
+    use shipmap_sdk::state;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const SET_ASIDE: &str = "shipmap-state.corrupt.json";
+
+    fn launch(data_dir: &std::path::Path, version: Version) -> Result<ShipmapClient, SdkError> {
+        let key = SigningKey::from_bytes(&[7; 32]);
+        ShipmapClient::initialize(config(
+            "https://updates.example.com",
+            &key,
+            data_dir,
+            version,
+        ))
+        .map(|(client, report)| {
+            assert_eq!(report, LaunchReport::NoPendingUpdate);
+            client
+        })
+    }
+
+    fn file_names(data_dir: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(data_dir)
+            .expect("dir")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn is_set_aside_once_and_the_client_starts_clean() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = state::state_path(dir.path());
+        launch(dir.path(), Version::new(1, 0, 0)).expect("init");
+        let healthy = std::fs::read(&path).expect("state");
+        let damages: [Vec<u8>; 5] = [
+            Vec::new(),
+            healthy[..healthy.len() / 2].to_vec(),
+            vec![0; healthy.len()],
+            b"not JSON".to_vec(),
+            br#"{"completedAttempts":7}"#.to_vec(),
+        ];
+        for damage in damages {
+            std::fs::write(&path, &damage).expect("damage");
+            let client = launch(dir.path(), Version::new(1, 2, 0))
+                .unwrap_or_else(|error| panic!("{damage:?}: {error}"));
+            assert_eq!(client.installation_id(), None);
+            drop(client);
+            // The file is healthy again, and what runs is the version floor.
+            let saved = state::load(dir.path()).expect("healthy state");
+            assert_eq!(saved.highest_installed_version.as_deref(), Some("1.2.0"));
+            // Only the newest damaged file is kept.
+            assert_eq!(
+                std::fs::read(dir.path().join(SET_ASIDE)).expect("set aside"),
+                damage
+            );
+            assert_eq!(
+                file_names(dir.path()),
+                [SET_ASIDE.to_owned(), "shipmap-state.json".to_owned()]
+            );
+        }
+    }
+
+    #[test]
+    fn recovers_even_when_the_damaged_file_cannot_be_kept() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join(SET_ASIDE)).expect("dir");
+        std::fs::write(state::state_path(dir.path()), b"").expect("damage");
+        launch(dir.path(), Version::new(1, 0, 0)).expect("init");
+        state::load(dir.path()).expect("healthy state");
+    }
+
+    /// Unreadable is not damaged: nothing is thrown away then.
+    #[test]
+    fn a_state_that_cannot_be_read_stays_an_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = state::state_path(dir.path());
+        std::fs::create_dir(&path).expect("a directory in place of the file");
+        let result = launch(dir.path(), Version::new(1, 0, 0)).map(|_| ());
+        assert!(matches!(result, Err(SdkError::State(_))), "{result:?}");
+        assert!(path.is_dir());
+        assert_eq!(file_names(dir.path()), ["shipmap-state.json"]);
+    }
+
+    #[tokio::test]
+    async fn updates_go_on_but_never_to_the_running_version_or_older() {
+        let server = MockServer::start().await;
+        let key = SigningKey::from_bytes(&[7; 32]);
+        // Expects exactly one registration.
+        mock_api(
+            &server,
+            offer_body(&key, &key, &server.uri(), "2.0.0"),
+            ARTIFACT,
+        )
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (uri, data) = (server.uri(), dir.path().to_path_buf());
+        blocking(move || {
+            std::fs::write(state::state_path(&data), [0; 512]).expect("damage");
+            let (client, _) =
+                ShipmapClient::initialize(config(&uri, &key, &data, Version::new(1, 0, 0)))
+                    .expect("init");
+            let UpdateCheck::Available(offer) = client.check_for_update().expect("check") else {
+                panic!("expected an offer");
+            };
+            client.download(&offer, &data).expect("download");
+            drop(client);
+
+            let (client, _) =
+                ShipmapClient::initialize(config(&uri, &key, &data, Version::new(2, 0, 0)))
+                    .expect("init");
+            assert!(matches!(
+                client.check_for_update(),
+                Err(SdkError::Update(UpdateError::NotNewer))
+            ));
+        })
+        .await;
+    }
+
+    /// ADR 0010 promises an atomic write. A file missing for a moment reads
+    /// as a new installation.
+    #[test]
+    fn a_reader_never_finds_the_file_missing_or_half_written() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = state::SdkState {
+            installation_id: Some("0f8fad5b-d9cb-469f-a165-70867728950e".into()),
+            ..state::SdkState::default()
+        };
+        state::save(dir.path(), &state).expect("save");
+        let done = AtomicBool::new(false);
+        let (reads, wrong) = std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let (mut reads, mut wrong) = (0_u32, 0_u32);
+                while !done.load(Ordering::Acquire) {
+                    reads += 1;
+                    if !matches!(state::load(dir.path()), Ok(read) if read == state) {
+                        wrong += 1;
+                    }
+                }
+                (reads, wrong)
+            });
+            for _ in 0..500 {
+                state::save(dir.path(), &state).expect("save");
+            }
+            done.store(true, Ordering::Release);
+            reader.join().expect("reader")
+        });
+        assert!(reads > 0);
+        assert_eq!(wrong, 0, "of {reads} reads");
+    }
+}
+
+/// The build in the same data directory changes its target, e.g. from x86_64
+/// to aarch64.
+mod target_change {
+    use super::*;
+    use shipmap_sdk::state;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+    use wiremock::Request;
+
+    const TOKEN_REFUSED: &str = "invalid_enrollment_token";
+
+    fn installation(number: usize) -> String {
+        format!("{number:08}-0000-4000-8000-000000000000")
+    }
+
+    fn credential(number: usize) -> String {
+        format!("smi_{number}")
+    }
+
+    /// Different lengths, so the wrong one is a `SizeMismatch`.
+    fn payload(arch: &str) -> Vec<u8> {
+        format!("version 2.0.0 installer for {arch}").into_bytes()
+    }
+
+    fn body(request: &Request) -> serde_json::Value {
+        serde_json::from_slice(&request.body).expect("json body")
+    }
+
+    fn bearer(request: &Request) -> &str {
+        request
+            .headers
+            .get("authorization")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .expect("a credential")
+    }
+
+    fn refusal(status: u16, code: &str) -> ResponseTemplate {
+        ResponseTemplate::new(status)
+            .set_body_json(json!({ "code": code, "message": "x", "requestId": "r" }))
+    }
+
+    #[derive(Default)]
+    struct Registry {
+        /// The arch of installation 1, 2, …
+        registered: Vec<String>,
+        /// Answers registrations instead of accepting them.
+        refusal: Option<ResponseTemplate>,
+        /// How long the next answers to a check and all registrations take.
+        check_delays: Vec<Duration>,
+        registration_delay: Duration,
+    }
+
+    /// As much of Shipmap as depends on the registered target: the server
+    /// picks the artifact by it, and an update check that names another one
+    /// is refused (`apps/api/src/updates/updates.service.ts`).
+    #[derive(Clone, Default)]
+    struct Shipmap(Arc<Mutex<Registry>>);
+
+    impl Shipmap {
+        async fn start(server: &MockServer) -> Self {
+            let shipmap = Self::default();
+            let uri = server.uri();
+            let on = |route: &str| Mock::given(method("POST")).and(path(route));
+            mock_reports(server).await;
+            let this = shipmap.clone();
+            on("/v1/client/installations")
+                .respond_with(move |request: &Request| this.register(request))
+                .mount(server)
+                .await;
+            let this = shipmap.clone();
+            on("/v1/client/updates/check")
+                .respond_with(move |request: &Request| this.check(request))
+                .mount(server)
+                .await;
+            let this = shipmap.clone();
+            on("/v1/client/updates/authorize")
+                .respond_with(move |request: &Request| {
+                    let arch = this.registered_arch(request);
+                    ResponseTemplate::new(200).set_body_json(json!({
+                        "authorized": true,
+                        "releaseId": RELEASE,
+                        "downloadUrl": format!("{uri}/download/{arch}"),
+                        "downloadUrlExpiresAt": "2026-12-15T10:05:00Z"
+                    }))
+                })
+                .mount(server)
+                .await;
+            for arch in ["aarch64", "x86_64"] {
+                Mock::given(method("GET"))
+                    .and(path(format!("/download/{arch}")))
+                    .respond_with(ResponseTemplate::new(200).set_body_bytes(payload(arch)))
+                    .mount(server)
+                    .await;
+            }
+            shipmap
+        }
+
+        fn refuse(&self, refusal: Option<ResponseTemplate>) {
+            self.0.lock().expect("registry").refusal = refusal;
+        }
+
+        fn register(&self, request: &Request) -> ResponseTemplate {
+            let mut registry = self.0.lock().expect("registry");
+            if let Some(refusal) = &registry.refusal {
+                return refusal.clone();
+            }
+            let arch = body(request)["arch"].as_str().expect("arch").to_owned();
+            registry.registered.push(arch);
+            let number = registry.registered.len();
+            ResponseTemplate::new(201)
+                .set_delay(registry.registration_delay)
+                .set_body_json(json!({
+                    "installationId": installation(number),
+                    "credential": credential(number),
+                    "channel": { "id": "11111111-1111-4111-8111-111111111111", "slug": "stable" }
+                }))
+        }
+
+        fn registered_arch(&self, request: &Request) -> String {
+            let registry = self.0.lock().expect("registry");
+            (1..=registry.registered.len())
+                .find(|number| credential(*number) == bearer(request))
+                .map(|number| registry.registered[number - 1].clone())
+                .expect("a registered installation")
+        }
+
+        fn check(&self, request: &Request) -> ResponseTemplate {
+            let delay = self.0.lock().expect("registry").check_delays.pop();
+            self.answer(request).set_delay(delay.unwrap_or_default())
+        }
+
+        fn answer(&self, request: &Request) -> ResponseTemplate {
+            let registered = self.registered_arch(request);
+            let body = body(request);
+            if body.get("arch").is_some_and(|arch| *arch != registered) {
+                return ResponseTemplate::new(400).set_body_json(json!({
+                    "code": "validation_failed",
+                    "message": "Request validation failed",
+                    "requestId": "r",
+                    "details": [{
+                        "path": "arch",
+                        "message": "does not match the registered target"
+                    }]
+                }));
+            }
+            ResponseTemplate::new(200).set_body_json(offer(&registered))
+        }
+    }
+
+    fn key() -> SigningKey {
+        SigningKey::from_bytes(&[7; 32])
+    }
+
+    /// One release with an artifact for each arch.
+    fn offer(registered: &str) -> serde_json::Value {
+        let manifest = canonical_manifest_bytes(&ManifestV1 {
+            schema: "shipmap.manifest.v1".into(),
+            application_id: APP.into(),
+            release_id: RELEASE.into(),
+            version: "2.0.0".into(),
+            issued_at: "2026-12-15T10:00:00Z".into(),
+            artifacts: ["aarch64", "x86_64"]
+                .map(|arch| ManifestArtifact {
+                    platform: "windows".into(),
+                    arch: arch.into(),
+                    package_type: "msi".into(),
+                    size: payload(arch).len() as u64,
+                    sha256: sha256_hex(&payload(arch)),
+                })
+                .into(),
+        })
+        .expect("canonical");
+        json!({
+            "status": "update_available",
+            "releaseId": RELEASE,
+            "rolloutId": null,
+            "version": "2.0.0",
+            "manifest": URL_SAFE_NO_PAD.encode(&manifest),
+            "signature": URL_SAFE_NO_PAD.encode(key().sign(&manifest).to_bytes()),
+            "keyId": TrustedKey::from_bytes(key().verifying_key().to_bytes()).key_id(),
+            "artifact": {
+                "platform": "windows",
+                "arch": registered,
+                "packageType": "msi",
+                "size": payload(registered).len(),
+                "sha256": sha256_hex(&payload(registered))
+            },
+            "downloadUrl": "https://unused.example.com",
+            "downloadUrlExpiresAt": "2026-12-15T10:05:00Z",
+            "currentReleaseRevoked": false
+        })
+    }
+
+    fn build(uri: &str, data_dir: &Path, arch: &str) -> ShipmapConfig {
+        let mut config = config(uri, &key(), data_dir, Version::new(1, 0, 0));
+        config.target.arch = arch.into();
+        config
+    }
+
+    fn launch(config: ShipmapConfig) -> ShipmapClient {
+        ShipmapClient::initialize(config).expect("init").0
+    }
+
+    /// Checks, downloads and compares with what this arch must get.
+    fn update(client: &ShipmapClient, data_dir: &Path, arch: &str) {
+        let UpdateCheck::Available(offer) = client.check_for_update().expect("check") else {
+            panic!("expected an offer");
+        };
+        let artifact = client.download(&offer, data_dir).expect("download");
+        assert_eq!(
+            std::fs::read(artifact.path()).expect("artifact"),
+            payload(arch)
+        );
+    }
+
+    async fn requests(server: &MockServer, route: &str) -> Vec<Request> {
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|request| request.url.path() == route)
+            .collect()
+    }
+
+    async fn setup() -> (MockServer, Shipmap, tempfile::TempDir, String, PathBuf) {
+        let server = MockServer::start().await;
+        let shipmap = Shipmap::start(&server).await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (uri, data) = (server.uri(), dir.path().to_path_buf());
+        (server, shipmap, dir, uri, data)
+    }
+
+    /// What 0.1.2 left behind: a registration without its target.
+    fn write_state_of_0_1_2(data_dir: &Path) {
+        std::fs::write(
+            state::state_path(data_dir),
+            json!({
+                "installationId": installation(1),
+                "credential": credential(1),
+                "highestInstalledVersion": "1.0.0",
+                "pendingAttempt": null,
+                "completedAttempts": [],
+                "activeAttempt": null,
+                "reportQueue": []
+            })
+            .to_string(),
+        )
+        .expect("state");
+    }
+
+    #[tokio::test]
+    async fn registers_again_once_and_gets_the_new_targets_update() {
+        let (server, _shipmap, _dir, uri, data) = setup().await;
+        blocking(move || {
+            let client = launch(build(&uri, &data, "x86_64"));
+            update(&client, &data, "x86_64");
+            assert_eq!(client.queued_reports(), 2);
+            drop(client);
+
+            let client = launch(build(&uri, &data, "aarch64"));
+            assert_eq!(client.installation_id(), Some(installation(1)));
+            update(&client, &data, "aarch64");
+            assert_eq!(client.installation_id(), Some(installation(2)));
+            drop(client);
+
+            // Remembered: neither later calls nor launches register again.
+            let client = launch(build(&uri, &data, "aarch64"));
+            update(&client, &data, "aarch64");
+        })
+        .await;
+        let registered: Vec<_> = registration_requests(&server)
+            .await
+            .iter()
+            .map(|body| body["arch"].clone())
+            .collect();
+        assert_eq!(registered, ["x86_64", "aarch64"]);
+        // The first installation's reports were sent as its own.
+        let reports = requests(&server, "/v1/client/update-attempts").await;
+        assert_eq!(bearer(&reports[0]), credential(1));
+        assert_eq!(
+            body(&reports[0])["reports"].as_array().map(Vec::len),
+            Some(2)
+        );
+        assert!(reports[1..].iter().all(|r| bearer(r) == credential(2)));
+    }
+
+    #[tokio::test]
+    async fn keeps_the_registration_until_the_new_one_succeeds() {
+        let (server, shipmap, _dir, uri, data) = setup().await;
+        blocking(move || {
+            launch(build(&uri, &data, "x86_64"))
+                .check_for_update()
+                .expect("check");
+            shipmap.refuse(Some(
+                refusal(429, "registration_quota_exceeded").insert_header("Retry-After", "120"),
+            ));
+            for _ in 0..2 {
+                let client = launch(build(&uri, &data, "aarch64"));
+                for _ in 0..2 {
+                    let error = client.check_for_update().expect_err("deferred");
+                    assert!(
+                        matches!(error, SdkError::RegistrationDeferred { .. }),
+                        "{error:?}"
+                    );
+                }
+                assert_eq!(client.installation_id(), Some(installation(1)));
+            }
+            let saved = state::load(&data).expect("state");
+            assert_eq!(saved.installation_id, Some(installation(1)));
+            assert_eq!(saved.credential, Some(credential(1)));
+
+            // The old build still updates with the registration it made.
+            update(&launch(build(&uri, &data, "x86_64")), &data, "x86_64");
+
+            // The wait is over.
+            let path = state::state_path(&data);
+            let mut file: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).expect("state")).expect("json");
+            file["registrationRetryAtUnix"] = json!(1);
+            std::fs::write(&path, file.to_string()).expect("state");
+            shipmap.refuse(None);
+            update(&launch(build(&uri, &data, "aarch64")), &data, "aarch64");
+        })
+        .await;
+        // The first, one refused with 429, and the one that worked.
+        assert_eq!(registration_requests(&server).await.len(), 3);
+        // The old registration never asked for the new build: it would have
+        // been given the old target's package.
+        let checks = requests(&server, "/v1/client/updates/check").await;
+        assert_eq!(
+            checks.iter().map(bearer).collect::<Vec<_>>(),
+            [credential(1), credential(1), credential(2)]
+        );
+    }
+
+    /// Joining a public channel instead would quietly take the installation
+    /// out of the private one it belongs to.
+    #[tokio::test]
+    async fn never_registers_without_the_enrollment_token_the_build_has() {
+        let (server, shipmap, _dir, uri, data) = setup().await;
+        blocking(move || {
+            let enrolled = |arch: &str| {
+                let mut config = build(&uri, &data, arch);
+                config.channel = Some("internal".into());
+                config.enrollment_token = Some(ENROLLMENT_TOKEN.into());
+                launch(config)
+            };
+            enrolled("x86_64").check_for_update().expect("check");
+            shipmap.refuse(Some(refusal(403, TOKEN_REFUSED)));
+            let client = enrolled("aarch64");
+            let result = client.check_for_update();
+            assert!(
+                matches!(&result, Err(SdkError::Http { status: 403, code }) if code == TOKEN_REFUSED),
+                "{result:?}"
+            );
+            assert_eq!(client.installation_id(), Some(installation(1)));
+            shipmap.refuse(None);
+            client.check_for_update().expect("check");
+            assert_eq!(client.installation_id(), Some(installation(2)));
+        })
+        .await;
+        let registrations = registration_requests(&server).await;
+        assert_eq!(registrations.len(), 3);
+        for registration in registrations {
+            assert_eq!(registration["enrollmentToken"], ENROLLMENT_TOKEN);
+            assert_eq!(registration["channel"], "internal");
+        }
+    }
+
+    #[tokio::test]
+    async fn state_of_0_1_2_keeps_its_registration_when_the_target_is_the_same() {
+        let (server, shipmap, _dir, uri, data) = setup().await;
+        shipmap.0.lock().expect("registry").registered = vec!["x86_64".into()];
+        blocking(move || {
+            write_state_of_0_1_2(&data);
+            let client = launch(build(&uri, &data, "x86_64"));
+            update(&client, &data, "x86_64");
+            client.check_for_update().expect("check");
+            drop(client);
+            let client = launch(build(&uri, &data, "x86_64"));
+            client.check_for_update().expect("check");
+            assert_eq!(client.installation_id(), Some(installation(1)));
+        })
+        .await;
+        assert_eq!(registration_requests(&server).await.len(), 0);
+        // The server confirmed the target once; it is remembered from then on.
+        let named: Vec<bool> = requests(&server, "/v1/client/updates/check")
+            .await
+            .iter()
+            .map(|request| body(request).get("arch").is_some())
+            .collect();
+        assert_eq!(named, [true, false, false]);
+    }
+
+    #[tokio::test]
+    async fn state_of_0_1_2_registers_again_when_the_server_knows_another_target() {
+        let (server, shipmap, _dir, uri, data) = setup().await;
+        shipmap.0.lock().expect("registry").registered = vec!["x86_64".into()];
+        blocking(move || {
+            write_state_of_0_1_2(&data);
+            shipmap.refuse(Some(refusal(429, "rate_limited")));
+            let client = launch(build(&uri, &data, "aarch64"));
+            for _ in 0..2 {
+                let error = client.check_for_update().expect_err("deferred");
+                assert!(
+                    matches!(error, SdkError::RegistrationDeferred { .. }),
+                    "{error:?}"
+                );
+            }
+            drop(client);
+            let mut saved = state::load(&data).expect("state");
+            assert_eq!(saved.installation_id, Some(installation(1)));
+            assert_eq!(saved.credential, Some(credential(1)));
+
+            saved.registration_retry_at_unix = Some(1);
+            state::save(&data, &saved).expect("save");
+            shipmap.refuse(None);
+            let client = launch(build(&uri, &data, "aarch64"));
+            update(&client, &data, "aarch64");
+            assert_eq!(client.installation_id(), Some(installation(2)));
+            client.check_for_update().expect("check");
+        })
+        .await;
+        // One refused with 429 and the one that worked.
+        assert_eq!(registration_requests(&server).await.len(), 2);
+    }
+
+    /// Any other answer, e.g. of a proxy, confirms nothing: taken for a
+    /// confirmation, it would hide the wrong target for good.
+    #[tokio::test]
+    async fn only_a_real_answer_confirms_the_target_of_0_1_2() {
+        let (server, shipmap, _dir, uri, data) = setup().await;
+        shipmap.0.lock().expect("registry").registered = vec!["x86_64".into()];
+        Mock::given(method("POST"))
+            .and(path("/v1/client/updates/check"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "status": "maintenance" })),
+            )
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        blocking(move || {
+            write_state_of_0_1_2(&data);
+            let client = launch(build(&uri, &data, "aarch64"));
+            let result = client.check_for_update();
+            assert!(matches!(result, Err(SdkError::Protocol(_))), "{result:?}");
+            update(&client, &data, "aarch64");
+            assert_eq!(client.installation_id(), Some(installation(2)));
+        })
+        .await;
+    }
+
+    /// The build no longer has the token that put the installation in a
+    /// private channel. A public build installed meanwhile cannot be undone.
+    #[tokio::test]
+    async fn does_not_leave_the_channel_of_a_token_the_build_lost() {
+        let (server, _shipmap, _dir, uri, data) = setup().await;
+        blocking(move || {
+            let mut enrolled = build(&uri, &data, "x86_64");
+            enrolled.enrollment_token = Some(ENROLLMENT_TOKEN.into());
+            launch(enrolled).check_for_update().expect("check");
+
+            // Without a new registration the token is not needed.
+            update(&launch(build(&uri, &data, "x86_64")), &data, "x86_64");
+
+            let client = launch(build(&uri, &data, "aarch64"));
+            let result = client.check_for_update();
+            assert!(
+                matches!(&result, Err(SdkError::InvalidConfig(why)) if why.contains("enrollment")),
+                "{result:?}"
+            );
+            assert_eq!(client.installation_id(), Some(installation(1)));
+            drop(client);
+
+            let mut enrolled = build(&uri, &data, "aarch64");
+            enrolled.enrollment_token = Some(ENROLLMENT_TOKEN.into());
+            update(&launch(enrolled), &data, "aarch64");
+        })
+        .await;
+        let registrations = registration_requests(&server).await;
+        assert_eq!(registrations.len(), 2);
+        assert!(registrations
+            .iter()
+            .all(|body| body["enrollmentToken"] == ENROLLMENT_TOKEN));
+    }
+
+    /// Two threads that check at once, both of them with success.
+    fn check_twice_at_once(client: &ShipmapClient) {
+        std::thread::scope(|scope| {
+            let checks = [(); 2].map(|()| scope.spawn(|| client.check_for_update()));
+            for check in checks {
+                let result = check.join().expect("thread");
+                assert!(
+                    matches!(result, Ok(UpdateCheck::Available(_))),
+                    "{result:?}"
+                );
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn concurrent_checks_register_the_new_target_once() {
+        let (server, shipmap, _dir, uri, data) = setup().await;
+        blocking(move || {
+            launch(build(&uri, &data, "x86_64"))
+                .check_for_update()
+                .expect("check");
+            shipmap.0.lock().expect("registry").registration_delay = Duration::from_millis(300);
+            check_twice_at_once(&launch(build(&uri, &data, "aarch64")));
+        })
+        .await;
+        assert_eq!(registration_requests(&server).await.len(), 2);
+    }
+
+    /// The refusal of the old registration arrives when another thread has
+    /// already replaced it.
+    #[tokio::test]
+    async fn a_late_answer_about_the_target_does_not_register_again() {
+        let (server, shipmap, _dir, uri, data) = setup().await;
+        blocking(move || {
+            write_state_of_0_1_2(&data);
+            {
+                let mut registry = shipmap.0.lock().expect("registry");
+                registry.registered = vec!["x86_64".into()];
+                registry.check_delays = vec![Duration::ZERO, Duration::from_millis(700)];
+            }
+            check_twice_at_once(&launch(build(&uri, &data, "aarch64")));
+        })
+        .await;
+        assert_eq!(registration_requests(&server).await.len(), 1);
+    }
+
+    /// Only the answer about the target means another registration.
+    #[tokio::test]
+    async fn another_validation_error_does_not_register_again() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/client/updates/check"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "code": "validation_failed",
+                "message": "Request validation failed",
+                "requestId": "r",
+                "details": [{ "path": "currentVersion", "message": "must be strict SemVer" }]
+            })))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (uri, data) = (server.uri(), dir.path().to_path_buf());
+        blocking(move || {
+            write_state_of_0_1_2(&data);
+            let client = launch(build(&uri, &data, "x86_64"));
+            let result = client.check_for_update();
+            assert!(
+                matches!(&result, Err(SdkError::Http { status: 400, code }) if code == "validation_failed"),
+                "{result:?}"
+            );
+            assert_eq!(client.installation_id(), Some(installation(1)));
+        })
+        .await;
+        assert_eq!(registration_requests(&server).await.len(), 0);
     }
 }

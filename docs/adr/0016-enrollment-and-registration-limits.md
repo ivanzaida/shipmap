@@ -79,6 +79,10 @@ Three gaps remained in the client protocol after M6:
   Startup never touches the network, so a refused registration never blocks
   or fails the host application. The stored time is capped, so a wrong clock
   cannot defer registration indefinitely.
+- An installation that registers again because its build's target changed
+  (ADR 0010, "Registered target") is deferred the same way and keeps its old
+  registration meanwhile. Its unsent reports still go out. When its target was
+  unknown to the SDK, each check first asks the server about it.
 - The trade-off is deliberate: a flood that exhausts the quota delays new
   installations of that application (existing ones keep updating) instead of
   growing the database without bound. Operators raise the quota for large

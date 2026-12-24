@@ -10,6 +10,7 @@ use crate::error::SdkError;
 use crate::freshness::{FreshnessFailure, FreshnessPolicy, FreshnessResult, FreshnessStatus};
 use crate::state::{
     self, ActiveAttempt, AttemptOutcome, CompletedAttempt, PendingAttempt, QueuedReport, SdkState,
+    StoredState,
 };
 use crate::time::{format_utc, now_unix};
 use semver::Version;
@@ -51,6 +52,7 @@ pub struct UpdateOffer {
     verified: VerifiedOffer,
     rollout_id: Option<String>,
     current_release_revoked: bool,
+    failed_installs: u32,
 }
 
 impl UpdateOffer {
@@ -66,6 +68,18 @@ impl UpdateOffer {
     /// The running release was revoked; this offer is its recovery.
     pub fn current_release_revoked(&self) -> bool {
         self.current_release_revoked
+    }
+    /// How many installs of this release have already failed here: the
+    /// installer was started, but the application still ran an older version
+    /// afterwards, e.g. because the user declined the installer's permission
+    /// prompt. The SDK keeps offering the release. An application that closes
+    /// itself to install should stop doing so on its own after a few failures
+    /// and leave the next try to the user, or it closes after every launch.
+    ///
+    /// Counted when the offer was made, from the last 32 finished installs of
+    /// any release. An install that has not ended yet is not in it.
+    pub fn failed_installs(&self) -> u32 {
+        self.failed_installs
     }
 }
 
@@ -118,12 +132,26 @@ struct ErrorBody {
     code: String,
 }
 
+#[derive(Deserialize)]
+struct ValidationErrorBody {
+    code: String,
+    details: Vec<ValidationErrorDetail>,
+}
+
+#[derive(Deserialize)]
+struct ValidationErrorDetail {
+    path: String,
+}
+
 pub struct ShipmapClient {
     config: ShipmapConfig,
     base: String,
     http: reqwest::blocking::Client,
     download_http: reqwest::blocking::Client,
-    state: Mutex<SdkState>,
+    state: Mutex<StoredState>,
+    /// Held while registering, over network I/O and never under `state`, so
+    /// threads that need a registration at once make one and share it.
+    registering: Mutex<()>,
     /// Optional OS credential store (ADR 0017); never used under `state`.
     credentials: Credentials,
     /// Snapshot served synchronously by `update_context`; it only changes at
@@ -140,6 +168,16 @@ fn is_loopback(host: &str) -> bool {
             .trim_end_matches(']')
             .parse::<std::net::IpAddr>()
             .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Which registration a request may use.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Registration {
+    /// One for this build's target: the server decides by the registered
+    /// target what it offers and which artifact it serves.
+    ForThisTarget,
+    /// Whichever there is.
+    Any,
 }
 
 /// Validates the endpoint: HTTPS, or HTTP only for an allowed loopback host.
@@ -159,17 +197,19 @@ fn validate_endpoint(endpoint: &str, allow_insecure_loopback: bool) -> Result<St
 
 const MAX_REPORTS_PER_REQUEST: usize = 50;
 
-/// Bounded error code for a failed verification (never free text).
+/// Bounded error code for a failed verification (never free text); `None`
+/// when the error says nothing about the release. A reported failure is
+/// terminal and counts in the rollout's health gates, which can pause it for
+/// everyone, so only what the server or the artifact did wrong is one.
 fn verification_error_code(error: &UpdateError) -> Option<&'static str> {
     match error {
         UpdateError::DigestMismatch => Some("digest_mismatch"),
         UpdateError::SizeMismatch => Some("size_mismatch"),
         UpdateError::TooLarge => Some("too_large"),
-        UpdateError::UnsafeDirectory => Some("unsafe_directory"),
         UpdateError::HttpStatus(_) => Some("download_http_error"),
-        UpdateError::Io(_) => Some("io_error"),
-        // Transport errors are retried within the same attempt: not terminal.
-        UpdateError::Http(_) => None,
+        // Trouble of the network or of this computer (a full disk, a missing
+        // download folder) is retried within the same attempt: not terminal.
+        UpdateError::Http(_) | UpdateError::Io(_) | UpdateError::UnsafeDirectory => None,
         _ => Some("verification_failed"),
     }
 }
@@ -194,7 +234,7 @@ impl ShipmapClient {
         }
         validate_freshness(&config)?;
         std::fs::create_dir_all(&config.data_dir).map_err(|e| SdkError::State(e.to_string()))?;
-        let mut state = state::load(&config.data_dir)?;
+        let mut state = state::load_or_reset(&config.data_dir)?;
         let report = confirm_previous_launch(&mut state, &config.current_version);
         let context = UpdateContext::from_state(
             &config.application_id,
@@ -205,7 +245,7 @@ impl ShipmapClient {
         if !config.report_update_attempts {
             state.report_queue.clear();
         }
-        state::save(&config.data_dir, &state)?;
+        state::save_stored(&config.data_dir, &state)?;
 
         let http = reqwest::blocking::Client::builder()
             .connect_timeout(config.connect_timeout)
@@ -222,6 +262,7 @@ impl ShipmapClient {
                 http,
                 download_http,
                 state: Mutex::new(state),
+                registering: Mutex::new(()),
                 credentials: Credentials::new(store),
                 context: RwLock::new(context),
                 freshness: Mutex::new(FreshnessResult::NotChecked),
@@ -260,8 +301,12 @@ impl ShipmapClient {
 
     /// The state lock is never held across network I/O. A poisoned lock still
     /// holds the last saved state; never panic here.
-    fn lock_state(&self) -> MutexGuard<'_, SdkState> {
+    fn lock_state(&self) -> MutexGuard<'_, StoredState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn save(&self, state: &StoredState) -> Result<(), SdkError> {
+        state::save_stored(&self.config.data_dir, state)
     }
 
     fn set_context_installation(&self, installation_id: Option<String>) {
@@ -277,12 +322,7 @@ impl ShipmapClient {
     /// checked too (ADR 0021): local CPU work only, no extra request.
     pub fn check_for_update(&self) -> Result<UpdateCheck, SdkError> {
         let _ = self.flush_reports();
-        let body = json!({
-            "currentVersion": self.config.current_version.to_string(),
-            "sdkVersion": crate::VERSION,
-        });
-        let response: serde_json::Value =
-            self.authenticated_post("/v1/client/updates/check", &body)?;
+        let (response, confirms_target) = self.request_check()?;
         let status = response
             .get("status")
             .and_then(serde_json::Value::as_str)
@@ -303,6 +343,9 @@ impl ShipmapClient {
                     .map_err(|e| SdkError::Protocol(e.to_string()))?,
             ),
         };
+        if confirms_target {
+            self.confirm_target()?;
+        }
         let head = match self.config.freshness {
             FreshnessPolicy::Off => None,
             policy => match (self.check_head(&response, offer.as_ref())?, policy) {
@@ -319,6 +362,54 @@ impl ShipmapClient {
             (None, Some(offer)) => Ok(UpdateCheck::Available(self.verify(offer, head.as_ref())?)),
             (None, None) => Err(SdkError::Protocol("update offer missing".into())),
         }
+    }
+
+    /// Asks the server for an update. Also returns whether an answer to the
+    /// check, once it proves to be one, confirms the registered target.
+    ///
+    /// SDKs up to 0.1.2 did not record the target they registered with. For
+    /// such a registration the check names this build's target once: the
+    /// server confirms it by answering, or refuses it because the
+    /// installation is registered with another one, and only then the
+    /// installation registers again.
+    fn request_check(&self) -> Result<(serde_json::Value, bool), SdkError> {
+        const PATH: &str = "/v1/client/updates/check";
+        let target = &self.config.target;
+        let unconfirmed = self.lock_state().registered_target.is_none();
+        let mut body = json!({
+            "currentVersion": self.config.current_version.to_string(),
+            "sdkVersion": crate::VERSION,
+        });
+        if unconfirmed {
+            body["platform"] = json!(target.platform);
+            body["arch"] = json!(target.arch);
+            body["packageType"] = json!(target.package_type);
+        }
+        let (status, bytes) =
+            self.authenticated_request(PATH, &body, Registration::ForThisTarget)?;
+        if unconfirmed && refuses_target(status, &bytes) {
+            {
+                let _turn = self.registration_turn();
+                // Not when it was replaced while the answer was on its way.
+                if self.lock_state().registered_target.is_none() {
+                    self.register()?;
+                }
+            }
+            let response = self.authenticated_post(PATH, &body, Registration::ForThisTarget)?;
+            return Ok((response, false));
+        }
+        Ok((parse_body(status, &bytes)?, unconfirmed))
+    }
+
+    /// Records that the server accepted this build's target for a
+    /// registration whose target was unknown.
+    fn confirm_target(&self) -> Result<(), SdkError> {
+        let mut state = self.lock_state();
+        if state.registered_target.is_none() {
+            state.registered_target = Some((&self.config.target).into());
+            self.save(&state)?;
+        }
+        Ok(())
     }
 
     /// Checks the channel head an update check carried, records the outcome
@@ -380,7 +471,7 @@ impl ShipmapClient {
                 .filter_map(|release| Version::parse(&release.version).ok())
                 .max_by(|a, b| a.cmp_precedence(b))
                 .map(|version| version.to_string());
-            state::save(&self.config.data_dir, &state)?;
+            self.save(&state)?;
         }
         self.record_freshness(FreshnessResult::Verified {
             sequence: verified.sequence(),
@@ -463,8 +554,11 @@ impl ShipmapClient {
         directory: &Path,
     ) -> Result<VerifiedArtifact, SdkError> {
         let body = json!({ "releaseId": offer.release_id() });
-        let authorization: AuthorizeBody =
-            self.authenticated_post("/v1/client/updates/authorize", &body)?;
+        let authorization: AuthorizeBody = self.authenticated_post(
+            "/v1/client/updates/authorize",
+            &body,
+            Registration::ForThisTarget,
+        )?;
         let url = match (authorization.authorized, authorization.download_url) {
             (true, Some(url)) => url,
             _ => {
@@ -485,7 +579,7 @@ impl ShipmapClient {
                     self.queue(&attempt, "update.verification.failed", Some(code))?;
                     let mut state = self.lock_state();
                     state.active_attempt = None;
-                    state::save(&self.config.data_dir, &state)?;
+                    self.save(&state)?;
                 }
                 Err(error.into())
             }
@@ -514,13 +608,18 @@ impl ShipmapClient {
                 return Ok(sent);
             }
             let body = json!({ "sdkVersion": crate::VERSION, "reports": batch });
+            // Reports belong to the installation that made them, so they go
+            // out under it even when the target changed. Best effort: what
+            // cannot be sent now goes out under the next registration.
             let _: serde_json::Value =
-                self.authenticated_post("/v1/client/update-attempts", &body)?;
+                self.authenticated_post("/v1/client/update-attempts", &body, Registration::Any)?;
             let mut state = self.lock_state();
-            let count = batch.len().min(state.report_queue.len());
-            state.report_queue.drain(..count);
-            state::save(&self.config.data_dir, &state)?;
-            sent += count;
+            // Exactly these, wherever they are by now: another thread may have
+            // sent the same ones and queued more meanwhile.
+            let queued = state.report_queue.len();
+            state.report_queue.retain(|report| !batch.contains(report));
+            sent += queued - state.report_queue.len();
+            self.save(&state)?;
         }
     }
 
@@ -544,7 +643,7 @@ impl ShipmapClient {
             target_version: offer.version().to_string(),
         };
         state.active_attempt = Some(attempt.clone());
-        state::save(&self.config.data_dir, &state)?;
+        self.save(&state)?;
         Ok(attempt)
     }
 
@@ -559,7 +658,7 @@ impl ShipmapClient {
         }
         let mut state = self.lock_state();
         state.queue_report(self.report(attempt, report_state, error_code));
-        state::save(&self.config.data_dir, &state)
+        self.save(&state)
     }
 
     fn report(
@@ -587,7 +686,10 @@ impl ShipmapClient {
     /// is installed, the earlier install did not happen: that attempt ends as
     /// failed, as it would on the next launch.
     pub fn begin_install(&self, artifact: &VerifiedArtifact) -> Result<String, SdkError> {
-        let mut state = self.lock_state();
+        let mut current = self.lock_state();
+        // On a copy: when it cannot be saved the application does not start
+        // the installer, and a later save must not record an install.
+        let mut state = current.clone();
         let same_release = |release_id: &str| release_id == artifact.release_id();
         let attempt = state
             .active_attempt
@@ -627,7 +729,8 @@ impl ShipmapClient {
         if !self.config.report_update_attempts {
             state.report_queue.clear();
         }
-        state::save(&self.config.data_dir, &state)?;
+        self.save(&state)?;
+        *current = state;
         Ok(attempt.attempt_id)
     }
 
@@ -638,11 +741,21 @@ impl ShipmapClient {
     ) -> Result<UpdateOffer, SdkError> {
         let manifest = base64_url_decode(&offer.manifest)
             .ok_or_else(|| SdkError::Protocol("manifest is not base64url".into()))?;
-        let installed = {
+        let (installed, failed_installs) = {
             let state = self.lock_state();
-            highest(
-                &self.config.current_version,
-                state.highest_installed_version.as_deref(),
+            (
+                highest(
+                    &self.config.current_version,
+                    state.highest_installed_version.as_deref(),
+                ),
+                state
+                    .completed_attempts
+                    .iter()
+                    .filter(|attempt| {
+                        attempt.outcome == AttemptOutcome::Failed
+                            && attempt.release_id == offer.release_id
+                    })
+                    .count(),
             )
         };
         let untrusted = UntrustedOffer {
@@ -667,6 +780,7 @@ impl ShipmapClient {
             verified,
             rollout_id: offer.rollout_id,
             current_release_revoked: offer.current_release_revoked,
+            failed_installs: u32::try_from(failed_installs).unwrap_or(u32::MAX),
         })
     }
 
@@ -695,7 +809,7 @@ impl ShipmapClient {
                         && state.credential.as_deref() == Some(credential.as_str())
                     {
                         state.credential_in_os_store = true;
-                        state::save(&self.config.data_dir, &state)?;
+                        self.save(&state)?;
                     }
                 }
                 Ok(Some(credential))
@@ -718,34 +832,55 @@ impl ShipmapClient {
 
     /// Stores a fresh registration: the credential goes to the OS store when
     /// it works (the file then never sees it), otherwise to the state file.
+    /// The store entry of a registration it replaces is dropped only once
+    /// this one is saved. When it cannot be saved it is used all the same, or
+    /// every further call would register one more installation.
     fn adopt_registration(
         &self,
         installation_id: String,
         credential: String,
     ) -> Result<(), SdkError> {
         let in_store = self.credentials.put(&installation_id, &credential);
-        let mut state = self.lock_state();
-        state.installation_id = Some(installation_id);
-        state.credential = Some(credential);
-        state.credential_in_os_store = in_store;
-        state.registration_retry_at_unix = None;
-        state.registration_refusals = 0;
-        state::save(&self.config.data_dir, &state)?;
-        self.set_context_installation(state.installation_id.clone());
+        let replaced = {
+            let mut state = self.lock_state();
+            let replaced = state
+                .installation_id
+                .replace(installation_id.clone())
+                .filter(|replaced| *replaced != installation_id);
+            state.credential = Some(credential);
+            state.credential_in_os_store = in_store;
+            state.registered_target = Some((&self.config.target).into());
+            state.enrolled_with_token = self.config.enrollment_token.is_some();
+            state.registration_retry_at_unix = None;
+            state.registration_refusals = 0;
+            self.set_context_installation(Some(installation_id));
+            self.save(&state)?;
+            replaced
+        };
+        if let Some(replaced) = replaced {
+            self.credentials.forget(&replaced);
+        }
         Ok(())
     }
 
-    /// Drops a credential the server rejected, including its OS store entry.
-    fn forget_registration(&self) -> Result<(), SdkError> {
+    /// Drops a registration whose credential the server rejected, including
+    /// its OS store entry. Does nothing when another thread has replaced it
+    /// since: the new one was not rejected.
+    fn forget_registration(&self, rejected: &str) -> Result<(), SdkError> {
         let previous = {
             let mut state = self.lock_state();
+            if state.credential.as_deref() != Some(rejected) {
+                return Ok(());
+            }
             let previous = state.installation_id.take();
             state.credential = None;
             state.credential_in_os_store = false;
-            state::save(&self.config.data_dir, &state)?;
+            state.registered_target = None;
+            state.enrolled_with_token = false;
+            self.set_context_installation(None);
+            self.save(&state)?;
             previous
         };
-        self.set_context_installation(None);
         if let Some(installation_id) = previous {
             self.credentials.forget(&installation_id);
         }
@@ -766,14 +901,66 @@ impl ShipmapClient {
         state.registration_refusals = state.registration_refusals.saturating_add(1);
         let delay = registration_retry_delay(retry_after, state.registration_refusals);
         state.registration_retry_at_unix = Some(now_unix().saturating_add(delay.as_secs()));
-        state::save(&self.config.data_dir, &state)?;
+        self.save(&state)?;
         Ok(delay)
     }
 
-    fn ensure_registered(&self) -> Result<String, SdkError> {
-        if let Some(credential) = self.current_credential()? {
+    /// Whether the registration is known to be for another target than this
+    /// build's, e.g. x86_64 under a build for aarch64. The server would offer
+    /// and serve the other target's artifacts, which never verify here.
+    fn registered_for_another_target(&self) -> bool {
+        self.lock_state()
+            .registered_target
+            .as_ref()
+            .is_some_and(|registered| !registered.is(&self.config.target))
+    }
+
+    /// The credential of a registration that will do. The target comes first:
+    /// while the credential is read, another thread may register, but only
+    /// for this build's target.
+    fn usable_credential(&self, registration: Registration) -> Result<Option<String>, SdkError> {
+        if registration == Registration::ForThisTarget && self.registered_for_another_target() {
+            return Ok(None);
+        }
+        self.current_credential()
+    }
+
+    fn registration_turn(&self) -> MutexGuard<'_, ()> {
+        self.registering
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn ensure_registered(&self, registration: Registration) -> Result<String, SdkError> {
+        if let Some(credential) = self.usable_credential(registration)? {
             return Ok(credential);
         }
+        let _turn = self.registration_turn();
+        // Another thread may have registered while this one waited.
+        if let Some(credential) = self.usable_credential(registration)? {
+            return Ok(credential);
+        }
+        if self.registered_for_another_target()
+            && self.lock_state().enrolled_with_token
+            && self.config.enrollment_token.is_none()
+        {
+            // Registering would take it out of its private channel, and a
+            // public build installed then cannot be undone.
+            return Err(SdkError::InvalidConfig(
+                "this installation joined a private channel with an enrollment token; \
+                 registering it for another target needs one again"
+                    .into(),
+            ));
+        }
+        self.register()
+    }
+
+    /// Registers the installation, or registers it again for this build's
+    /// target; call it only in a `registration_turn`. Until that succeeds an
+    /// existing registration stays as it is. The configured channel and
+    /// enrollment token are always sent: without them an installation of a
+    /// private channel would silently join a public one.
+    fn register(&self) -> Result<String, SdkError> {
         if let Some(retry_after) = self.registration_wait(now_unix()) {
             return Err(SdkError::RegistrationDeferred { retry_after });
         }
@@ -814,29 +1001,44 @@ impl ShipmapClient {
 
     /// POSTs with the installation credential, registering first if needed.
     /// A rejected credential (e.g. the installation was deleted) triggers one
-    /// re-registration.
-    fn authenticated_post<T: DeserializeOwned>(
+    /// re-registration. Returns the answer whatever its status.
+    fn authenticated_request(
         &self,
         path: &str,
         body: &serde_json::Value,
-    ) -> Result<T, SdkError> {
+        registration: Registration,
+    ) -> Result<(reqwest::StatusCode, Vec<u8>), SdkError> {
         for attempt in 0..2 {
-            let credential = self.ensure_registered()?;
+            let credential = self.ensure_registered(registration)?;
             let response = self
                 .http
                 .post(format!("{}{path}", self.base))
                 .bearer_auth(&credential)
                 .json(body)
                 .send()?;
-            if response.status() == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
-                self.forget_registration()?;
+            let status = response.status();
+            if status == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
+                self.forget_registration(&credential)?;
                 continue;
             }
-            return parse_response(response, self.config.max_response_size);
+            return Ok((
+                status,
+                read_capped(response, self.config.max_response_size)?,
+            ));
         }
         Err(SdkError::Protocol(
             "installation credential rejected twice".into(),
         ))
+    }
+
+    fn authenticated_post<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+        registration: Registration,
+    ) -> Result<T, SdkError> {
+        let (status, bytes) = self.authenticated_request(path, body, registration)?;
+        parse_body(status, &bytes)
     }
 }
 
@@ -919,9 +1121,15 @@ fn parse_response<T: DeserializeOwned>(
     limit: u64,
 ) -> Result<T, SdkError> {
     let status = response.status();
-    let bytes = read_capped(response, limit)?;
+    parse_body(status, &read_capped(response, limit)?)
+}
+
+fn parse_body<T: DeserializeOwned>(
+    status: reqwest::StatusCode,
+    bytes: &[u8],
+) -> Result<T, SdkError> {
     if !status.is_success() {
-        let code = serde_json::from_slice::<ErrorBody>(&bytes)
+        let code = serde_json::from_slice::<ErrorBody>(bytes)
             .map(|error| error.code)
             .unwrap_or_else(|_| "unknown".into());
         return Err(SdkError::Http {
@@ -929,7 +1137,19 @@ fn parse_response<T: DeserializeOwned>(
             code,
         });
     }
-    serde_json::from_slice(&bytes).map_err(|e| SdkError::Protocol(e.to_string()))
+    serde_json::from_slice(bytes).map_err(|e| SdkError::Protocol(e.to_string()))
+}
+
+/// Whether the server refused an update check because it names another target
+/// than the installation is registered with.
+fn refuses_target(status: reqwest::StatusCode, bytes: &[u8]) -> bool {
+    status == reqwest::StatusCode::BAD_REQUEST
+        && serde_json::from_slice::<ValidationErrorBody>(bytes).is_ok_and(|error| {
+            error.code == "validation_failed"
+                && error.details.iter().any(|detail| {
+                    matches!(detail.path.as_str(), "platform" | "arch" | "packageType")
+                })
+        })
 }
 
 fn base64_url_decode(value: &str) -> Option<Vec<u8>> {
@@ -1041,6 +1261,44 @@ mod tests {
         assert_eq!(base64_url_decode("a+b"), None);
     }
 
+    /// Only these answers mean "registered with another target".
+    #[test]
+    fn recognizes_a_refused_target() {
+        let refused = |status: u16, body: serde_json::Value| {
+            let status = reqwest::StatusCode::from_u16(status).expect("status");
+            refuses_target(status, body.to_string().as_bytes())
+        };
+        let error = |code: &str, path: &str| json!({ "code": code, "details": [{ "path": path, "message": "x" }] });
+        for path in ["platform", "arch", "packageType"] {
+            assert!(refused(400, error("validation_failed", path)), "{path}");
+        }
+        assert!(!refused(400, error("validation_failed", "currentVersion")));
+        assert!(!refused(400, error("bad_request", "arch")));
+        assert!(!refused(422, error("validation_failed", "arch")));
+        assert!(!refused(400, json!({ "code": "validation_failed" })));
+        assert!(!refused(400, json!("not an error body")));
+    }
+
+    #[test]
+    fn only_failures_of_the_release_are_terminal() {
+        let local = || std::io::Error::other("no space left on device");
+        assert_eq!(verification_error_code(&UpdateError::Io(local())), None);
+        assert_eq!(verification_error_code(&UpdateError::UnsafeDirectory), None);
+        for (error, code) in [
+            (UpdateError::DigestMismatch, "digest_mismatch"),
+            (UpdateError::SizeMismatch, "size_mismatch"),
+            (UpdateError::TooLarge, "too_large"),
+            (UpdateError::HttpStatus(404), "download_http_error"),
+            (UpdateError::UntrustedKey, "verification_failed"),
+            (
+                UpdateError::Manifest(shipmap_updater::manifest::ManifestError::SignatureInvalid),
+                "verification_failed",
+            ),
+        ] {
+            assert_eq!(verification_error_code(&error), Some(code), "{error:?}");
+        }
+    }
+
     #[test]
     fn confirms_success_or_failure_on_the_next_launch() {
         let pending = PendingAttempt {
@@ -1139,8 +1397,7 @@ mod tests {
 
         /// Any later state change (queued reports, attempts) saves again.
         fn save_again(client: &ShipmapClient) {
-            let state = client.lock_state();
-            state::save(&client.config.data_dir, &state).expect("save");
+            client.save(&client.lock_state()).expect("save");
         }
 
         fn file_text(data_dir: &Path) -> String {
@@ -1311,12 +1568,109 @@ mod tests {
             client
                 .adopt_registration(INSTALLATION.into(), CREDENTIAL.into())
                 .expect("adopt");
-            client.forget_registration().expect("forget");
+            client.forget_registration("smi_older").expect("forget");
+            assert_eq!(store.get(INSTALLATION).as_deref(), Some(CREDENTIAL));
+            client.forget_registration(CREDENTIAL).expect("forget");
             assert_eq!(store.get(INSTALLATION), None);
             let saved = state::load(dir.path()).expect("load");
             assert_eq!(saved.installation_id, None);
             assert_eq!(saved.credential, None);
             assert_eq!(client.installation_id(), None);
+        }
+
+        /// Registering again for a changed target must not pile up entries,
+        /// nor lose the old one before the new one is safe.
+        #[test]
+        fn a_new_registration_replaces_the_store_entry_of_the_old_one() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let store = FakeStore::default();
+            let client = client(dir.path(), Some(store.clone()));
+            client
+                .adopt_registration(INSTALLATION.into(), CREDENTIAL.into())
+                .expect("adopt");
+            client.defer_registration(None).expect("defer");
+            client.register().expect_err("still deferred");
+            assert_eq!(store.get(INSTALLATION).as_deref(), Some(CREDENTIAL));
+
+            let second = "11111111-1111-4111-8111-111111111111";
+            client
+                .adopt_registration(second.into(), "smi_new".into())
+                .expect("adopt");
+            assert_eq!(store.get(INSTALLATION), None);
+            assert_eq!(store.get(second).as_deref(), Some("smi_new"));
+            assert!(!file_text(dir.path()).contains("smi_"));
+        }
+
+        /// The registration is in use even if it could not be written, so
+        /// everything names the same installation.
+        #[test]
+        fn a_registration_that_cannot_be_saved_is_still_the_one_reported() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let client = client(dir.path(), None);
+            let path = state::state_path(dir.path());
+            std::fs::remove_file(&path).expect("remove");
+            std::fs::create_dir(&path).expect("nothing can replace a directory");
+            let result = client.adopt_registration(INSTALLATION.into(), CREDENTIAL.into());
+            assert!(matches!(result, Err(SdkError::State(_))), "{result:?}");
+            assert_eq!(
+                client.current_credential().expect("credential").as_deref(),
+                Some(CREDENTIAL)
+            );
+            assert_eq!(client.installation_id().as_deref(), Some(INSTALLATION));
+        }
+
+        /// A store that is slow enough for another thread to register.
+        struct SlowStore {
+            entries: FakeStore,
+            meanwhile: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<ShipmapClient>>>,
+        }
+
+        impl SecretStore for SlowStore {
+            fn read(&self, id: &str) -> Result<Option<String>, crate::credential::StoreFailure> {
+                let found = self.entries.read(id);
+                if let Some(client) = self.meanwhile.get() {
+                    client
+                        .adopt_registration(
+                            "11111111-1111-4111-8111-111111111111".into(),
+                            "smi_new".into(),
+                        )
+                        .expect("adopt");
+                }
+                found
+            }
+            fn write(&self, id: &str, value: &str) -> Result<(), crate::credential::StoreFailure> {
+                self.entries.write(id, value)
+            }
+            fn delete(&self, id: &str) -> Result<(), crate::credential::StoreFailure> {
+                self.entries.delete(id)
+            }
+        }
+
+        #[test]
+        fn never_uses_the_old_targets_credential_for_the_new_target() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let entries = FakeStore::default();
+            client(dir.path(), Some(entries.clone()))
+                .adopt_registration(INSTALLATION.into(), CREDENTIAL.into())
+                .expect("adopt");
+
+            let mut other = config(dir.path());
+            other.target.arch = "aarch64".into();
+            let meanwhile = std::sync::Arc::default();
+            let store = SlowStore {
+                entries,
+                meanwhile: std::sync::Arc::clone(&meanwhile),
+            };
+            let client = std::sync::Arc::new(
+                ShipmapClient::initialize_with_store(other, Some(Box::new(store)))
+                    .expect("initialize")
+                    .0,
+            );
+            // No network in this test: a registration is refused locally.
+            client.defer_registration(None).expect("defer");
+            assert!(meanwhile.set(std::sync::Arc::clone(&client)).is_ok());
+            let used = client.ensure_registered(Registration::ForThisTarget);
+            assert_ne!(used.ok().as_deref(), Some(CREDENTIAL));
         }
 
         #[test]
@@ -1382,7 +1736,7 @@ mod tests {
                 second.current_credential().expect("credential").as_deref(),
                 Some(CREDENTIAL)
             );
-            second.forget_registration().expect("forget");
+            second.forget_registration(CREDENTIAL).expect("forget");
             assert_eq!(cleanup.0.read(INSTALLATION).expect("read"), None);
         }
     }

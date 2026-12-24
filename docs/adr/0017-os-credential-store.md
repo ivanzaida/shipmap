@@ -102,7 +102,11 @@ that carry stored bytes (`BadEncoding`, `BadDataFormat`) are described
 without them. `keyring-core` logs entry identifiers at debug level, never
 secrets. A rejected credential (HTTP 401) is deleted from the store before
 the installation registers again. A failed delete is ignored, because that
-credential no longer authenticates.
+credential no longer authenticates. A credential replaced by a registration
+for another target (ADR 0010, "Registered target") is deleted once the new one
+is saved; if it cannot be saved, the old entry stays as an orphan. After a
+damaged state file was set aside the installation ID is unknown, so the old
+entry stays as an orphan too, as after a failed read.
 
 ## Consequences
 

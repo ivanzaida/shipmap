@@ -54,6 +54,11 @@ fn update() -> Result<(), Box<dyn std::error::Error>> {
     // Also says whether the previous launch's update succeeded.
     let (client, _previous_update) = ShipmapClient::initialize(config)?;
     if let UpdateCheck::Available(offer) = client.check_for_update()? {
+        if offer.failed_installs() >= 2 {
+            // The user may be declining the installer's prompt. Leave the next
+            // try to them, or the app closes itself after every launch.
+            return Ok(());
+        }
         let artifact = client.download(&offer, &data_dir)?;
         client.begin_install(&artifact)?;
         WindowsMsiAdapter {

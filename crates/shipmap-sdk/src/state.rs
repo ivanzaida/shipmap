@@ -3,12 +3,16 @@
 
 use crate::error::SdkError;
 use serde::{Deserialize, Serialize};
-use shipmap_updater::HeadFloor;
+use shipmap_updater::{HeadFloor, Target};
 use std::fs;
 use std::io::Write;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 
 const STATE_FILE: &str = "shipmap-state.json";
+/// Where a state file that cannot be parsed is moved. One fixed name, so a
+/// disk that keeps damaging the file leaves one copy, not a collection.
+const DAMAGED_STATE_FILE: &str = "shipmap-state.corrupt.json";
 const MAX_COMPLETED_ATTEMPTS: usize = 32;
 /// Bound on unsent reports; the oldest are dropped first.
 pub const MAX_QUEUED_REPORTS: usize = 200;
@@ -136,31 +140,157 @@ impl SdkState {
     }
 }
 
+/// The target the installation is registered with. The server picks its
+/// artifacts by it, whatever target the running build has.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RegisteredTarget {
+    platform: String,
+    arch: String,
+    package_type: String,
+}
+
+impl RegisteredTarget {
+    pub(crate) fn is(&self, target: &Target) -> bool {
+        self.platform == target.platform
+            && self.arch == target.arch
+            && self.package_type == target.package_type
+    }
+}
+
+impl From<&Target> for RegisteredTarget {
+    fn from(target: &Target) -> Self {
+        Self {
+            platform: target.platform.clone(),
+            arch: target.arch.clone(),
+            package_type: target.package_type.clone(),
+        }
+    }
+}
+
+/// Everything in the state file: [`SdkState`] and what was added since 0.1.2.
+/// `SdkState` is public and can be built field by field, so another field in
+/// it would break its users.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct StoredState {
+    sdk: SdkState,
+    /// `None` when there is no registration, or when an SDK up to 0.1.2 made
+    /// it (or saved the file since) and its target is not known.
+    pub(crate) registered_target: Option<RegisteredTarget>,
+    /// The registration is known to have used an enrollment token, so it is
+    /// in a private channel. The token itself is never stored.
+    pub(crate) enrolled_with_token: bool,
+}
+
+impl Deref for StoredState {
+    type Target = SdkState;
+
+    fn deref(&self) -> &SdkState {
+        &self.sdk
+    }
+}
+
+impl DerefMut for StoredState {
+    fn deref_mut(&mut self) -> &mut SdkState {
+        &mut self.sdk
+    }
+}
+
+/// The state file as written.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StateFile<'a> {
+    #[serde(flatten)]
+    sdk: &'a SdkState,
+    #[serde(flatten)]
+    added: &'a AddedState,
+}
+
+/// What the state file holds besides [`SdkState`]. Read on its own, so a form
+/// this SDK does not know means an unknown target and not a damaged file.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct AddedState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    registered_target: Option<RegisteredTarget>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    enrolled_with_token: bool,
+}
+
 pub fn state_path(data_dir: &Path) -> PathBuf {
     data_dir.join(STATE_FILE)
 }
 
-pub fn load(data_dir: &Path) -> Result<SdkState, SdkError> {
-    let path = state_path(data_dir);
-    match fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map_err(|error| SdkError::State(format!("unreadable state file: {error}"))),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(SdkState::default()),
+/// The bytes of the state file; `None` when there is none.
+fn read(data_dir: &Path) -> Result<Option<Vec<u8>>, SdkError> {
+    match fs::read(state_path(data_dir)) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(SdkError::State(error.to_string())),
     }
+}
+
+/// Reads the state. Only reads: a file that cannot be parsed is an error
+/// here, while [`ShipmapClient::initialize`](crate::ShipmapClient::initialize)
+/// sets it aside and starts from a clean state.
+pub fn load(data_dir: &Path) -> Result<SdkState, SdkError> {
+    match read(data_dir)? {
+        Some(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|error| SdkError::State(format!("unreadable state file: {error}"))),
+        None => Ok(SdkState::default()),
+    }
+}
+
+/// Reads the state for a client. A file that cannot be parsed (empty, cut
+/// short, zeroed) would stay so and stop updates for good, so it is set aside
+/// and the client starts from a clean state (ADR 0010). A file that cannot be
+/// read, e.g. without access, stays an error and is not touched.
+pub(crate) fn load_or_reset(data_dir: &Path) -> Result<StoredState, SdkError> {
+    let Some(bytes) = read(data_dir)? else {
+        return Ok(StoredState::default());
+    };
+    let Ok(sdk) = serde_json::from_slice(&bytes) else {
+        // Best effort: the copy is only for finding out what happened. The
+        // next save replaces the damaged file either way, or fails as well.
+        let _ = fs::rename(state_path(data_dir), data_dir.join(DAMAGED_STATE_FILE));
+        return Ok(StoredState::default());
+    };
+    let added = serde_json::from_slice::<AddedState>(&bytes).unwrap_or_default();
+    Ok(StoredState {
+        sdk,
+        registered_target: added.registered_target,
+        enrolled_with_token: added.enrolled_with_token,
+    })
 }
 
 /// Writes the state atomically (temporary file, fsync, rename). A credential
 /// the OS store holds is left out of the file.
 pub fn save(data_dir: &Path, state: &SdkState) -> Result<(), SdkError> {
-    let bytes = if state.credential_in_os_store && state.credential.is_some() {
-        let mut without_credential = state.clone();
-        without_credential.credential = None;
-        serde_json::to_vec_pretty(&without_credential)
+    write(data_dir, state, &AddedState::default())
+}
+
+/// [`save`] for everything the client keeps.
+pub(crate) fn save_stored(data_dir: &Path, state: &StoredState) -> Result<(), SdkError> {
+    let added = AddedState {
+        registered_target: state.registered_target.clone(),
+        enrolled_with_token: state.enrolled_with_token,
+    };
+    write(data_dir, state, &added)
+}
+
+fn write(data_dir: &Path, state: &SdkState, added: &AddedState) -> Result<(), SdkError> {
+    let without_credential;
+    let sdk = if state.credential_in_os_store && state.credential.is_some() {
+        without_credential = SdkState {
+            credential: None,
+            ..state.clone()
+        };
+        &without_credential
     } else {
-        serde_json::to_vec_pretty(state)
-    }
-    .map_err(|e| SdkError::State(e.to_string()))?;
+        state
+    };
+    let bytes = serde_json::to_vec_pretty(&StateFile { sdk, added })
+        .map_err(|e| SdkError::State(e.to_string()))?;
     let temporary = data_dir.join(format!(".{STATE_FILE}.{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| -> std::io::Result<()> {
         let mut options = fs::OpenOptions::new();
@@ -174,14 +304,75 @@ pub fn save(data_dir: &Path, state: &SdkState) -> Result<(), SdkError> {
         file.write_all(&bytes)?;
         file.sync_all()?;
         drop(file);
-        let target = state_path(data_dir);
-        if cfg!(windows) && target.exists() {
-            fs::remove_file(&target)?;
-        }
-        fs::rename(&temporary, &target)
+        // Replaces the old file on Windows too. Removing it first would leave
+        // a moment, or after a crash a whole launch, without any state.
+        fs::rename(&temporary, state_path(data_dir))
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
     result.map_err(|e| SdkError::State(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(arch: &str) -> Target {
+        Target {
+            platform: "windows".into(),
+            arch: arch.into(),
+            package_type: "msi".into(),
+        }
+    }
+
+    #[test]
+    fn the_registered_target_is_kept_next_to_the_public_state() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut stored = StoredState {
+            registered_target: Some((&target("x86_64")).into()),
+            enrolled_with_token: true,
+            ..StoredState::default()
+        };
+        stored.installation_id = Some("i".into());
+        stored.registration_retry_at_unix = Some(u64::MAX);
+        save_stored(dir.path(), &stored).expect("save");
+        assert_eq!(load_or_reset(dir.path()).expect("load"), stored);
+        // The same file for who reads the public part, or has an older SDK.
+        assert_eq!(load(dir.path()).expect("load"), stored.sdk);
+        // Saved without it, the target is unknown, never a wrong one.
+        save(dir.path(), &stored.sdk).expect("save");
+        let reloaded = load_or_reset(dir.path()).expect("load");
+        assert_eq!(reloaded.registered_target, None);
+        assert!(!reloaded.enrolled_with_token);
+        assert_eq!(reloaded.sdk, stored.sdk);
+    }
+
+    #[test]
+    fn a_target_in_an_unknown_form_is_unknown_and_not_damage() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            state_path(dir.path()),
+            r#"{"installationId":"i","registeredTarget":"windows-x86_64"}"#,
+        )
+        .expect("state");
+        let stored = load_or_reset(dir.path()).expect("load");
+        assert_eq!(stored.installation_id.as_deref(), Some("i"));
+        assert_eq!(stored.registered_target, None);
+    }
+
+    #[test]
+    fn every_part_of_the_target_counts() {
+        let registered = RegisteredTarget::from(&target("x86_64"));
+        assert!(registered.is(&target("x86_64")));
+        assert!(!registered.is(&target("aarch64")));
+        for change in [
+            |target: &mut Target| target.platform = "linux".into(),
+            |target: &mut Target| target.package_type = "nsis".into(),
+        ] {
+            let mut other = target("x86_64");
+            change(&mut other);
+            assert!(!registered.is(&other), "{other:?}");
+        }
+    }
 }

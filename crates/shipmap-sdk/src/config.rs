@@ -48,7 +48,10 @@ pub struct ShipmapConfig {
     pub application_id: String,
     /// Version of the running build.
     pub current_version: Version,
-    /// Platform target this build installs as.
+    /// Platform target this build installs as. The server picks artifacts by
+    /// the target the installation registered with, so a build with another
+    /// one in the same `data_dir` registers again and gets a new installation
+    /// ID. Builds used side by side need a `data_dir` each.
     pub target: Target,
     /// Ed25519 public keys pinned in the application (ADR 0004).
     pub trusted_keys: Vec<TrustedKey>,
@@ -69,6 +72,10 @@ pub struct ShipmapConfig {
     /// manifests, and no key may be in both this list and `trusted_keys`.
     pub freshness_keys: Vec<TrustedKey>,
     /// Enrollment token for a private channel, used only at registration.
+    /// That can happen again (see `target`), so keep setting it where you
+    /// can: a build for another target without it gets
+    /// [`SdkError::InvalidConfig`](crate::SdkError::InvalidConfig) from an
+    /// update check instead of leaving the private channel.
     pub enrollment_token: Option<EnrollmentToken>,
     /// Allow plain HTTP for `localhost`/loopback endpoints (development only).
     pub allow_insecure_loopback: bool,
