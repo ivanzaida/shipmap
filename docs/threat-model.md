@@ -92,6 +92,9 @@ publish, promote, revoke), manual rollouts and the public client protocol
 - Signature verification runs before the manifest is parsed. OpenSSL (API) and
   `ed25519-dalek` `verify_strict` (Rust) may differ on deliberately malformed
   edge-case signatures; that only matters to the holder of a valid key.
+- Release notes in an update offer are not signed (ADR 0025). A compromised
+  server can change the text shown next to an update, not the update.
+  Applications must show it without HTML, scripts or remote images.
 - Presigned upload URLs stay valid for `UPLOAD_URL_TTL_SECONDS` after
   finalization. Writing to staging afterwards cannot affect the finalized
   object (fresh object key, hashed after copy) but can create orphaned staging
@@ -266,7 +269,10 @@ Residual risks after phase 1:
   It does not cap registrations per application.
 - The dashboard keeps the refresh token in `sessionStorage`, readable by
   script in the dashboard origin; an XSS in the dashboard could steal it. The
-  dashboard renders only API data through React (no raw HTML).
+  dashboard renders only API data through React (no raw HTML). Release notes
+  that are being written are kept there too, until they are saved or discarded,
+  someone signs out, another account signs in or the tab is closed (ADR 0025).
+  After a session ended they stay readable for whoever has that browser tab.
 
 ## M6 controls and residual risks
 

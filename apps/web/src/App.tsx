@@ -31,6 +31,7 @@ import { ApplicationsPage, NewApplicationDialog } from './pages/ApplicationsPage
 import { AuditPage } from './pages/AuditPage';
 import { ChannelsPage } from './pages/ChannelsPage';
 import { InstallationsPage } from './pages/InstallationsPage';
+import { dropUnsavedExceptOf } from './notes/unsaved';
 import { LoginPage } from './pages/LoginPage';
 import { OverviewPage, type HealthScope } from './pages/OverviewPage';
 import { ReleasesPage } from './pages/ReleasesPage';
@@ -120,6 +121,10 @@ function Dashboard() {
     queryKey: ['me'],
     queryFn: ({ signal }) => api.get('/v1/me', MeResponseSchema, signal),
   });
+  const userId = me.data?.user.id ?? null;
+  useEffect(() => {
+    if (userId !== null) dropUnsavedExceptOf(userId);
+  }, [userId]);
   const [orgId, setOrgId] = useState<string | null>(null);
   const [appId, setAppId] = useState<string | null>(() => localStorage.getItem(APP_KEY));
   const [page, setPage] = useState<PageName>('overview');
@@ -395,7 +400,7 @@ function Dashboard() {
             onOpenChannels={() => setPage('channels')}
           />
         ) : current === 'releases' ? (
-          <ReleasesPage app={app} canPublish={can(role, 'releases.publish')} />
+          <ReleasesPage app={app} userId={userId} canPublish={can(role, 'releases.publish')} />
         ) : current === 'channels' ? (
           <ChannelsPage
             app={app}

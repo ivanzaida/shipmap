@@ -11,6 +11,47 @@ Everything passes against real PostgreSQL and RustFS; the automatic rollout
 path was additionally exercised end to end with the real worker and checked
 in a browser. Remaining gaps are listed under "Not verified / known gaps".
 
+## After v0.1.2: release notes in the application (ADR 0025)
+
+- An update offer carries the notes of the offered release, and
+  `UpdateOffer::notes()` gives them to the application, which shows them as it
+  likes. They are not signed, so they must be shown without HTML. Notes of
+  releases published before this change reach clients too.
+- `shipmap release create --notes-file CHANGES.md` reads them from a file.
+- The dashboard shows the notes of every release (Releases, column Notes) and
+  edits those of drafts in a formatted editor with a Markdown mode. Notes it
+  could not keep open as Markdown, and it says so when Markdown cannot express
+  what it shows. The text stays when saving fails or when the release was
+  published meanwhile. Design: `design/design.pen`, row Releases.
+- Notes that someone else saved meanwhile are not overwritten: the API answers
+  409 `notes_changed`, and the dashboard shows both texts and asks which stays.
+- Notes that are being written stay in the tab when the session ends or the page
+  is reloaded, and open again after signing in to the same account.
+- A server that fails or cannot be reached no longer signs people out of the
+  dashboard; only a rejected refresh token does.
+- `apps/web` has its first tests (Vitest), for the conversion, for showing
+  hostile notes, for the dialog and for the session; `npm test` runs them.
+
+**Verified on Windows** with a throwaway PostgreSQL, RustFS and Redis: a file
+with Markdown, HTML and Cyrillic goes through the CLI, the API and the SDK
+unchanged (M4 end-to-end suite). An independent review found 15 defects in the
+first version, among them text and formatting lost in the conversion; all are
+fixed, and the conversion then kept 18,000 random documents. In a browser
+against a real API: viewing, typing, shortcuts, links, pasting from a page,
+saving, a failed save, a release published while editing, notes that are too
+long, notes with a table, and a viewer's read-only access. After the review
+fixes the browser check covered nested items, links, saving and opening again,
+and the new notice, and then a conflict with another edit and a session that was
+revoked while writing; the dialog tests cover the rest. Tests: 271 API and 8
+end-to-end, 53 database, 38 worker, 284 domain, 9 contracts and 138 dashboard;
+Rust: 140, 77 in the SDK with `os-credential-store`.
+
+**Not verified:** macOS and Linux, other browsers than Chromium, and an
+application that renders the notes.
+
+**Known limits:** a script that edits notes without `expectedNotesSha256` still
+overwrites what others saved. Unsaved text is lost when the tab is closed.
+
 ## After v0.1.2: seven SDK fixes (ADR 0010)
 
 The public API of 0.1 is unchanged apart from one added method.

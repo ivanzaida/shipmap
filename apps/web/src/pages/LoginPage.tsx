@@ -30,6 +30,7 @@ import { useInstance } from '../api/instance';
 import type { AuthRoute } from '../auth/routes';
 import { useSession } from '../auth/session';
 import { Field } from '../components/ui';
+import { hasUnsaved } from '../notes/unsaved';
 import { tokens } from '../theme';
 
 /**
@@ -474,6 +475,7 @@ function SignInForm({
           ended && (
             <Message tone="info" title="You were signed out">
               Your session ended. Sign in again to continue.
+              {hasUnsaved() && ' The release notes you were writing are kept in this tab.'}
             </Message>
           )
         )}

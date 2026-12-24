@@ -96,6 +96,8 @@ export const ReleaseSchema = z.object({
   version: z.string(),
   status: ReleaseStatusSchema,
   notes: z.string(),
+  /** SHA-256 of the notes, for `expectedNotesSha256` of an edit. */
+  notesSha256: Sha256HexSchema,
   createdAt: z.iso.datetime(),
   publishedAt: z.iso.datetime().nullable(),
   revokedAt: z.iso.datetime().nullable(),
@@ -105,7 +107,8 @@ export const ReleaseSchema = z.object({
 });
 export type Release = z.infer<typeof ReleaseSchema>;
 
-export const ReleaseNotesSchema = z.string().max(20000);
+export const MAX_RELEASE_NOTES_LENGTH = 20_000;
+export const ReleaseNotesSchema = z.string().max(MAX_RELEASE_NOTES_LENGTH);
 
 export const CreateReleaseRequestSchema = z.object({
   version: z.string().min(1).max(128),
@@ -115,8 +118,21 @@ export type CreateReleaseRequest = z.infer<typeof CreateReleaseRequestSchema>;
 
 export const UpdateReleaseRequestSchema = z.object({
   notes: ReleaseNotesSchema,
+  /**
+   * `notesSha256` of the notes the edit started from. When others were saved
+   * since, the answer is 409 `notes_changed`, with them in `details`, and
+   * nothing is overwritten. Without it the last one to save wins.
+   */
+  expectedNotesSha256: Sha256HexSchema.optional(),
 });
 export type UpdateReleaseRequest = z.infer<typeof UpdateReleaseRequestSchema>;
+
+/** `details` of 409 `notes_changed`: what is saved now. */
+export const NotesChangedDetailsSchema = z.object({
+  notes: z.string(),
+  notesSha256: Sha256HexSchema,
+});
+export type NotesChangedDetails = z.infer<typeof NotesChangedDetailsSchema>;
 
 export const PrepareArtifactUploadRequestSchema = z.object({
   platform: PlatformSchema,

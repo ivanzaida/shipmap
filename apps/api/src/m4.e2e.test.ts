@@ -79,6 +79,7 @@ describeE2E('M4 end-to-end: CLI publishes, SDK updates v1 to v2', () => {
   const work = mkdtempSync(join(tmpdir(), 'shipmap-e2e-'));
   const keyFile = join(work, 'release.key');
   const installers = new Map<string, Buffer>();
+  const notesOf = (version: string) => `## ${version}\n\n- <b>Faster</b> start\n- Темна тема\n`;
 
   const cli = (args: string[], extra: Record<string, string> = {}) =>
     exec(cliBinary, ['--json', '--allow-insecure-loopback', ...args], {
@@ -103,7 +104,18 @@ describeE2E('M4 end-to-end: CLI publishes, SDK updates v1 to v2', () => {
     installers.set(version, installer);
     const file = join(work, `app-${version}.msi`);
     writeFileSync(file, installer);
-    const release = await cliOk(['release', 'create', '--app', appId, '--version', version]);
+    const notes = join(work, `notes-${version}.md`);
+    writeFileSync(notes, notesOf(version));
+    const release = await cliOk([
+      'release',
+      'create',
+      '--app',
+      appId,
+      '--version',
+      version,
+      '--notes-file',
+      notes,
+    ]);
     const releaseId = String(release.id);
     const uploaded = await cliOk([
       'artifact',
@@ -263,6 +275,8 @@ describeE2E('M4 end-to-end: CLI publishes, SDK updates v1 to v2', () => {
     expect(first).toMatchObject({
       result: 'installed',
       version: '2.0.0',
+      // From the publisher's file through the CLI, API and SDK, unchanged.
+      notes: notesOf('2.0.0'),
       launch: { kind: 'none' },
     });
     expect(

@@ -4,6 +4,7 @@ import {
   PackageTypeSchema,
   PlatformSchema,
   type CreateReleaseRequest,
+  type NotesChangedDetails,
   type Page,
   type PageQuery,
   type PublishReleaseRequest,
@@ -44,7 +45,7 @@ import { AuditService } from '../audit/audit.service';
 import type { Caller } from '../auth/current.decorator';
 import { ApiError } from '../common/api-error';
 import { uniqueViolation } from '../common/db-errors';
-import { toRelease } from '../common/mappers';
+import { notesSha256, toRelease } from '../common/mappers';
 import { decodeCursor, toPage } from '../common/pagination';
 import { CLOCK, DATA_SOURCE, type Clock } from '../providers';
 
@@ -177,6 +178,16 @@ export class ReleasesService {
       );
       if (!isMutableRelease(release.status)) {
         throw ApiError.conflict('release_not_draft', 'Only draft releases can be edited');
+      }
+      const saved = notesSha256(release.notes);
+      if (
+        input.expectedNotesSha256 !== undefined &&
+        input.expectedNotesSha256 !== saved &&
+        // Sent again after its answer got lost, an edit is not a conflict.
+        input.notes !== release.notes
+      ) {
+        const details: NotesChangedDetails = { notes: release.notes, notesSha256: saved };
+        throw ApiError.conflict('notes_changed', 'The notes were changed meanwhile', details);
       }
       release.notes = input.notes;
       await manager.save(release);

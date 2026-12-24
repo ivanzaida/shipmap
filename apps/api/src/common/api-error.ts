@@ -38,8 +38,8 @@ export class ApiError extends HttpException {
     return new ApiError(HttpStatus.FORBIDDEN, code, message);
   }
 
-  static conflict(code: string, message: string): ApiError {
-    return new ApiError(HttpStatus.CONFLICT, code, message);
+  static conflict(code: string, message: string, details?: unknown): ApiError {
+    return new ApiError(HttpStatus.CONFLICT, code, message, details);
   }
 
   /** Well-formed request that fails a domain rule (e.g. a bad signature). */

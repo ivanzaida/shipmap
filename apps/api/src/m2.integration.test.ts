@@ -121,8 +121,10 @@ describeIntegration('M2 releases, artifacts and signed publishing (HTTP + Postgr
 
   const ci = () => harness.as(ciKey);
 
-  async function createDraft(version: string): Promise<string> {
-    const response = await ci().post(`/v1/applications/${appId}/releases`, { version }).expect(201);
+  async function createDraft(version: string, notes = ''): Promise<string> {
+    const response = await ci()
+      .post(`/v1/applications/${appId}/releases`, { version, notes })
+      .expect(201);
     return (response.body as ReleaseBody).id;
   }
 
@@ -366,6 +368,41 @@ describeIntegration('M2 releases, artifacts and signed publishing (HTTP + Postgr
         .post(`/v1/applications/${appId}/releases`, { version: '0.9.0+build.2' })
         .expect(409);
       expect(duplicate.body).toMatchObject({ code: 'version_exists' });
+    });
+
+    it('does not overwrite notes that someone else saved meanwhile', async () => {
+      const path = `/v1/releases/${await createDraft('0.0.1-notes', 'Спершу')}`;
+      type Notes = { notes: string; notesSha256: string };
+      const read = async () => (await harness.as(alice).get(path).expect(200)).body as Notes;
+      const start = await read();
+      expect(start.notesSha256).toBe(createHash('sha256').update('Спершу').digest('hex'));
+
+      const mine = { notes: 'mine', expectedNotesSha256: start.notesSha256 };
+      const saved = (await ci().patch(path, mine).expect(200)).body as Notes;
+      // The same edit again, as after an answer that got lost.
+      await ci().patch(path, mine).expect(200);
+
+      const theirs = { notes: 'theirs', expectedNotesSha256: start.notesSha256 };
+      const refused = await harness.as(alice).patch(path, theirs).expect(409);
+      expect(refused.body).toMatchObject({
+        code: 'notes_changed',
+        details: { notes: 'mine', notesSha256: saved.notesSha256 },
+      });
+      expect((await read()).notes).toBe('mine');
+
+      // Of two edits that start from the same notes at once, one is refused.
+      const statuses = await Promise.all(
+        ['a', 'b'].map(async (notes) => {
+          const edit = { notes, expectedNotesSha256: saved.notesSha256 };
+          return (await harness.as(alice).patch(path, edit)).status;
+        }),
+      );
+      expect(statuses.sort()).toEqual([200, 409]);
+
+      // Without the hash the last one to save wins, as before.
+      await ci().patch(path, { notes: 'last' }).expect(200);
+      expect((await read()).notes).toBe('last');
+      await ci().patch(path, { notes: 'x', expectedNotesSha256: 'x' }).expect(400);
     });
 
     it('enforces API key scopes and application binding', async () => {

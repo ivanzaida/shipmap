@@ -32,7 +32,7 @@ use shipmap_updater::manifest::{
     canonical_manifest_bytes, ManifestArtifact, ManifestV1, MANIFEST_SCHEMA_V1,
 };
 use shipmap_updater::TrustedKey;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 use wait::{wait_for_artifact, wait_for_release, WaitPolicy};
@@ -197,8 +197,13 @@ enum ReleaseCommand {
         app: String,
         #[arg(long)]
         version: String,
+        /// What changed, usually Markdown. Applications can show it with the
+        /// update; it is fixed once the release is published.
         #[arg(long, default_value = "")]
         notes: String,
+        /// Read the notes from a UTF-8 file, e.g. CHANGES.md.
+        #[arg(long, conflicts_with = "notes")]
+        notes_file: Option<PathBuf>,
     },
     /// Show a release.
     Show {
@@ -350,7 +355,9 @@ async fn run(cli: &Cli) -> Result<Value, CliError> {
             app,
             version,
             notes,
+            notes_file,
         }) => {
+            let notes = release_notes(notes, notes_file.as_deref())?;
             api(cli)?
                 .post(
                     &format!("/v1/applications/{app}/releases"),
@@ -862,14 +869,63 @@ async fn main() -> ExitCode {
     }
 }
 
+/// The notes given as text, or those in `file` without a byte order mark.
+fn release_notes(text: &str, file: Option<&Path>) -> Result<String, CliError> {
+    let Some(path) = file else {
+        return Ok(text.to_owned());
+    };
+    let notes = std::fs::read_to_string(path).map_err(|e| {
+        CliError::Local(format!("cannot read release notes {}: {e}", path.display()))
+    })?;
+    Ok(notes.strip_prefix('\u{feff}').unwrap_or(&notes).to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::Cli;
-    use clap::CommandFactory;
+    use clap::{CommandFactory, Parser};
 
     #[test]
     fn command_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn release_notes_come_from_the_text_or_a_file_but_not_both() {
+        let create = |extra: &[&str]| {
+            let mut args = vec![
+                "shipmap",
+                "release",
+                "create",
+                "--app",
+                "a",
+                "--version",
+                "1.0.0",
+            ];
+            args.extend(extra);
+            Cli::try_parse_from(args)
+        };
+        assert!(create(&[]).is_ok());
+        assert!(create(&["--notes", "x"]).is_ok());
+        assert!(create(&["--notes-file", "CHANGES.md"]).is_ok());
+        assert!(create(&["--notes", "x", "--notes-file", "CHANGES.md"]).is_err());
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("CHANGES.md");
+        // PowerShell and some editors put a byte order mark first.
+        std::fs::write(&path, "\u{feff}## New\n\n- Темна тема\n").expect("write");
+        assert_eq!(
+            super::release_notes("", Some(&path)).expect("read"),
+            "## New\n\n- Темна тема\n"
+        );
+        assert_eq!(super::release_notes("text", None).expect("text"), "text");
+        let missing = super::release_notes("", Some(&dir.path().join("missing.md")));
+        assert!(
+            matches!(missing, Err(super::CliError::Local(_))),
+            "{missing:?}"
+        );
+        std::fs::write(&path, [0xff, 0xfe, 0x00]).expect("write");
+        assert!(super::release_notes("", Some(&path)).is_err(), "not UTF-8");
     }
 
     #[test]

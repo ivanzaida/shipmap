@@ -144,8 +144,12 @@ export class ApiClient {
         });
         this.store(await this.parse(response, TokenPairSchema));
         return true;
-      } catch {
-        this.clear();
+      } catch (error) {
+        // Only an answer ends the session. When the server cannot be reached
+        // or fails, signing in again would not help, and it would cost
+        // whatever is being written on the page.
+        const answered = error instanceof ApiRequestError && error.status < 500;
+        if (answered && error.status !== 429) this.clear();
         return false;
       } finally {
         this.refreshing = null;

@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { HeadEnvelopeSchema } from './heads';
-import { ArchSchema, PackageTypeSchema, PlatformSchema, Sha256HexSchema } from './releases';
+import {
+  ArchSchema,
+  PackageTypeSchema,
+  PlatformSchema,
+  ReleaseNotesSchema,
+  Sha256HexSchema,
+} from './releases';
 
 const VersionText = z.string().min(1).max(128);
 const SdkVersion = z
@@ -69,6 +75,11 @@ export const UpdateOfferSchema = z.object({
   downloadUrlExpiresAt: z.iso.datetime(),
   /** The installation runs a revoked release; this offer is the recovery. */
   currentReleaseRevoked: z.boolean(),
+  /**
+   * The release's notes as the publisher wrote them (Markdown by convention),
+   * empty without any. The manifest signature does not cover them (ADR 0025).
+   */
+  notes: ReleaseNotesSchema,
   /** The channel's current signed head, in every status once one exists (ADR 0021). */
   head: HeadEnvelopeSchema.optional(),
 });

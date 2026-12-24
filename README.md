@@ -197,8 +197,12 @@ An external build pipeline hands a finished, platform-signed artifact to
 Shipmap; Shipmap never builds anything (ADR 0007). With a CI API key
 (`Authorization: Bearer shm_…`, scopes `releases.write`/`releases.publish`):
 
-1. `POST /v1/applications/:appId/releases` with `{ "version": "1.4.0" }`
-   creates a draft.
+1. `POST /v1/applications/:appId/releases` with
+   `{ "version": "1.4.0", "notes": "…" }` creates a draft. The optional notes
+   say what changed; every installation that is offered the release gets them
+   ([ADR 0025](docs/adr/0025-release-notes-in-offers.md)). They can be edited
+   until the release is published; `expectedNotesSha256` in the `PATCH` keeps
+   an edit from overwriting notes that someone else saved meanwhile.
 2. `POST /v1/releases/:releaseId/artifacts/uploads` declares
    `{platform, arch, packageType, size, sha256}` and returns a presigned `PUT`
    URL; upload the file there, then `POST /v1/artifacts/:artifactId/finalize`.
@@ -514,7 +518,9 @@ cargo test --workspace
   `FreshnessPolicy::Monitor` or `Enforce` and pinned `freshness_keys` it is
   required, and offers are then bound to it by the signed channel head
   (ADR 0021). API responses larger than `max_response_size` (default 1 MiB)
-  are refused without being read further.
+  are refused without being read further. `UpdateOffer::notes()` returns the
+  offered release's notes for the application to show; they are not signed
+  (ADR 0025).
 - `shipmap-updater` — offer verification, bounded verified downloads and the
   installer adapters: Windows MSI (ADR 0010), and on macOS a signed `.app`
   bundle in a `zip` or `app-tar-gz` (replaced after the application exits,
@@ -529,7 +535,7 @@ cargo test --workspace
 ```bash
 shipmap key generate --out release.key          # keep release.key secret
 export SHIPMAP_ENDPOINT=https://updates.example.com SHIPMAP_API_KEY=shm_...
-shipmap release create --app <appId> --version 1.4.0
+shipmap release create --app <appId> --version 1.4.0 --notes-file CHANGES.md
 shipmap artifact upload --release <id> --platform windows --arch x86_64 --type msi dist/app.msi
 shipmap release publish --release <id> --app <appId> --version 1.4.0 \
   --signing-key release.key --artifact windows/x86_64/msi=dist/app.msi

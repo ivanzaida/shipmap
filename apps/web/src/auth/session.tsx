@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react';
 import { api } from '../api/client';
+import { dropUnsavedExceptOf } from '../notes/unsaved';
 
 type Status = 'restoring' | 'signed-out' | 'signed-in';
 
@@ -69,6 +70,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           signingOut.current = false;
         }
         queryClient.clear();
+        dropUnsavedExceptOf(null);
         setEnded(false);
         setStatus('signed-out');
       },

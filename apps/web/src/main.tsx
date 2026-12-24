@@ -11,6 +11,10 @@ const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } },
 });
 
+// A part loaded on demand is gone after the server was updated: a reload gets
+// the current version instead of ending in an empty page.
+window.addEventListener('vite:preloadError', () => window.location.reload());
+
 const container = document.getElementById('root');
 if (container === null) {
   throw new Error('Root element not found');

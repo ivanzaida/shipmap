@@ -1768,6 +1768,42 @@ async fn an_offer_says_how_many_installs_of_its_release_failed() {
     .await;
 }
 
+/// The notes of the offered release, for the application to show.
+#[tokio::test]
+async fn an_offer_carries_the_release_notes() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let written = "## New\n\n- <b>Faster</b> start\n- Темна тема";
+    for (sent, expected) in [
+        (Some(json!(written)), Some(written)),
+        // Without notes, and from a server that does not send them.
+        (Some(json!("")), None),
+        (Some(json!(" \n")), None),
+        (Some(serde_json::Value::Null), None),
+        (None, None),
+    ] {
+        let server = MockServer::start().await;
+        let mut body = offer_body(&key, &key, &server.uri(), "2.0.0");
+        if let Some(sent) = sent {
+            body["notes"] = sent;
+        }
+        mock_api(&server, body, ARTIFACT).await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (uri, data, key) = (server.uri(), dir.path().to_path_buf(), key.clone());
+        let notes = blocking(move || {
+            let (client, _) =
+                ShipmapClient::initialize(config(&uri, &key, &data, Version::new(1, 0, 0)))
+                    .expect("init");
+            let UpdateCheck::Available(offer) = client.check_for_update().expect("check") else {
+                panic!("expected an offer");
+            };
+            client.download(&offer, &data).expect("download");
+            offer.notes().map(str::to_owned)
+        })
+        .await;
+        assert_eq!(notes.as_deref(), expected);
+    }
+}
+
 mod damaged_state {
     use super::*;
     use shipmap_sdk::state;

@@ -41,6 +41,7 @@ import {
   enrollmentTokenStatus,
   isOfferable,
   parsePolicy,
+  sha256Hex,
   type ApiKeyScope,
 } from '@shipmap/domain';
 
@@ -161,6 +162,9 @@ export function toArtifact(entity: ArtifactEntity): Artifact {
   };
 }
 
+/** What a client sends back to say which notes its edit started from. */
+export const notesSha256 = (notes: string): string => sha256Hex(Buffer.from(notes, 'utf8'));
+
 export function toRelease(
   entity: ReleaseEntity,
   artifacts: ArtifactEntity[],
@@ -181,6 +185,7 @@ export function toRelease(
     version: entity.version,
     status: entity.status,
     notes: entity.notes,
+    notesSha256: notesSha256(entity.notes),
     createdAt: entity.createdAt.toISOString(),
     publishedAt: entity.publishedAt?.toISOString() ?? null,
     revokedAt: entity.revokedAt?.toISOString() ?? null,

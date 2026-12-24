@@ -99,6 +99,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         offer.version(),
                         offer.failed_installs()
                     );
+                    // Not signed: show them as text, never as HTML, and
+                    // without characters that control a terminal.
+                    if let Some(notes) = offer.notes() {
+                        let is_text = |c: &char| *c == '\n' || !c.is_control();
+                        println!("{}", notes.chars().filter(is_text).collect::<String>());
+                    }
                     failures = 0;
                 }
                 Ok(UpdateCheck::Available(offer)) => {

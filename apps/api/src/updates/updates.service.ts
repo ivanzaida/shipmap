@@ -329,6 +329,7 @@ export class UpdatesService {
       downloadUrl: download.url,
       downloadUrlExpiresAt: download.expiresAt.toISOString(),
       currentReleaseRevoked,
+      notes: release.notes,
     };
   }
 }

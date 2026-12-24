@@ -20,7 +20,7 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "npm run test -w @shipmap/contracts && npm run test -w @shipmap/domain && npm run test -w @shipmap/database && npm run test -w @shipmap/api && npm run test -w @shipmap/worker",
+    "test": "npm run test -w @shipmap/contracts && npm run test -w @shipmap/domain && npm run test -w @shipmap/database && npm run test -w @shipmap/api && npm run test -w @shipmap/worker && npm run test -w @shipmap/web",
     "predev": "npm run build:packages",
     "dev": "concurrently -k -n api,worker,web -c blue,magenta,green \"npm run dev -w @shipmap/api\" \"npm run dev -w @shipmap/worker\" \"npm run dev -w @shipmap/web\"",
     "db:migrate": "npm run migration:run -w @shipmap/database",

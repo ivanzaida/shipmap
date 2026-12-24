@@ -227,7 +227,7 @@ export function Segmented<T extends string | number>({
   onChange,
   label,
 }: {
-  options: { value: T; label: string }[];
+  options: { value: T; label: string; disabled?: boolean }[];
   value: T;
   onChange: (value: T) => void;
   label: string;
@@ -248,10 +248,12 @@ export function Segmented<T extends string | number>({
             type="button"
             role="radio"
             aria-checked={selected}
+            disabled={option.disabled}
             onClick={() => onChange(option.value)}
             sx={{
               border: 0,
               cursor: 'pointer',
+              '&:disabled': { cursor: 'default', color: tokens.borderStrong },
               px: 1.75,
               py: '6px',
               lineHeight: '16px',

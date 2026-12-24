@@ -24,12 +24,16 @@ import {
 } from '@shipmap/contracts';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { Terminal } from 'lucide-react';
-import { useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { ApiRequestError, api } from '../api/client';
 import { MutationError, useApiMutation } from '../components/mutation';
 import { useToast } from '../components/toast';
 import { Field, Mono, PageBody, PageHeader, Panel, StatusBadge, type Tone } from '../components/ui';
+import { dropUnsaved, unsavedOf, type UnsavedNotes } from '../notes/unsaved';
 import { tokens } from '../theme';
+
+/** The editor in it is large, and most visits to this page do not need it. */
+const ReleaseNotesDialog = lazy(() => import('./ReleaseNotesDialog'));
 
 /** Plain-text marks until the design covers verification (ADR 0015). */
 const ARTIFACT_NOTE: Record<Artifact['status'], string> = {
@@ -69,7 +73,15 @@ function Code({ children }: { children: string }) {
   );
 }
 
-export function ReleasesPage({ app, canPublish }: { app: Application; canPublish: boolean }) {
+export function ReleasesPage({
+  app,
+  userId,
+  canPublish,
+}: {
+  app: Application;
+  userId: string | null;
+  canPublish: boolean;
+}) {
   const toast = useToast();
   const releases = useQuery({
     queryKey: ['releases', app.id],
@@ -104,6 +116,33 @@ export function ReleasesPage({ app, canPublish }: { app: Application; canPublish
       }
       return data.baseline?.releaseId === release.id ? [`${channel.slug} · baseline`] : [];
     });
+
+  const [showingNotes, setShowingNotes] = useState<{
+    release: Release;
+    unsaved?: UnsavedNotes;
+  } | null>(null);
+  // Text that was being written when the session ended or the page was
+  // reloaded opens by itself: nobody would look for it.
+  const loaded = releases.data?.items;
+  useEffect(() => {
+    if (!loaded || userId === null || !canPublish) return;
+    for (const unsaved of unsavedOf(userId, app.id)) {
+      const release = loaded.find((item) => item.id === unsaved.releaseId);
+      if (!release) continue;
+      if (release.notes === unsaved.notes) {
+        // It was saved after all; only the answer got lost.
+        dropUnsaved(release.id);
+        continue;
+      }
+      setShowingNotes((shown) => shown ?? { release, unsaved });
+      return;
+    }
+  }, [loaded, userId, app.id, canPublish]);
+  /** What the notes link does. Editing needs releases.write, which has the roles of publishing. */
+  const notesAction = (release: Release): string | null => {
+    if (canPublish && release.status === 'draft') return release.notes ? 'Edit' : 'Add';
+    return release.notes ? 'View' : null;
+  };
 
   const [revoking, setRevoking] = useState<Release | null>(null);
   const [reason, setReason] = useState('');
@@ -188,7 +227,8 @@ export function ReleasesPage({ app, canPublish }: { app: Application; canPublish
                   <TableCell sx={{ width: 170 }}>Version</TableCell>
                   <TableCell sx={{ width: 150 }}>Status</TableCell>
                   <TableCell>Artifacts</TableCell>
-                  <TableCell sx={{ width: 230 }}>Signed by</TableCell>
+                  <TableCell sx={{ width: 84 }}>Notes</TableCell>
+                  <TableCell sx={{ width: 150 }}>Signed by</TableCell>
                   <TableCell sx={{ width: 150 }}>Published</TableCell>
                   {canPublish && <TableCell sx={{ width: 120 }} />}
                 </TableRow>
@@ -197,7 +237,7 @@ export function ReleasesPage({ app, canPublish }: { app: Application; canPublish
                 {releases.isPending
                   ? [0, 1, 2].map((row) => (
                       <TableRow key={row} sx={{ height: 58 }}>
-                        <TableCell colSpan={canPublish ? 6 : 5}>
+                        <TableCell colSpan={canPublish ? 7 : 6}>
                           <Skeleton width="70%" />
                         </TableCell>
                       </TableRow>
@@ -209,6 +249,7 @@ export function ReleasesPage({ app, canPublish }: { app: Application; canPublish
                             ? [release.revokeReason]
                             : []
                           : whereOf(release);
+                      const action = notesAction(release);
                       return (
                         <TableRow key={release.id} sx={{ height: 58 }}>
                           <TableCell>
@@ -238,6 +279,20 @@ export function ReleasesPage({ app, canPublish }: { app: Application; canPublish
                                 )
                                 .join(' · ') || '—'}
                             </Mono>
+                          </TableCell>
+                          <TableCell>
+                            {action ? (
+                              <Button
+                                size="small"
+                                aria-label={`${action} notes of ${release.version}`}
+                                onClick={() => setShowingNotes({ release })}
+                                sx={{ mx: -1.25 }}
+                              >
+                                {action}
+                              </Button>
+                            ) : (
+                              <Mono color={tokens.textSecondary}>—</Mono>
+                            )}
                           </TableCell>
                           <TableCell>
                             <Mono color={tokens.textSecondary}>
@@ -286,6 +341,17 @@ export function ReleasesPage({ app, canPublish }: { app: Application; canPublish
           </Panel>
         )}
       </PageBody>
+
+      <Suspense fallback={null}>
+        {showingNotes && userId !== null && (
+          <ReleaseNotesDialog
+            {...showingNotes}
+            userId={userId}
+            canEdit={canPublish}
+            onClose={() => setShowingNotes(null)}
+          />
+        )}
+      </Suspense>
 
       <Dialog
         open={revoking !== null}

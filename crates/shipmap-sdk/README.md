@@ -77,6 +77,20 @@ does this for all three systems with background checks, and
 [`demo-app`](https://github.com/ivanzaida/shipmap/tree/main/examples/demo-app)
 is a whole app.
 
+## What changed
+
+`offer.notes()` is what you wrote about the release, for the app to show. Give
+Shipmap the text when the release is created; after publishing it is fixed:
+
+```sh
+shipmap release create --app <appId> --version 1.4.0 --notes-file CHANGES.md
+```
+
+It is Markdown by convention and comes as you wrote it. The signature covers
+the update but not the notes, so show them without HTML, scripts or remote
+images. It takes a Shipmap server that sends notes; without them the answer is
+`None`.
+
 ## Features
 
 | Feature               | Default | What                                                                                                                               |

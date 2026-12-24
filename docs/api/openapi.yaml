@@ -1195,6 +1195,7 @@ paths:
     patch:
       operationId: updateRelease
       summary: Edit draft notes (releases.write)
+      description: 409 release_not_draft once the release is published. With expectedNotesSha256, 409 notes_changed when other notes were saved since; details then has their notes and notesSha256, and nothing is overwritten.
       requestBody:
         required: true
         content:
@@ -2309,6 +2310,7 @@ components:
           downloadUrl,
           downloadUrlExpiresAt,
           currentReleaseRevoked,
+          notes,
         ]
       properties:
         status: { type: string, const: update_available }
@@ -2335,6 +2337,12 @@ components:
           }
         downloadUrlExpiresAt: { $ref: '#/components/schemas/Timestamp' }
         currentReleaseRevoked: { type: boolean }
+        notes:
+          {
+            type: string,
+            maxLength: 20000,
+            description: 'Release notes as the publisher wrote them (Markdown by convention), empty without any. Not covered by the manifest signature (ADR 0025).',
+          }
         head: { $ref: '#/components/schemas/HeadEnvelope' }
     UpdateCheckResponse:
       oneOf:
@@ -3043,6 +3051,7 @@ components:
           version,
           status,
           notes,
+          notesSha256,
           createdAt,
           publishedAt,
           revokedAt,
@@ -3056,6 +3065,12 @@ components:
         version: { type: string }
         status: { type: string, enum: [draft, published, revoked] }
         notes: { type: string }
+        notesSha256:
+          {
+            type: string,
+            pattern: '^[0-9a-f]{64}$',
+            description: SHA-256 of the notes (UTF-8); send it back as expectedNotesSha256.,
+          }
         createdAt: { $ref: '#/components/schemas/Timestamp' }
         publishedAt: { type: [string, 'null'], format: date-time }
         revokedAt: { type: [string, 'null'], format: date-time }
@@ -3074,12 +3089,24 @@ components:
             maxLength: 128,
             description: Strict SemVer 2.0.0 without a v prefix.,
           }
-        notes: { type: string, maxLength: 20000, default: '' }
+        notes:
+          {
+            type: string,
+            maxLength: 20000,
+            default: '',
+            description: 'What changed; sent to every installation that is offered the release (ADR 0025). Fixed once the release is published.',
+          }
     UpdateReleaseRequest:
       type: object
       required: [notes]
       properties:
         notes: { type: string, maxLength: 20000 }
+        expectedNotesSha256:
+          {
+            type: string,
+            pattern: '^[0-9a-f]{64}$',
+            description: notesSha256 of the notes the edit started from. Without it the last one to save wins.,
+          }
     PrepareArtifactUploadRequest:
       type: object
       required: [platform, arch, packageType, size, sha256]

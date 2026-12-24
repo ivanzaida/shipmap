@@ -45,6 +45,12 @@ A complete single-host example (images, Compose file, Caddy with TLS) is in
    active account; needs `DATABASE_URL`; idempotent; audited as a system
    action). Further administrators are best granted by an existing one with
    `PUT /v1/admin/users/:userId/instance-admin`.
+7. Upgrading from 0.1.2 or earlier: from then on every installation that is
+   offered a release gets its notes (ADR 0025), also those written before the
+   upgrade. The notes of a published release cannot be changed. Look through
+   them first (`GET /v1/applications/:appId/releases`). If they say something
+   internal, publish a newer release and complete its rollout in the same
+   channels before you upgrade, so that the old one is no longer offered.
 
 Production requirements: TLS in front of the API and dashboard, `TRUST_PROXY`
 set to the proxy in front of the API so it sees real client IPs (rate limits

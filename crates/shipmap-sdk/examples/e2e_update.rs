@@ -120,6 +120,7 @@ fn run() -> Result<serde_json::Value, String> {
         }));
     };
     let version = offer.version().to_string();
+    let notes = offer.notes().map(str::to_owned);
     let downloads = data_dir.join("downloads");
     std::fs::create_dir_all(&downloads).map_err(|e| e.to_string())?;
     let artifact = match client.download(&offer, &downloads) {
@@ -142,6 +143,7 @@ fn run() -> Result<serde_json::Value, String> {
     Ok(json!({
         "result": "installed",
         "version": version,
+        "notes": notes,
         "attemptId": attempt,
         "freshness": freshness,
         "launch": launch

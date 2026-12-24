@@ -49,7 +49,9 @@ pub enum LaunchReport {
 /// application, version and target were checked against pinned trust.
 #[derive(Debug, Clone)]
 pub struct UpdateOffer {
-    verified: VerifiedOffer,
+    /// Boxed to keep `UpdateCheck` small.
+    verified: Box<VerifiedOffer>,
+    notes: Option<Box<str>>,
     rollout_id: Option<String>,
     current_release_revoked: bool,
     failed_installs: u32,
@@ -64,6 +66,17 @@ impl UpdateOffer {
     }
     pub fn rollout_id(&self) -> Option<&str> {
         self.rollout_id.as_deref()
+    }
+    /// What changed in this release, as its publisher wrote it, for the
+    /// application to show. Markdown by convention; `None` when there are no
+    /// notes or the server is too old to send them.
+    ///
+    /// The manifest signature does not cover the notes, so a compromised
+    /// server can change them, unlike the update itself. Show them as text or
+    /// as Markdown without HTML, scripts or remote images, and decide nothing
+    /// by them.
+    pub fn notes(&self) -> Option<&str> {
+        self.notes.as_deref()
     }
     /// The running release was revoked; this offer is its recovery.
     pub fn current_release_revoked(&self) -> bool {
@@ -117,6 +130,8 @@ struct OfferBody {
     signature: String,
     key_id: String,
     current_release_revoked: bool,
+    #[serde(default)]
+    notes: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -777,7 +792,11 @@ impl ShipmapClient {
             },
         )?;
         Ok(UpdateOffer {
-            verified,
+            verified: Box::new(verified),
+            notes: offer
+                .notes
+                .filter(|notes| !notes.trim().is_empty())
+                .map(String::into_boxed_str),
             rollout_id: offer.rollout_id,
             current_release_revoked: offer.current_release_revoked,
             failed_installs: u32::try_from(failed_installs).unwrap_or(u32::MAX),

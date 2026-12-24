@@ -98,9 +98,9 @@ describeIntegration('M3 client protocol and manual rollouts (HTTP + PostgreSQL +
   }
 
   /** Creates, uploads, finalizes, signs and publishes a Windows MSI release. */
-  async function publish(version: string, application = appId): Promise<string> {
+  async function publish(version: string, application = appId, notes = ''): Promise<string> {
     const releaseId = (
-      (await ci().post(`/v1/applications/${application}/releases`, { version }).expect(201))
+      (await ci().post(`/v1/applications/${application}/releases`, { version, notes }).expect(201))
         .body as { id: string }
     ).id;
     const bytes = Buffer.from(`installer ${version} `.repeat(40), 'utf8');
@@ -417,7 +417,8 @@ describeIntegration('M3 client protocol and manual rollouts (HTTP + PostgreSQL +
     });
 
     it('makes a release the baseline at 100% and serves signed, downloadable offers', async () => {
-      v100 = await publish('1.0.0');
+      const notes = '## New\n\n- <b>Faster</b> start\n- Темна тема';
+      v100 = await publish('1.0.0', appId, notes);
       const rollout = await startRollout(stable, v100, 10000);
       expect(rollout.status).toBe('completed');
       expect(await baselineOf(stable)).toBe('1.0.0');
@@ -430,6 +431,8 @@ describeIntegration('M3 client protocol and manual rollouts (HTTP + PostgreSQL +
         version: '1.0.0',
         keyId,
         currentReleaseRevoked: false,
+        // Exactly as the publisher wrote them.
+        notes,
       });
       // The client verifies the manifest with its pinned key and the artifact digest.
       const signature = decodeSignature(offer.signature ?? '');
