@@ -1,6 +1,6 @@
 # Implementation status
 
-Last updated: 2026-12-23
+Last updated: 2026-12-24
 
 ## Current milestone
 
@@ -10,6 +10,62 @@ are implemented.**
 Everything passes against real PostgreSQL and RustFS; the automatic rollout
 path was additionally exercised end to end with the real worker and checked
 in a browser. Remaining gaps are listed under "Not verified / known gaps".
+
+## After v0.1.2: seven SDK fixes (ADR 0010)
+
+The public API of 0.1 is unchanged apart from one added method.
+
+- **Damaged state:** a state file that cannot be parsed made `initialize` fail
+  on every launch. It is now set aside as `shipmap-state.corrupt.json` (one
+  copy) and the client starts clean, with the running version as the floor. A
+  file that cannot be read stays an error. The state is replaced with one
+  rename on Windows too; 0.1.2 removed the file first, so it could vanish.
+  Windows under load can still report the file missing for an instant, so it is
+  looked for three times before the client counts as a new installation.
+- **Changed target:** the SDK records the target it registered with and
+  registers again when the build has another one. The old registration stays
+  until the server accepts the new one, and a 429 defers it as usual. State
+  written by 0.1.2 has no target: the next update check names it once, and only
+  a server that answers "registered with another target" causes a registration.
+  A build that no longer has the enrollment token gets an error instead of
+  leaving its private channel.
+- **Local trouble:** a full disk or a missing download folder is no longer
+  reported as `update.verification.failed`, which could pause a rollout for
+  everyone. The next download continues the same attempt.
+- **Failed installs:** `UpdateOffer::failed_installs()` says how many installs
+  of the offered release failed here. The example stops closing the app for a
+  release after two.
+- **Unrecorded install:** when `begin_install` could not save the state, the
+  attempt stayed in memory and was later reported as a failed install that
+  never started. It is now recorded only when it was saved.
+- **Reports sent twice at once:** two threads sending the same reports could
+  drop one queued in between. Only what was sent is removed now.
+- **Late 401:** a rejection of an old credential no longer drops a registration
+  another thread made since.
+
+**Verified on Windows:** 28 new tests. 21 were seen failing without the fix, at
+least one for each bug. An independent review found six defects in the first
+version of the fixes, all reproduced by tests and fixed. With a throwaway
+PostgreSQL and RustFS and the real API, state written by the published 0.1.2
+kept its registration under the same target and registered again once under
+another one (checked before the review fixes); 0.1.2 itself got `SizeMismatch`
+there. The M4 and M21 end-to-end suites pass with the final code. Rust: 138
+tests, 76 in the SDK with `os-credential-store`.
+
+**Not verified:** macOS and Linux, a disk that is really full, a real
+installer prompt that is declined, and registering again with a real
+enrollment token or in a channel an administrator chose. The Rust jobs of CI
+run only on Linux, where the test for the vanishing state file passes even with
+the bug.
+
+**Known limits:** registering again gives a new installation ID and rollout
+cohort, and the old record counts as active until it ages out. An installation
+an administrator moved, or one 0.1.2 enrolled with a token the build no longer
+has, lands in the channel the build names or the default one. One that this
+version enrolled with a token stays where it is and gets
+`SdkError::InvalidConfig` instead of updates until a build has a token. With a
+token that is used up or expired it gets no updates either. Two builds with
+different targets need a data directory each.
 
 ## After v0.1.2: license (ADR 0024)
 

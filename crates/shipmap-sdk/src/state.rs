@@ -222,12 +222,22 @@ pub fn state_path(data_dir: &Path) -> PathBuf {
 }
 
 /// The bytes of the state file; `None` when there is none.
+///
+/// The file is replaced atomically, yet Windows under load can report it
+/// missing to someone who opens it at that instant. Taken for a new
+/// installation, that would register one more, so it is looked for again.
 fn read(data_dir: &Path) -> Result<Option<Vec<u8>>, SdkError> {
-    match fs::read(state_path(data_dir)) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(SdkError::State(error.to_string())),
+    let path = state_path(data_dir);
+    for _ in 0..3 {
+        match fs::read(&path) {
+            Ok(bytes) => return Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                std::thread::yield_now();
+            }
+            Err(error) => return Err(SdkError::State(error.to_string())),
+        }
     }
+    Ok(None)
 }
 
 /// Reads the state. Only reads: a file that cannot be parsed is an error

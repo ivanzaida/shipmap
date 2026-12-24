@@ -116,7 +116,10 @@ accepts:
 
 The file is replaced with one rename on every system. The SDK up to 0.1.2
 removed it first on Windows, so a reader could find no state, and a crash in
-between lost it. `rename` replaces an existing file on Windows too.
+between lost it. `rename` replaces an existing file on Windows too. Under
+heavy load Windows may still tell a reader for an instant that the file is
+missing (once in some 760,000 reads), so a missing file is looked for three
+times before it counts as a new installation.
 
 ### Registered target (2026-12-23)
 
