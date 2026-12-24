@@ -11,7 +11,9 @@ Everything passes against real PostgreSQL and RustFS; the automatic rollout
 path was additionally exercised end to end with the real worker and checked
 in a browser. Remaining gaps are listed under "Not verified / known gaps".
 
-## After v0.1.2: release notes in the application (ADR 0025)
+## Release v0.1.3 (2026-12-24): release notes, SDK fixes, license
+
+### Release notes in the application (ADR 0025)
 
 - An update offer carries the notes of the offered release, and
   `UpdateOffer::notes()` gives them to the application, which shows them as it
@@ -52,7 +54,7 @@ application that renders the notes.
 **Known limits:** a script that edits notes without `expectedNotesSha256` still
 overwrites what others saved. Unsaved text is lost when the tab is closed.
 
-## After v0.1.2: seven SDK fixes (ADR 0010)
+### Seven SDK fixes (ADR 0010)
 
 The public API of 0.1 is unchanged apart from one added method.
 
@@ -108,14 +110,14 @@ version enrolled with a token stays where it is and gets
 token that is used up or expired it gets no updates either. Two builds with
 different targets need a data directory each.
 
-## After v0.1.2: license (ADR 0024)
+### License (ADR 0024)
 
 - The server, worker, dashboard, CLI and deployment files are under
   AGPL-3.0-only (`LICENSE`); `shipmap-sdk` and `shipmap-updater` stay under
   MIT, and `examples/demo-app` is now under it too. Before this, nobody else was allowed to run the public images.
 - Both images now carry the license text and name it in
   `org.opencontainers.image.licenses`; the web image used to name only
-  Caddy's. The first images with it are those of the next release.
+  Caddy's. The v0.1.3 images are the first with it.
 
 ## Release v0.1.2 (2026-12-23): SDK on crates.io, first deployment, demo app
 
