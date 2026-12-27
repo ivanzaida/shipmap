@@ -174,14 +174,24 @@ jobs:
       - name: Updater tests on Windows
         run: cargo test -p shipmap-updater
       - name: Build the Windows Installer suite
-        run: cargo test -p shipmap-sdk --test windows_msi --no-run
+        shell: pwsh
+        run: |
+          # Where cargo puts the test executable differs between versions, so
+          # ask cargo for it.
+          $json = cargo test -p shipmap-sdk --test windows_msi --no-run --message-format=json
+          $exe = $json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
+            $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'windows_msi' -and $_.executable
+          } | Select-Object -Last 1
+          if (-not $exe) { throw 'cargo did not report the windows_msi executable' }
+          $exe.executable | Set-Content -Path (Join-Path $env:RUNNER_TEMP 'windows-msi-exe.txt') -Encoding utf8
       - name: Run against the real Windows Installer without an administrator
         shell: pwsh
         run: |
-          $exe = Get-ChildItem target\debug\deps\windows_msi-*.exe | Sort-Object LastWriteTime | Select-Object -Last 1
+          $exe = (Get-Content -Raw (Join-Path $env:RUNNER_TEMP 'windows-msi-exe.txt')).Trim()
+          if (-not (Test-Path -LiteralPath $exe)) { throw "the test executable is missing: $exe" }
           $dir = Join-Path $env:RUNNER_TEMP 'shipmap-msi'
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          Copy-Item $exe.FullName (Join-Path $dir 'windows_msi.exe') -Force
+          Copy-Item -LiteralPath $exe (Join-Path $dir 'windows_msi.exe') -Force
           $out = Join-Path $env:RUNNER_TEMP 'windows-msi.out'
           $code = Join-Path $env:RUNNER_TEMP 'windows-msi.exit'
           $wrapper = Join-Path $env:RUNNER_TEMP 'run-windows-msi.cmd'
