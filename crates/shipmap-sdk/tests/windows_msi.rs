@@ -498,11 +498,22 @@ fn install_through(
     assert_eq!(
         installer_exit_code(&log),
         Some(0),
-        "{}: msiexec did not end with success (3010 would mean a restart is required)",
-        product.name
+        "{}: msiexec did not end with success (3010 would mean a restart is required); log tail:\n{}",
+        product.name,
+        log_tail(&log, 1500)
     );
     wait_until_installed(product, version);
     (used, log)
+}
+
+/// The last `chars` characters of `text`, for failure messages.
+fn log_tail(text: &str, chars: usize) -> String {
+    let tail: Vec<char> = {
+        let mut tail: Vec<char> = text.chars().rev().take(chars).collect();
+        tail.reverse();
+        tail
+    };
+    tail.into_iter().collect()
 }
 
 /// Escapes text for use in a double-quoted XML attribute value.
