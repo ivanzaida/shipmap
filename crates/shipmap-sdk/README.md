@@ -20,7 +20,7 @@ You need a Shipmap server and a published release:
 
 ```toml
 [dependencies]
-shipmap-sdk = "0.1"
+shipmap-sdk = "0.2"
 semver = "1"
 ```
 
@@ -88,15 +88,16 @@ a quiet install) is in the
 
 ## What changed
 
-`offer.notes()` is what you wrote about the release, for the app to show. Give
-Shipmap the text when the release is created; after publishing it is fixed:
+Version 0.2 brings `msiexec` started by its absolute path in the system
+directory, without ever restarting Windows, and
+`WindowsMsiAdapter::install_waiting_for` to wait for the application's
+background processes before the installer starts. `InstallError` gained the
+variants `WaitForOwnProcess` and `ProcessesRunning` for it; exhaustive matches
+on it need a wildcard now.
 
-```sh
-shipmap release create --app <appId> --version 1.4.0 --notes-file CHANGES.md
-```
-
-It is Markdown by convention and comes as you wrote it. The signature covers
-the update but not the notes, so show them without HTML, scripts or remote
+Still current from 0.1: `offer.notes()` carries the release notes you wrote.
+Give Shipmap the text when the release is created; after publishing it is
+fixed. They are not signed, so show them without HTML, scripts or remote
 images. It takes a Shipmap server that sends notes; without them the answer is
 `None`.
 

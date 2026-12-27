@@ -11,7 +11,9 @@ Everything passes against real PostgreSQL and RustFS; the automatic rollout
 path was additionally exercised end to end with the real worker and checked
 in a browser. Remaining gaps are listed under "Not verified / known gaps".
 
-## Completed after v0.1.3: Windows MSI path against the real Windows Installer (issue #1)
+## Release v0.2.0 (2026-12-27): Windows updates through MSI
+
+### Windows MSI path against the real Windows Installer (issue #1)
 
 - **Adapter (ADR 0010):** `msiexec.exe` is started by absolute path from
   `%SystemRoot%\System32` (the root is used only when it is an absolute local
