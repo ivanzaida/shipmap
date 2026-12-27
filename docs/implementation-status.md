@@ -92,20 +92,21 @@ returning N` line (parser fixtures for 0, 3010, 1603, server-only and
   - products and holders are removed by guards also when an assertion fails;
     cleanup paths do not panic (a panic while unwinding would abort the test)
     and refuse a relative or missing `%LOCALAPPDATA%`.
-- **CI:** new `Windows MSI` job on `windows-latest` (WiX 5 through the dotnet
-  tool; `cargo test -p shipmap-updater` runs the Windows-only updater tests;
-  the suite is launched through a scheduled task with `/rl LIMITED` and `/it`,
-  so it runs in this user's session with a limited token and no administrator
-  rights; the task result and the wrapper's exit code (written atomically) are
-  checked, 20-minute job timeout; the suite refuses a token whose
-  Administrators group is enabled). The integration suite's executable is
-  located through cargo's JSON messages (newer cargo no longer puts it in
-  `target/debug/deps`). The first tagged run failed on Ubuntu clippy (an
-  unused constant off Windows) and on the Windows job's executable path; the
-  second, after those fixes, on the Windows job because `runas /trustlevel`
-  gives a restricted token under which `msiexec` returns 1625; both were
-  fixed and the tag `v0.2.0` was moved to the fixes, as nothing had been
-  published yet. `Images` waits for it.
+- **CI:** new `Windows MSI` job on `windows-latest` (WiX 5 installed
+  machine-wide into `%ProgramData%`; `cargo test -p shipmap-updater` runs the
+  Windows-only updater tests; the suite runs as a temporary standard local
+  account without administrator rights, which is removed again; the wrapper's
+  exit code (written atomically) is checked, 20-minute job timeout; the suite
+  refuses a token whose Administrators group is enabled). The integration
+  suite's executable is located through cargo's JSON messages (newer cargo no
+  longer puts it in `target/debug/deps`). The tagged runs found three things
+  about the hosted runner, fixed the same day; the tag `v0.2.0` was moved to
+  the fixes as nothing had been published yet: an unused constant off Windows
+  failed Ubuntu clippy; the executable was looked for in the wrong directory;
+  and de-elevating the administrator's own token does not work there
+  (`runas /trustlevel` gives a restricted token under which `msiexec` returns
+  1625, and the runner has UAC off, so a scheduled task with `/rl LIMITED`
+  still gets the administrator's token). `Images` waits for it.
 - **Review fixes:** four independent read-only reviews (Codex on
   gpt-6.3-astra) found the residual Restart Manager risk, the unchecked and
   unbounded `tasklist` lookup, the lock test that could pass without proving

@@ -160,9 +160,9 @@ jobs:
     # WiX builds per-user MSI packages, the SDK updates an installation
     # through them and reports the outcome on the next launch, also with a
     # program holding a file open. Runs without an administrator
-    # (a scheduled task with /rl LIMITED and /it: a limited token in this
-    # user's session); the suite refuses a token whose Administrators group
-    # is enabled.
+    # (the suite runs as a temporary standard local user; the hosted runner
+    # has UAC off, so a limited token of the admin user would not do). The
+    # suite refuses a token whose Administrators group is enabled.
     name: Windows MSI
     runs-on: windows-latest
     timeout-minutes: 20
@@ -171,7 +171,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install WiX 5
-        run: dotnet tool install --global wix --version 5.0.2
+        shell: pwsh
+        run: |
+          # Machine-wide, so that the standard test user can run wix.exe.
+          $wixDir = Join-Path $env:ProgramData 'shipmap-wix'
+          dotnet tool install --tool-path $wixDir wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { throw "installing WiX failed with $LASTEXITCODE" }
       # The Windows-only updater tests (the wait helper, the MSI command).
       - name: Updater tests on Windows
         run: cargo test -p shipmap-updater
@@ -191,40 +196,42 @@ jobs:
         run: |
           $exe = (Get-Content -Raw (Join-Path $env:RUNNER_TEMP 'windows-msi-exe.txt')).Trim()
           if (-not (Test-Path -LiteralPath $exe)) { throw "the test executable is missing: $exe" }
-          $dir = Join-Path $env:RUNNER_TEMP 'shipmap-msi'
+          # A directory every local user can reach.
+          $dir = Join-Path $env:PUBLIC 'shipmap-msi'
+          Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           Copy-Item -LiteralPath $exe (Join-Path $dir 'windows_msi.exe') -Force
-          $out = Join-Path $env:RUNNER_TEMP 'windows-msi.out'
-          $code = Join-Path $env:RUNNER_TEMP 'windows-msi.exit'
-          $wrapper = Join-Path $env:RUNNER_TEMP 'run-windows-msi.cmd'
+          $out = Join-Path $dir 'windows-msi.out'
+          $code = Join-Path $dir 'windows-msi.exit'
+          $wrapper = Join-Path $dir 'run-windows-msi.cmd'
           @"
           @echo off
           set "TEST_WINDOWS_MSI=1"
-          set "PATH=%USERPROFILE%\.dotnet\tools;%PATH%"
+          set "PATH=%ProgramData%\shipmap-wix;%PATH%"
+          if not defined LOCALAPPDATA set "LOCALAPPDATA=%USERPROFILE%\AppData\Local"
+          if not defined TEMP set "TEMP=%LOCALAPPDATA%\Temp"
+          if not defined TMP set "TMP=%TEMP%"
+          if not exist "%TEMP%" mkdir "%TEMP%"
           "$dir\windows_msi.exe" --test-threads=1 > "$out" 2>&1
           echo %errorlevel% > "$code.tmp"
           move /Y "$code.tmp" "$code" > nul
           "@ | Set-Content -Path $wrapper -Encoding ASCII
-          Remove-Item -LiteralPath $code, "${code}.tmp", $out -ErrorAction SilentlyContinue
-          # A scheduled task with a limited token runs the wrapper in this
-          # user's session. runas /trustlevel gives a restricted token under
-          # which msiexec refuses to install (1625).
-          $task = 'ShipmapWindowsMsiTests'
-          schtasks /create /tn $task /tr "`"$wrapper`"" /sc once /st 23:59 /rl LIMITED /it /f | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "schtasks /create failed with $LASTEXITCODE" }
-          schtasks /run /tn $task | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "schtasks /run failed with $LASTEXITCODE" }
-          $deadline = (Get-Date).AddMinutes(15)
-          while (-not (Test-Path $code)) {
-            if ((Get-Date) -gt $deadline) {
-              schtasks /delete /tn $task /f | Out-Null
-              throw 'the Windows MSI suite did not finish within 15 minutes'
-            }
-            Start-Sleep -Seconds 2
+          $userName = 'shipmapmsi'
+          $password = 'Shipmap-' + [guid]::NewGuid().ToString('N') + '!aA1'
+          $secure = ConvertTo-SecureString $password -AsPlainText -Force
+          $cred = New-Object System.Management.Automation.PSCredential($userName, $secure)
+          $failed = $false
+          try {
+            # No administrator rights: the new account is a plain user.
+            New-LocalUser -Name $userName -Password $secure -AccountNeverExpires -PasswordNeverExpires -UserMayNotChangePassword -Description 'Shipmap Windows MSI test' | Out-Null
+            Start-Process -FilePath $env:ComSpec -ArgumentList '/c', "`"$wrapper`"" -Credential $cred -LoadUserProfile -Wait | Out-Null
+            if (-not (Test-Path -LiteralPath $code)) { throw 'the Windows MSI suite wrote no exit code' }
+            Get-Content $out
+            if ((Get-Content $code | Out-String).Trim() -ne '0') { $failed = $true }
+          } finally {
+            Remove-LocalUser -Name $userName -ErrorAction SilentlyContinue
           }
-          schtasks /delete /tn $task /f | Out-Null
-          Get-Content $out
-          if ((Get-Content $code | Out-String).Trim() -ne '0') { exit 1 }
+          if ($failed) { exit 1 }
 
   compose:
     name: Compose config

@@ -104,10 +104,12 @@ fn run_powershell(script: &str, envs: &[(&str, String)]) -> String {
 
 /// The tests must run without administrator rights: the token's
 /// Administrators group (`S-1-5-32-544`) must be absent or marked "deny
-/// only". A standard user has such a token, and so does this user's session
-/// started through a scheduled task with `/rl LIMITED` and `/it` (what the
-/// Windows CI job does; `runas /trustlevel` is not enough, `msiexec` returns
-/// 1625 under its restricted token).
+/// only". A standard user has such a token, and so does this user's token
+/// after UAC split it. The Windows CI job runs the suite as a temporary
+/// standard local account; `runas /trustlevel` does not work for this
+/// (`msiexec` returns 1625 under its restricted token), and on a runner with
+/// UAC off a scheduled task with `/rl LIMITED` still gets the administrator's
+/// token.
 fn assert_without_administrator() {
     let groups = Command::new(system32().join("whoami.exe"))
         .args(["/groups", "/fo", "csv", "/nh"])
