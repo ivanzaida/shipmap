@@ -177,14 +177,6 @@ jobs:
           $wixDir = Join-Path $env:ProgramData 'shipmap-wix'
           dotnet tool install --tool-path $wixDir wix --version 5.0.2
           if ($LASTEXITCODE -ne 0) { throw "installing WiX failed with $LASTEXITCODE" }
-      - name: Debug runner MSI policy
-        shell: pwsh
-        run: |
-          reg query "HKLM\SOFTWARE\Policies\Microsoft\Windows\Installer" /s 2>&1
-          reg query "HKCU\SOFTWARE\Policies\Microsoft\Windows\Installer" /s 2>&1
-          reg query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v EnableLUA 2>&1
-          reg query "HKLM\SOFTWARE\Policies\Microsoft\Windows\Safer\CodeIdentifiers" /s 2>&1 | Select-Object -First 20
-          Get-Service msiserver | Format-List Name, Status, StartType
       # The Windows-only updater tests (the wait helper, the MSI command).
       - name: Updater tests on Windows
         run: cargo test -p shipmap-updater
@@ -233,6 +225,14 @@ jobs:
           $password = 'Shipmap-' + [guid]::NewGuid().ToString('N') + '!aA1'
           $secure = ConvertTo-SecureString $password -AsPlainText -Force
           $cred = New-Object System.Management.Automation.PSCredential($userName, $secure)
+          # The hosted runner is Windows Server, where an absent DisableMSI
+          # policy counts as 1: Windows Installer then refuses installations
+          # by users without administrator rights. Set it to 0 for this job, as
+          # on a client Windows, so the standard user may install per-user
+          # packages.
+          $policyKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Installer'
+          New-Item -Path $policyKey -Force | Out-Null
+          New-ItemProperty -Path $policyKey -Name DisableMSI -PropertyType DWord -Value 0 -Force | Out-Null
           $failed = $false
           try {
             # No administrator rights: the new account is a plain user.

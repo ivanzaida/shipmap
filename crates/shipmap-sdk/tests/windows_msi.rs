@@ -500,7 +500,7 @@ fn install_through(
         Some(0),
         "{}: msiexec did not end with success (3010 would mean a restart is required); log tail:\n{}",
         product.name,
-        log_tail(&log, 30000)
+        log_tail(&log, 1500)
     );
     wait_until_installed(product, version);
     (used, log)
