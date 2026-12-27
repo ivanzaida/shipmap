@@ -204,19 +204,24 @@ jobs:
           $out = Join-Path $dir 'windows-msi.out'
           $code = Join-Path $dir 'windows-msi.exit'
           $wrapper = Join-Path $dir 'run-windows-msi.cmd'
+          $userName = 'shipmapmsi'
           @"
           @echo off
           set "TEST_WINDOWS_MSI=1"
           set "PATH=%ProgramData%\shipmap-wix;%PATH%"
-          if not defined LOCALAPPDATA set "LOCALAPPDATA=%USERPROFILE%\AppData\Local"
-          if not defined TEMP set "TEMP=%LOCALAPPDATA%\Temp"
-          if not defined TMP set "TMP=%TEMP%"
+          set "USERPROFILE=C:\Users\$userName"
+          set "HOMEDRIVE=C:"
+          set "HOMEPATH=\Users\$userName"
+          set "LOCALAPPDATA=%USERPROFILE%\AppData\Local"
+          set "APPDATA=%USERPROFILE%\AppData\Roaming"
+          set "TEMP=%LOCALAPPDATA%\Temp"
+          set "TMP=%TEMP%"
           if not exist "%TEMP%" mkdir "%TEMP%"
+          cd /d "%TEMP%"
           "$dir\windows_msi.exe" --test-threads=1 > "$out" 2>&1
           echo %errorlevel% > "$code.tmp"
           move /Y "$code.tmp" "$code" > nul
           "@ | Set-Content -Path $wrapper -Encoding ASCII
-          $userName = 'shipmapmsi'
           $password = 'Shipmap-' + [guid]::NewGuid().ToString('N') + '!aA1'
           $secure = ConvertTo-SecureString $password -AsPlainText -Force
           $cred = New-Object System.Management.Automation.PSCredential($userName, $secure)
