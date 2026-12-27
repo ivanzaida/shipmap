@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 /// How often the running processes are looked up while waiting.
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 /// How often a running lookup is checked for its result.
+#[cfg(windows)]
 const LOOKUP_STEP: Duration = Duration::from_millis(10);
 
 /// Waits until none of `pids` is running, for at most `timeout`.
