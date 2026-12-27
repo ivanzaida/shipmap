@@ -288,7 +288,7 @@ a validated `SystemRoot` (`adapter.rs`), a portable expectation in
 with a ready/release handshake and an expiry record, a fresh log path per
 installation with the client's (`MSI (c)`) exit code parsed from it (only 0
 accepted; 3010 is a failure), non-panicking cleanup guards for products and
-children, `runas` and exit-code checks with a job timeout plus
+children, a limited-token task launch and exit-code checks with a job timeout plus
 `cargo test -p shipmap-updater` on Windows, the test cleanup refusing a
 relative or missing `%LOCALAPPDATA%` and storing the validated directory,
 the deadline checked again after filtering (with the lookup sleep capped by

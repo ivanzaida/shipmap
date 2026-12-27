@@ -104,9 +104,10 @@ fn run_powershell(script: &str, envs: &[(&str, String)]) -> String {
 
 /// The tests must run without administrator rights: the token's
 /// Administrators group (`S-1-5-32-544`) must be absent or marked "deny
-/// only". `runas /trustlevel:0x20000` gives such a restricted Basic User
-/// token; on an elevated CI runner its integrity label stays high, which
-/// grants nothing without the administrator group.
+/// only". A standard user has such a token, and so does this user's session
+/// started through a scheduled task with `/rl LIMITED` and `/it` (what the
+/// Windows CI job does; `runas /trustlevel` is not enough, `msiexec` returns
+/// 1625 under its restricted token).
 fn assert_without_administrator() {
     let groups = Command::new(system32().join("whoami.exe"))
         .args(["/groups", "/fo", "csv", "/nh"])

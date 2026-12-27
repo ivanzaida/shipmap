@@ -160,8 +160,9 @@ jobs:
     # WiX builds per-user MSI packages, the SDK updates an installation
     # through them and reports the outcome on the next launch, also with a
     # program holding a file open. Runs without an administrator
-    # (runas /trustlevel:0x20000, a restricted Basic User token); the suite
-    # refuses a token whose Administrators group is enabled.
+    # (a scheduled task with /rl LIMITED and /it: a limited token in this
+    # user's session); the suite refuses a token whose Administrators group
+    # is enabled.
     name: Windows MSI
     runs-on: windows-latest
     timeout-minutes: 20
@@ -205,14 +206,23 @@ jobs:
           move /Y "$code.tmp" "$code" > nul
           "@ | Set-Content -Path $wrapper -Encoding ASCII
           Remove-Item -LiteralPath $code, "${code}.tmp", $out -ErrorAction SilentlyContinue
-          # runas returns at once; the wrapper writes the exit code when done.
-          runas /trustlevel:0x20000 "cmd.exe /c `"$wrapper`""
-          if ($LASTEXITCODE -ne 0) { throw "runas failed with $LASTEXITCODE" }
+          # A scheduled task with a limited token runs the wrapper in this
+          # user's session. runas /trustlevel gives a restricted token under
+          # which msiexec refuses to install (1625).
+          $task = 'ShipmapWindowsMsiTests'
+          schtasks /create /tn $task /tr "`"$wrapper`"" /sc once /st 23:59 /rl LIMITED /it /f | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "schtasks /create failed with $LASTEXITCODE" }
+          schtasks /run /tn $task | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "schtasks /run failed with $LASTEXITCODE" }
           $deadline = (Get-Date).AddMinutes(15)
           while (-not (Test-Path $code)) {
-            if ((Get-Date) -gt $deadline) { throw 'the Windows MSI suite did not finish within 15 minutes' }
+            if ((Get-Date) -gt $deadline) {
+              schtasks /delete /tn $task /f | Out-Null
+              throw 'the Windows MSI suite did not finish within 15 minutes'
+            }
             Start-Sleep -Seconds 2
           }
+          schtasks /delete /tn $task /f | Out-Null
           Get-Content $out
           if ((Get-Content $code | Out-String).Trim() -ne '0') { exit 1 }
 

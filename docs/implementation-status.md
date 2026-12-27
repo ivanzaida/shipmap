@@ -94,14 +94,18 @@ returning N` line (parser fixtures for 0, 3010, 1603, server-only and
     and refuse a relative or missing `%LOCALAPPDATA%`.
 - **CI:** new `Windows MSI` job on `windows-latest` (WiX 5 through the dotnet
   tool; `cargo test -p shipmap-updater` runs the Windows-only updater tests;
-  the suite is launched via `runas /trustlevel:0x20000` so it runs without an
-  administrator, the `runas` result and the wrapper's exit code (written
-  atomically) are checked, 20-minute job timeout; the suite refuses a token
-  whose Administrators group is enabled, while a restricted Basic User token
-  of the elevated runner keeps its high integrity label and passes). The
-  Windows job also runs the Windows-only updater tests, and the integration
-  suite's executable is located through cargo's JSON messages (newer cargo no
-  longer puts it in `target/debug/deps`). `Images` waits for it.
+  the suite is launched through a scheduled task with `/rl LIMITED` and `/it`,
+  so it runs in this user's session with a limited token and no administrator
+  rights; the task result and the wrapper's exit code (written atomically) are
+  checked, 20-minute job timeout; the suite refuses a token whose
+  Administrators group is enabled). The integration suite's executable is
+  located through cargo's JSON messages (newer cargo no longer puts it in
+  `target/debug/deps`). The first tagged run failed on Ubuntu clippy (an
+  unused constant off Windows) and on the Windows job's executable path; the
+  second, after those fixes, on the Windows job because `runas /trustlevel`
+  gives a restricted token under which `msiexec` returns 1625; both were
+  fixed and the tag `v0.2.0` was moved to the fixes, as nothing had been
+  published yet. `Images` waits for it.
 - **Review fixes:** four independent read-only reviews (Codex on
   gpt-6.3-astra) found the residual Restart Manager risk, the unchecked and
   unbounded `tasklist` lookup, the lock test that could pass without proving
