@@ -23,6 +23,7 @@ import {
   type SelectionResult,
 } from '@shipmap/domain';
 import type { DataSource, EntityManager } from 'typeorm';
+import { boundHistory, selectHistory, type HistoryEntry } from './history';
 import type { ClientCaller } from '../auth/current.decorator';
 import { headEnvelope, headForSelection } from '../heads/channel-heads.service';
 import { ApiError } from '../common/api-error';
@@ -32,6 +33,7 @@ import { API_CONFIG, CLOCK, DATA_SOURCE, type Clock } from '../providers';
 import { ARTIFACT_STORAGE, type ArtifactStorage } from '../storage/artifact-storage';
 
 interface OfferContent {
+  history: HistoryEntry[];
   release: ReleaseEntity;
   artifact: ArtifactEntity;
   key: SigningKeyEntity;
@@ -66,7 +68,7 @@ export class UpdatesService {
       throw ApiError.validation([{ path: 'currentVersion', message: 'must be strict SemVer' }]);
     }
     const installation = await this.recordCheckIn(caller, input);
-    const { result, content, head } = await this.decide(installation);
+    const { result, content, head } = await this.decide(installation, true);
     // Old SDKs ignore `head`; it is present once the channel has one, in every status.
     const signed = head ? { head } : {};
     if (result.kind !== 'offer' || !content) {
@@ -79,7 +81,8 @@ export class UpdatesService {
       result.currentReleaseRevoked,
     );
     await this.recordOffer(installation, offer.releaseId, offer.rolloutId);
-    return { ...offer, ...signed };
+    const response = { ...offer, ...signed };
+    return { ...response, ...boundHistory(response, content.history) };
   }
 
   /**
@@ -202,7 +205,10 @@ export class UpdatesService {
     return installation;
   }
 
-  private async decide(installation: InstallationEntity): Promise<Decision> {
+  private async decide(
+    installation: InstallationEntity,
+    includeHistory = false,
+  ): Promise<Decision> {
     return this.dataSource.transaction('REPEATABLE READ', async (manager) => {
       // In `enforce`, only releases of the current, unexpired head are
       // candidates (none without one), so the server never makes offers its
@@ -216,7 +222,12 @@ export class UpdatesService {
         freshness.mode === 'enforce'
           ? new Set(live ? (freshness.head?.releaseIds ?? []) : [])
           : null;
-      const snapshot = await this.distribution.snapshot(manager, installation.channelId, permitted);
+      const snapshot = await this.distribution.snapshot(
+        manager,
+        installation.channelId,
+        permitted,
+        includeHistory ? this.target(installation) : undefined,
+      );
       const releaseIds = [snapshot.baseline?.id, snapshot.rolloutRelease?.id].filter(
         (id): id is string => id !== undefined,
       );
@@ -249,11 +260,15 @@ export class UpdatesService {
       if (result.kind !== 'offer') {
         return { result, content: null, head };
       }
-      return {
-        result,
-        content: await this.offerContent(manager, installation, result.releaseId),
-        head,
-      };
+      const content = await this.offerContent(manager, installation, result.releaseId);
+      if (content && includeHistory) {
+        content.history = selectHistory(
+          snapshot.historyCandidates,
+          installation.currentVersion,
+          content.release,
+        );
+      }
+      return { result, content, head };
     });
   }
 
@@ -276,7 +291,7 @@ export class UpdatesService {
       return null;
     }
     const key = await manager.findOneByOrFail(SigningKeyEntity, { id: release.signingKeyId });
-    return { release, artifact, key };
+    return { release, artifact, key, history: [] };
   }
 
   private async currentReleaseRevoked(
@@ -299,10 +314,11 @@ export class UpdatesService {
     content: OfferContent,
     rolloutId: string | null,
     currentReleaseRevoked: boolean,
-  ): Promise<UpdateOffer> {
+  ): Promise<Omit<UpdateOffer, 'history' | 'historyTruncated'>> {
     const { release, artifact, key } = content;
     if (
       !release.manifest ||
+      !release.publishedAt ||
       !release.signature ||
       !artifact.objectKey ||
       artifact.sizeBytes === null ||
@@ -330,6 +346,7 @@ export class UpdatesService {
       downloadUrlExpiresAt: download.expiresAt.toISOString(),
       currentReleaseRevoked,
       notes: release.notes,
+      publishedAt: release.publishedAt.toISOString(),
     };
   }
 }

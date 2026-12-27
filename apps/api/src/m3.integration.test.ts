@@ -433,6 +433,9 @@ describeIntegration('M3 client protocol and manual rollouts (HTTP + PostgreSQL +
         currentReleaseRevoked: false,
         // Exactly as the publisher wrote them.
         notes,
+        publishedAt: expect.any(String),
+        history: [{ version: '1.0.0', notes, publishedAt: expect.any(String) }],
+        historyTruncated: false,
       });
       // The client verifies the manifest with its pinned key and the artifact digest.
       const signature = decodeSignature(offer.signature ?? '');
@@ -589,6 +592,10 @@ describeIntegration('M3 client protocol and manual rollouts (HTTP + PostgreSQL +
         status: 'update_available',
         releaseId: v121,
         currentReleaseRevoked: true,
+        history: [{ version: '1.2.1', notes: '' }],
+      });
+      expect(await check(onV120, '0.9.0')).toMatchObject({
+        history: [{ version: '1.2.1' }, { version: '1.1.0', notes: '' }, { version: '1.0.0' }],
       });
     });
 
@@ -641,7 +648,11 @@ describeIntegration('M3 client protocol and manual rollouts (HTTP + PostgreSQL +
       const v200 = await publish('2.0.0');
       await startRollout(beta, v200, 10000);
       const offer = await check(c, '1.0.0');
-      expect(offer).toMatchObject({ status: 'update_available', releaseId: v200 });
+      expect(offer).toMatchObject({
+        status: 'update_available',
+        releaseId: v200,
+        history: [{ version: '2.0.0' }],
+      });
 
       const ok = await client(c)
         .post('/v1/client/updates/authorize', { releaseId: v200 })

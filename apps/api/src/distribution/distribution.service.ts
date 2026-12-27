@@ -10,6 +10,7 @@ import { channelBaseline, type ArtifactTarget, type SelectableRelease } from '@s
 import { In, type EntityManager } from 'typeorm';
 
 export interface ChannelSnapshot {
+  historyCandidates: ReleaseEntity[];
   baseline: ReleaseEntity | null;
   rollout: RolloutEntity | null;
   rolloutRelease: ReleaseEntity | null;
@@ -30,21 +31,48 @@ export class DistributionService {
     channelId: string,
     permitted: ReadonlySet<string> | null = null,
   ): Promise<ReleaseEntity | null> {
-    const releases = await manager
+    return (await this.approved(manager, channelId, permitted)).baseline;
+  }
+
+  private async approved(
+    manager: EntityManager,
+    channelId: string,
+    permitted: ReadonlySet<string> | null,
+    target?: ArtifactTarget,
+  ) {
+    const query = manager
       .getRepository(ReleaseEntity)
       .createQueryBuilder('r')
       .innerJoin(ChannelReleaseEntity, 'cr', 'cr.release_id = r.id')
       .where('cr.channel_id = :channelId', { channelId })
       .andWhere('cr.approved_at IS NOT NULL')
       .andWhere('cr.withdrawn_at IS NULL')
-      .andWhere("r.status = 'published'")
-      .getMany();
-    return (
+      .andWhere("r.status = 'published'");
+    // A missing target excludes history entries but must never change the baseline.
+    if (target) {
+      query
+        .leftJoin(
+          ArtifactEntity,
+          'a',
+          "a.release_id = r.id AND a.status = 'finalized' AND a.platform = :platform " +
+            'AND a.arch = :arch AND a.package_type = :packageType',
+          { ...target },
+        )
+        .addSelect('a.release_id', 'matched_release');
+    }
+    const { entities: releases, raw } = await query.getRawAndEntities<{
+      matched_release?: string | null;
+    }>();
+    const matches = new Set(raw.map((row) => row.matched_release));
+    const baseline =
       channelBaseline(
         releases.map((release) => ({ releaseId: release.id, version: release.version, release })),
         permitted,
-      )?.release ?? null
-    );
+      )?.release ?? null;
+    return {
+      baseline,
+      historyCandidates: target ? releases.filter((r) => matches.has(r.id)) : [],
+    };
   }
 
   async activeRollout(
@@ -88,20 +116,21 @@ export class DistributionService {
     manager: EntityManager,
     channelId: string,
     permitted: ReadonlySet<string> | null = null,
+    historyTarget?: ArtifactTarget,
   ): Promise<ChannelSnapshot> {
-    const [baseline, rollout] = await Promise.all([
-      this.baseline(manager, channelId, permitted),
+    const [approved, rollout] = await Promise.all([
+      this.approved(manager, channelId, permitted, historyTarget),
       this.activeRollout(manager, channelId),
     ]);
     if (!rollout) {
-      return { baseline, rollout: null, rolloutRelease: null, rolloutWithdrawn: false };
+      return { ...approved, rollout: null, rolloutRelease: null, rolloutWithdrawn: false };
     }
     const [rolloutRelease, entry] = await Promise.all([
       manager.findOneByOrFail(ReleaseEntity, { id: rollout.releaseId }),
       manager.findOneBy(ChannelReleaseEntity, { channelId, releaseId: rollout.releaseId }),
     ]);
     return {
-      baseline,
+      ...approved,
       rollout,
       rolloutRelease,
       rolloutWithdrawn: entry?.withdrawnAt !== null && entry?.withdrawnAt !== undefined,

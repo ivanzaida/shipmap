@@ -11,6 +11,14 @@ Everything passes against real PostgreSQL and RustFS; the automatic rollout
 path was additionally exercised end to end with the real worker and checked
 in a browser. Remaining gaps are listed under "Not verified / known gaps".
 
+## Issue #2 (in progress)
+
+Update checks include publication time and bounded release history (ADR 0025).
+History reuses approved releases from the channel snapshot and retains only
+the newest 50 entries plus one to detect omissions. The shared response schema
+requires all three fields. The SDK accepts older offers and the demo shows changes as text. Pending
+verification with PostgreSQL and object storage.
+
 ## Release v0.2.0 (2026-12-27): Windows updates through MSI
 
 ### Windows MSI path against the real Windows Installer (issue #1)

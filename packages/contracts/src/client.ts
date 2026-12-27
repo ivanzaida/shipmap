@@ -55,6 +55,8 @@ export const UpdateCheckRequestSchema = z.object({
 });
 export type UpdateCheckRequest = z.infer<typeof UpdateCheckRequestSchema>;
 
+export const MAX_OFFER_HISTORY = 50;
+
 export const UpdateOfferSchema = z.object({
   status: z.literal('update_available'),
   releaseId: z.uuid(),
@@ -80,6 +82,13 @@ export const UpdateOfferSchema = z.object({
    * empty without any. The manifest signature does not cover them (ADR 0025).
    */
   notes: ReleaseNotesSchema,
+  publishedAt: z.iso.datetime(),
+  history: z
+    .array(
+      z.object({ version: z.string(), publishedAt: z.iso.datetime(), notes: ReleaseNotesSchema }),
+    )
+    .max(MAX_OFFER_HISTORY),
+  historyTruncated: z.boolean(),
   /** The channel's current signed head, in every status once one exists (ADR 0021). */
   head: HeadEnvelopeSchema.optional(),
 });

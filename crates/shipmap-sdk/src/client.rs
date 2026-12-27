@@ -45,6 +45,15 @@ pub enum LaunchReport {
     },
 }
 
+/// Unsigned display data. Never use it to choose or verify an update.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseHistoryEntry {
+    pub version: String,
+    pub published_at: String,
+    pub notes: String,
+}
+
 /// A verified update offer. Only constructed after the manifest signature,
 /// application, version and target were checked against pinned trust.
 #[derive(Debug, Clone)]
@@ -52,6 +61,9 @@ pub struct UpdateOffer {
     /// Boxed to keep `UpdateCheck` small.
     verified: Box<VerifiedOffer>,
     notes: Option<Box<str>>,
+    published_at: Option<Box<str>>,
+    history: Vec<ReleaseHistoryEntry>,
+    history_truncated: bool,
     rollout_id: Option<String>,
     current_release_revoked: bool,
     failed_installs: u32,
@@ -77,6 +89,20 @@ impl UpdateOffer {
     /// by them.
     pub fn notes(&self) -> Option<&str> {
         self.notes.as_deref()
+    }
+    /// Unsigned UTC publication time for display, absent on older servers.
+    pub fn published_at(&self) -> Option<&str> {
+        self.published_at.as_deref()
+    }
+    /// Offered release first, then skipped releases in descending version order.
+    /// Empty on older servers. All fields are unsigned. Show as plain text or
+    /// Markdown without HTML, scripts or remote images. Decide nothing by them.
+    pub fn history(&self) -> &[ReleaseHistoryEntry] {
+        &self.history
+    }
+    /// Whether older entries were omitted to bound the response size.
+    pub fn history_truncated(&self) -> bool {
+        self.history_truncated
     }
     /// The running release was revoked; this offer is its recovery.
     pub fn current_release_revoked(&self) -> bool {
@@ -132,6 +158,11 @@ struct OfferBody {
     current_release_revoked: bool,
     #[serde(default)]
     notes: Option<String>,
+    published_at: Option<String>,
+    #[serde(default)]
+    history: Vec<ReleaseHistoryEntry>,
+    #[serde(default)]
+    history_truncated: bool,
 }
 
 #[derive(Deserialize)]
@@ -793,6 +824,9 @@ impl ShipmapClient {
         )?;
         Ok(UpdateOffer {
             verified: Box::new(verified),
+            published_at: offer.published_at.map(String::into_boxed_str),
+            history: offer.history,
+            history_truncated: offer.history_truncated,
             notes: offer
                 .notes
                 .filter(|notes| !notes.trim().is_empty())

@@ -108,6 +108,8 @@ fn details(phase: &Phase) -> Option<DataList> {
         release_id,
         rollout_id,
         recovery,
+        changes,
+        truncated,
     } = offer;
     let mut list = DataList::new()
         .label("Offered update")
@@ -124,6 +126,12 @@ fn details(phase: &Phase) -> Option<DataList> {
         );
     if let Some(file) = file {
         list = list.text("File", file);
+    }
+    for (label, notes) in changes {
+        list = list.text(label, if notes.is_empty() { "No notes" } else { notes });
+    }
+    if *truncated {
+        list = list.text("History", "Older releases omitted");
     }
     Some(list)
 }

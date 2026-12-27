@@ -519,8 +519,9 @@ cargo test --workspace
   required, and offers are then bound to it by the signed channel head
   (ADR 0021). API responses larger than `max_response_size` (default 1 MiB)
   are refused without being read further. `UpdateOffer::notes()` returns the
-  offered release's notes for the application to show; they are not signed
-  (ADR 0025).
+  offered release's notes. `published_at()` gives its UTC date and `history()`
+  includes skipped versions, newest first. All three are unsigned display data
+  (ADR 0025). Check `history_truncated()` for omitted older entries.
 - `shipmap-updater` — offer verification, bounded verified downloads and the
   installer adapters: Windows MSI (ADR 0010), and on macOS a signed `.app`
   bundle in a `zip` or `app-tar-gz` (replaced after the application exits,

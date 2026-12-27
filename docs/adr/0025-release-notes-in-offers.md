@@ -61,8 +61,16 @@ wanted to say what an update changes had to fetch the text from elsewhere.
 - An answer with an offer grows by the size of the notes. The largest still fits
   the SDK's default `max_response_size` of 1 MiB several times over; a host that
   set a much smaller limit has to leave room for them.
-- Only the offered release's notes are sent. An application that skips versions
-  does not get what changed in those between.
+- Offers include an unsigned UTC `publishedAt` and an unsigned `history` of
+  versions, publication times and notes. The offered release comes first,
+  followed in descending SemVer order by approved, published releases above
+  the installed version on the same application and channel with a finalized
+  artifact for the same platform, architecture and package type. Withdrawn and
+  revoked releases are excluded. Empty notes remain empty.
+- The server drops the oldest entries first to keep at most 50 entries and
+  fit the complete JSON response within 1 MiB. `historyTruncated` signals
+  omissions. Clients with smaller limits may still reject the response.
+  History never authorizes installation or changes signed head checks.
 
 ## Alternatives considered
 

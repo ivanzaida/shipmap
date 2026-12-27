@@ -1786,6 +1786,14 @@ async fn an_offer_carries_the_release_notes() {
         if let Some(sent) = sent {
             body["notes"] = sent;
         }
+        if expected.is_some() {
+            body["publishedAt"] = json!("2026-12-01T00:00:00Z");
+            body["history"] = json!([
+                {"version":"2.0.0","notes":written,"publishedAt":"2026-12-01T00:00:00Z"},
+                {"version":"1.1.0","notes":"","publishedAt":"2026-11-01T00:00:00Z"}
+            ]);
+            body["historyTruncated"] = json!(true);
+        }
         mock_api(&server, body, ARTIFACT).await;
         let dir = tempfile::tempdir().expect("tempdir");
         let (uri, data, key) = (server.uri(), dir.path().to_path_buf(), key.clone());
@@ -1797,6 +1805,17 @@ async fn an_offer_carries_the_release_notes() {
                 panic!("expected an offer");
             };
             client.download(&offer, &data).expect("download");
+            assert_eq!(offer.history_truncated(), expected.is_some());
+            if let Some(text) = expected {
+                assert_eq!(offer.published_at(), Some("2026-12-01T00:00:00Z"));
+                assert_eq!(offer.history().len(), 2);
+                assert_eq!(offer.history()[0].notes, text);
+                assert_eq!(offer.history()[1].version, "1.1.0");
+                assert_eq!(offer.history()[1].notes, "");
+            } else {
+                assert_eq!(offer.published_at(), None);
+                assert!(offer.history().is_empty());
+            }
             offer.notes().map(str::to_owned)
         })
         .await;

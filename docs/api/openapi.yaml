@@ -2311,6 +2311,9 @@ components:
           downloadUrlExpiresAt,
           currentReleaseRevoked,
           notes,
+          publishedAt,
+          history,
+          historyTruncated,
         ]
       properties:
         status: { type: string, const: update_available }
@@ -2337,6 +2340,21 @@ components:
           }
         downloadUrlExpiresAt: { $ref: '#/components/schemas/Timestamp' }
         currentReleaseRevoked: { type: boolean }
+        publishedAt: { $ref: '#/components/schemas/Timestamp' }
+        history:
+          type: array
+          description: Unsigned display data, offered version first, excluding the installed version.
+          maxItems: 50
+          items:
+            type: object
+            required: [version, publishedAt, notes]
+            properties:
+              version: { type: string }
+              publishedAt: { $ref: '#/components/schemas/Timestamp' }
+              notes: { type: string, maxLength: 20000 }
+        historyTruncated:
+          type: boolean
+          description: Older entries were omitted to limit the response size.
         notes:
           {
             type: string,

@@ -31,6 +31,8 @@ pub struct Offer {
     pub rollout_id: Option<String>,
     /// The running release was revoked, and this one replaces it.
     pub recovery: bool,
+    pub changes: Vec<(String, String)>,
+    pub truncated: bool,
 }
 
 impl From<&UpdateOffer> for Offer {
@@ -40,6 +42,24 @@ impl From<&UpdateOffer> for Offer {
             release_id: offer.release_id().to_owned(),
             rollout_id: offer.rollout_id().map(str::to_owned),
             recovery: offer.current_release_revoked(),
+            changes: if offer.history().is_empty() {
+                vec![(
+                    offer.published_at().unwrap_or("Notes").to_owned(),
+                    offer.notes().unwrap_or_default().to_owned(),
+                )]
+            } else {
+                offer
+                    .history()
+                    .iter()
+                    .map(|r| {
+                        (
+                            format!("{} · {}", r.version, r.published_at),
+                            r.notes.clone(),
+                        )
+                    })
+                    .collect()
+            },
+            truncated: offer.history_truncated(),
         }
     }
 }

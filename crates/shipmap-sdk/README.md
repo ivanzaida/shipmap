@@ -95,7 +95,14 @@ background processes before the installer starts. `InstallError` gained the
 variants `WaitForOwnProcess` and `ProcessesRunning` for it; exhaustive matches
 on it need a wildcard now.
 
-Still current from 0.1: `offer.notes()` carries the release notes you wrote.
+`offer.published_at()` returns the publication time in UTC. `offer.history()`
+lists the offered release and skipped versions, newest first, each with
+`version`, `published_at` and `notes` (possibly empty). `offer.history_truncated()`
+indicates omitted older versions. Older servers give `None`, an empty slice and
+`false` respectively. Treat all fields as unsigned text for display only.
+Never use them to decide what to install.
+
+`offer.notes()` carries the release notes you wrote.
 Give Shipmap the text when the release is created; after publishing it is
 fixed. They are not signed, so show them without HTML, scripts or remote
 images. It takes a Shipmap server that sends notes; without them the answer is
