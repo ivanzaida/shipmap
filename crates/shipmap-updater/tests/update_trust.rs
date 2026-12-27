@@ -13,6 +13,7 @@ use shipmap_updater::{
     TrustedKey, UntrustedOffer, UpdateError, VerificationPolicy, WindowsMsiAdapter,
 };
 use std::path::Path;
+use std::time::Duration;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -785,7 +786,32 @@ fn builds_a_shell_free_msiexec_command() {
         log_path: "C:\\logs\\update.log".into(),
     };
     let (program, args) = adapter.command(Path::new("C:\\data\\shipmap-x.msi"));
-    assert_eq!(program, "msiexec.exe");
+    let program = std::path::PathBuf::from(program);
+    if cfg!(windows) {
+        // An absolute path in the system directory of this machine.
+        assert!(program.is_absolute(), "{}", program.display());
+        assert_eq!(
+            program.file_name().and_then(|n| n.to_str()),
+            Some("msiexec.exe")
+        );
+        assert_eq!(
+            program
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            Some("system32"),
+            "{}",
+            program.display()
+        );
+    } else {
+        // Built the way the adapter joins it, with this platform's separator.
+        let expected = std::path::PathBuf::from(r"C:\Windows")
+            .join("System32")
+            .join("msiexec.exe");
+        assert_eq!(program, expected);
+    }
     let args: Vec<String> = args
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
@@ -797,10 +823,65 @@ fn builds_a_shell_free_msiexec_command() {
             "C:\\data\\shipmap-x.msi",
             "/quiet",
             "/norestart",
+            "REBOOT=ReallySuppress",
             "/l*v",
             "C:\\logs\\update.log"
         ]
     );
+}
+
+fn msi_adapter(dir: &Path) -> WindowsMsiAdapter {
+    WindowsMsiAdapter {
+        ui: MsiUi::Quiet,
+        log_path: dir.join("install.log"),
+    }
+}
+
+#[tokio::test]
+async fn the_waiting_msi_adapter_never_installs_a_tampered_file() {
+    let server = serve(ARTIFACT.to_vec(), 200).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let artifact = download(
+        format!("{}/artifact", server.uri()),
+        dir.path().to_path_buf(),
+    )
+    .await
+    .expect("verified download");
+    let mut evil = ARTIFACT.to_vec();
+    evil[3] ^= 0x20;
+    std::fs::write(artifact.path(), evil).expect("tamper");
+    // The pid does not exist, so the wait ends with the first process list;
+    // the timeout is only there so that a slow tasklist cannot fail the wait.
+    let result = msi_adapter(dir.path()).install_waiting_for(
+        &artifact,
+        &[u32::MAX],
+        Duration::from_secs(20),
+    );
+    assert!(matches!(
+        result,
+        Err(InstallError::Verification(UpdateError::DigestMismatch))
+    ));
+}
+
+#[cfg(not(windows))]
+#[tokio::test]
+async fn the_waiting_msi_adapter_refuses_other_systems() {
+    let server = serve(ARTIFACT.to_vec(), 200).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let artifact = download(
+        format!("{}/artifact", server.uri()),
+        dir.path().to_path_buf(),
+    )
+    .await
+    .expect("verified download");
+    assert!(matches!(
+        msi_adapter(dir.path()).install_waiting_for(
+            &artifact,
+            &[std::process::id()],
+            Duration::from_millis(1)
+        ),
+        Err(InstallError::UnsupportedPlatform)
+    ));
 }
 
 /// A head signed by `freshness` listing `releases` (ADR 0021).

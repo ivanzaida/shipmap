@@ -14,8 +14,9 @@ pub mod macos;
 pub mod manifest;
 mod process;
 pub mod verify;
+mod wait;
 
-pub use adapter::{InstallError, MsiUi, PlatformAdapter, WindowsMsiAdapter};
+pub use adapter::{InstallError, MsiUi, PlatformAdapter, WindowsMsiAdapter, PROCESS_WAIT_SECONDS};
 pub use download::{download_verified, VerifiedArtifact};
 pub use error::UpdateError;
 pub use head::{

@@ -7,7 +7,12 @@
     Version="$(Version)"
     UpgradeCode="6A3B1D0E-5C0B-4F57-9B0D-2B6C1D9E7A41"
     Scope="perUser">
-    <MajorUpgrade DowngradeErrorMessage="A newer version of Shipmap Demo is already installed." />
+    <!-- afterInstallExecute keeps the old version whole when a new one fails
+         or is cancelled: Windows Installer then rolls the whole transaction
+         back, including the removal of the old product. The default schedule
+         (afterInstallValidate) removes the old version before the new
+         transaction starts, and a failed install leaves nothing behind. -->
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Shipmap Demo is already installed." Schedule="afterInstallExecute" />
     <MediaTemplate EmbedCab="yes" />
 
     <StandardDirectory Id="LocalAppDataFolder">

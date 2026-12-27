@@ -77,6 +77,15 @@ does this for all three systems with background checks, and
 [`demo-app`](https://github.com/ivanzaida/shipmap/tree/main/examples/demo-app)
 is a whole app.
 
+On Windows the application exits right after `WindowsMsiAdapter::install`
+returns. Background processes that may hold files can be waited for:
+`WindowsMsiAdapter::install_waiting_for(&artifact, &[pid, …], timeout)` starts
+`msiexec` only after they have exited and installs nothing if they do not.
+What an MSI package needs for this (per-user scope, `MajorUpgrade` with
+`Schedule="afterInstallExecute"`, opening the new version afterwards also in
+a quiet install) is in the
+[`shipmap-updater` README](https://crates.io/crates/shipmap-updater).
+
 ## What changed
 
 `offer.notes()` is what you wrote about the release, for the app to show. Give

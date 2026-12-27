@@ -67,8 +67,10 @@ and re-hash the file immediately before launching the installer.
 ### Windows MSI adapter
 
 `WindowsMsiAdapter` re-verifies the artifact and starts
-`msiexec.exe /i <file> /passive|/quiet /norestart /l*v <log>` with separate
-arguments (no shell), without waiting, so the application can exit and let
+`%SystemRoot%\System32\msiexec.exe /i <file> /passive|/quiet /norestart
+REBOOT=ReallySuppress /l*v <log>` with separate arguments (no shell), by
+absolute path from the system directory (until 2026-12-27 it was started as
+`msiexec.exe` by name), without waiting, so the application can exit and let
 Windows Installer replace its files. Authenticode signatures on the MSI remain
 the external pipeline's responsibility (ADR 0007) and are enforced by Windows;
 the manifest signature is an additional layer.
@@ -188,6 +190,119 @@ The SDK keeps offering a release whose install failed. `UpdateOffer::failed_inst
 says how often that happened, and the application decides when to stop
 closing itself for it.
 
+### Windows MSI path against the real Windows Installer (2026-12-27, issue #1)
+
+Verified on Windows 11 without an administrator against real packages built
+with WiX 5 (`crates/shipmap-sdk/tests/windows_msi.rs`, `TEST_WINDOWS_MSI=1`,
+and a Windows job in CI). Decisions:
+
+- **No automatic restart:** every command carries `/norestart` and
+  `REBOOT=ReallySuppress`. In testing, ordinary programs that held a file the
+  package replaces — including a windowed program that refused to shut down
+  — were closed by Windows Installer's Restart Manager, also with `/quiet`
+  and `/passive`; the install then ended with only the new files and nothing
+  pending for the next restart.
+  **Residual risk:** Restart Manager can fail to close a holder (a service, a
+  process in another session). Windows Installer then falls back to its own
+  handling, which can leave files to be replaced at the next restart (exit
+  code 3010, pending file rename); the detached adapter does not see the exit
+  code. Stopping every known holder and keeping services out of the replaced
+  files is the host's and the package's job (README of `shipmap-updater`).
+  The test keeps a program open over the update, in both UI modes.
+- **Waiting for processes:** `WindowsMsiAdapter::install_waiting_for(artifact,
+pids, timeout)` waits until the given processes have exited before starting
+  `msiexec` (`PROCESS_WAIT_SECONDS` = 10 minutes, like the macOS and Linux
+  helpers; any timeout can be passed). The list is the application's own
+  helpers; the host stops them, the calling process exits after the call
+  returns and must not be listed (`InstallError::WaitForOwnProcess`). A
+  process still running after the timeout ends the call with
+  `InstallError::ProcessesRunning` and the installer is not started. `timeout`
+  is the deadline for accepting that the processes are gone: the waiting, the
+  `tasklist` lookups (a lookup that runs too long is ended; ending it can run
+  slightly past the deadline) and filtering the result count against it, and
+  artifact re-verification and starting the installer follow. A zero timeout
+  looks nothing up and reports every listed process as running. A snapshot of
+  `tasklist /NH /FO CSV` is used only when
+  every line is a complete five-field process row and it lists this process
+  itself; otherwise it counts as "still running", so error text in any
+  language can never pass for an empty process list. Process existence is
+  read from `tasklist.exe` in the system directory, because the workspace
+  forbids `unsafe` and therefore the Win32 API; the system root is taken from
+  `%SystemRoot%` only when it is an absolute local path with plain components
+  (`C:\Windows` otherwise). `PlatformAdapter::install` is unchanged and does
+  not wait.
+- **Package requirements** (the README of `shipmap-updater` states them):
+  per-user scope, a stable `UpgradeCode`, `MajorUpgrade` with
+  `Schedule="afterInstallExecute"`, and opening the new version after
+  `InstallFinalize` also for a quiet install. In the test package the default
+  `afterInstallValidate` schedule removed the old product before the new
+  transaction began, so a failing upgrade left no old version at all (found
+  while testing, fixed in `examples/demo-app/package/windows.wxs`); with
+  `afterInstallInitialize` the same package restored files and registry
+  values on rollback but lost the entry under installed apps. These are
+  observations about that package, not rules of Windows Installer for every
+  package. `afterInstallExecute` restored everything in a normal and in a
+  failing upgrade (exit 1603), provided the WiX component rules are kept:
+  stable component GUIDs, and files a later version drops in components of
+  their own.
+- **A version that installs but does not start** is not covered by Shipmap.
+  Windows Installer rolls back a failed installation; a new version that
+  crashes at its start is not noticed. The SDK never offers a downgrade and
+  nothing runs when the new version does not. This stays the application's
+  job (first-start confirmation and its own recovery), with rollout health
+  gates, revocation and a fixed release on the server side.
+- **Cancelled installs:** `/passive` shows only a progress bar without a
+  Cancel control (checked through UI Automation) and `/quiet` shows nothing;
+  closing the window or ending the client process did not cancel the
+  installation in testing. Windows Installer rolls back a cancelled install
+  (1602) the same way as a failed one; the tests exercise the rollback with a
+  package whose deferred action fails after its files are copied.
+- The outcome stays the SDK's next-launch rule: launching the new version
+  reports `UpdateSucceeded` and queues `update.install.succeeded`; launching
+  the old one reports `UpdateFailed` and queues `update.install.failed` with
+  `not_installed`.
+
+### Review fixes (2026-12-27)
+
+The first independent read-only review found the residual Restart Manager
+risk above, a process lookup that trusted any successful `tasklist` output
+and was not bounded by the timeout, tests that could pass without proving the
+lock and that inferred completion from intermediate state, an unchecked
+`SystemRoot`, cleanup skipped when an assertion failed, gaps in the CI
+wrapper and Windows-only unit tests not run in CI. The second pass found a
+non-portable path expectation in the command test (Unix `join` uses `/`), a
+PowerShell property-access bug in the CI wrapper (`$code.tmp`), a lookup
+whose result was still accepted after the deadline, a partial stdout read
+that could pass for a complete snapshot, a holder's natural expiry and a
+reused log that could be taken for the end of an installation, and cleanup
+paths that could panic while a test unwinds. The third pass (no high-severity
+finding left) found that a missing `LOCALAPPDATA` made the test cleanup
+delete a relative directory, that the deadline was checked before filtering
+the snapshot, that the passive test checked a log path it had not used, that
+the log was read twice after validation, and that public docs still stated
+the timeout and Restart Manager guarantees more absolutely than the README.
+All were addressed the same day:
+snapshot validation and bounded lookups with read errors refused (`wait.rs`),
+a validated `SystemRoot` (`adapter.rs`), a portable expectation in
+`update_trust.rs`, `${code}.tmp` and atomic publication in CI, test holders
+with a ready/release handshake and an expiry record, a fresh log path per
+installation with the client's (`MSI (c)`) exit code parsed from it (only 0
+accepted; 3010 is a failure), non-panicking cleanup guards for products and
+children, `runas` and exit-code checks with a job timeout plus
+`cargo test -p shipmap-updater` on Windows, the test cleanup refusing a
+relative or missing `%LOCALAPPDATA%` and storing the validated directory,
+the deadline checked again after filtering (with the lookup sleep capped by
+the remaining budget), the passive test asserting the log path actually
+passed to `msiexec`, one log snapshot returned by the wait, and the
+qualified wording in the README, this ADR, the adapter docs and the status. A
+fourth pass found no high or medium defect left; it asked for the
+helper-release test to assert, right after `install_waiting_for` returns,
+that the release file exists and the helper has already exited, for XML
+escaping of the payload path in the generated WiX, for the strict startup
+cleanup to report directory removal errors other than `NotFound`, and for
+the last two timeout descriptions (the `wait.rs` module header and the
+README) to use the acceptance-deadline wording. All were done the same day.
+
 ## Consequences
 
 - A compromised server, storage bucket or CDN cannot get an unpinned key,
@@ -198,8 +313,13 @@ closing itself for it.
   between re-verification and the installer opening it; both are outside the
   update channel's threat model, and OS code signing still applies to the MSI.
 - The MSI adapter was verified by unit tests of the command it builds and by
-  re-verification tests; it was not exercised against a real Windows Installer
-  run in this repository's automated tests.
+  re-verification tests. Since 2026-12-27 the Windows path is also tested
+  against the real Windows Installer on Windows 11 without an administrator
+  (see above): quiet and passive upgrades, rollback of a failed upgrade, a
+  program holding a file open, waiting for processes with a timeout and the
+  next-launch reports. Not covered by that suite: an account name with spaces
+  and non-ASCII letters (the install path, log path and state directory have
+  them), and the new CI job had not run on GitHub when this was written.
 - macOS adapters were added by ADR 0013 and Linux adapters by ADR 0014. OS
   credential storage and TUF-style metadata freshness remain future work.
 

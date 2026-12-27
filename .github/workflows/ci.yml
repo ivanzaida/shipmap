@@ -155,6 +155,56 @@ jobs:
       - run: cargo build -p shipmap-cli -p shipmap-sdk --bin shipmap --example e2e_update
       - run: npm test -w @shipmap/api -- m4.e2e m21.e2e
 
+  windows-msi:
+    # The Windows MSI adapter against the real Windows Installer (ADR 0010):
+    # WiX builds per-user MSI packages, the SDK updates an installation
+    # through them and reports the outcome on the next launch, also with a
+    # program holding a file open. Runs without an administrator
+    # (runas /trustlevel); the suite refuses an elevated token.
+    name: Windows MSI
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install WiX 5
+        run: dotnet tool install --global wix --version 5.0.2
+      # The Windows-only updater tests (the wait helper, the MSI command).
+      - name: Updater tests on Windows
+        run: cargo test -p shipmap-updater
+      - name: Build the Windows Installer suite
+        run: cargo test -p shipmap-sdk --test windows_msi --no-run
+      - name: Run against the real Windows Installer without an administrator
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem target\debug\deps\windows_msi-*.exe | Sort-Object LastWriteTime | Select-Object -Last 1
+          $dir = Join-Path $env:RUNNER_TEMP 'shipmap-msi'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Copy-Item $exe.FullName (Join-Path $dir 'windows_msi.exe') -Force
+          $out = Join-Path $env:RUNNER_TEMP 'windows-msi.out'
+          $code = Join-Path $env:RUNNER_TEMP 'windows-msi.exit'
+          $wrapper = Join-Path $env:RUNNER_TEMP 'run-windows-msi.cmd'
+          @"
+          @echo off
+          set "TEST_WINDOWS_MSI=1"
+          set "PATH=%USERPROFILE%\.dotnet\tools;%PATH%"
+          "$dir\windows_msi.exe" --test-threads=1 > "$out" 2>&1
+          echo %errorlevel% > "$code.tmp"
+          move /Y "$code.tmp" "$code" > nul
+          "@ | Set-Content -Path $wrapper -Encoding ASCII
+          Remove-Item -LiteralPath $code, "${code}.tmp", $out -ErrorAction SilentlyContinue
+          # runas returns at once; the wrapper writes the exit code when done.
+          runas /trustlevel:0x20000 "cmd.exe /c `"$wrapper`""
+          if ($LASTEXITCODE -ne 0) { throw "runas failed with $LASTEXITCODE" }
+          $deadline = (Get-Date).AddMinutes(15)
+          while (-not (Test-Path $code)) {
+            if ((Get-Date) -gt $deadline) { throw 'the Windows MSI suite did not finish within 15 minutes' }
+            Start-Sleep -Seconds 2
+          }
+          Get-Content $out
+          if ((Get-Content $code | Out-String).Trim() -ne '0') { exit 1 }
+
   compose:
     name: Compose config
     runs-on: ubuntu-latest
@@ -170,7 +220,7 @@ jobs:
   images:
     # Release tags only, and only after every check above has passed.
     name: Images
-    needs: [node, rust, e2e, compose]
+    needs: [node, rust, e2e, windows-msi, compose]
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: read

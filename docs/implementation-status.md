@@ -1,6 +1,6 @@
 # Implementation status
 
-Last updated: 2026-12-24
+Last updated: 2026-12-27
 
 ## Current milestone
 
@@ -10,6 +10,128 @@ are implemented.**
 Everything passes against real PostgreSQL and RustFS; the automatic rollout
 path was additionally exercised end to end with the real worker and checked
 in a browser. Remaining gaps are listed under "Not verified / known gaps".
+
+## Completed after v0.1.3: Windows MSI path against the real Windows Installer (issue #1)
+
+- **Adapter (ADR 0010):** `msiexec.exe` is started by absolute path from
+  `%SystemRoot%\System32` (the root is used only when it is an absolute local
+  path with plain components, `C:\Windows` otherwise); the command always
+  carries `/norestart` and `REBOOT=ReallySuppress`. New
+  `WindowsMsiAdapter::install_waiting_for(artifact, pids, timeout)`: waits until
+  the given processes have exited (`PROCESS_WAIT_SECONDS` = 10 minutes) before
+  starting `msiexec`. The calling process must not be listed
+  (`InstallError::WaitForOwnProcess`); a timeout returns
+  `InstallError::ProcessesRunning` and starts nothing. `timeout` is the
+  deadline for accepting that the processes are gone: the waiting, the
+  `tasklist` lookups (a lookup that runs too long is ended; ending it can run
+  slightly past the deadline) and filtering the result count against it, and
+  re-verification and starting the installer follow. A zero timeout looks
+  nothing up. A `tasklist /NH /FO CSV` snapshot
+  is used only when every line is a complete five-field process row and it
+  contains this process itself, so localised error text cannot pass for an
+  empty list. Process existence is read from `tasklist.exe` in the system
+  directory, because the workspace forbids `unsafe`. `PlatformAdapter::install`
+  is unchanged.
+- **Decisions (ADR 0010):** in testing, ordinary programs holding a file in
+  use — including a windowed program that refused to shut down — were closed
+  by Windows Installer's Restart Manager, also with `/quiet` and `/passive`,
+  and the installer never restarts the computer. Residual risk,
+  recorded as the host's job: a holder Restart Manager cannot close (a
+  service, another session) can leave files to be replaced at the next
+  restart (exit 3010), which the detached adapter cannot see. A version that
+  installs but does not start is the application's job (the SDK never
+  downgrades); `/passive` has no Cancel control and `/quiet` none, so a
+  cancelled install (1602) would roll back like a failed one; the tests
+  exercise the failed-install rollback, not cancellation.
+- **Package:** `examples/demo-app/package/windows.wxs` now uses
+  `MajorUpgrade Schedule="afterInstallExecute"`. In the test package the
+  default `afterInstallValidate` a failed upgrade had removed the old product
+  and left nothing behind; `afterInstallInitialize` restored files and values
+  but lost the installed-apps entry (observations on that package, not rules
+  for every package); `afterInstallExecute` restored everything, with the
+  usual WiX component rules (stable component GUIDs, removed files in
+  components of their own). `crates/shipmap-updater/README.md` states what a
+  package needs: per-user scope, one upgrade code, `MajorUpgrade` with that
+  schedule, and opening the new version after `InstallFinalize` also with
+  `/quiet`. The SDK README points to it.
+- **Tests:** `wait.rs` unit tests (complete snapshots, malformed, empty,
+  foreign-owner and localised output refused, waiting, timeout, zero timeout)
+  and `update_trust.rs` (command with an absolute system path and
+  `REBOOT=ReallySuppress`, validated `SystemRoot`, tampered file with the
+  waiting adapter, refusing other systems), all on Windows; new
+  `crates/shipmap-sdk/tests/windows_msi.rs` (`TEST_WINDOWS_MSI=1`, WiX 5 on
+  PATH) builds per-user MSIs at test time. A test holder reports readiness
+  and is released explicitly, and records in a file when its own time limit
+  runs out (a test never accepts that as the end). Every installation uses a
+  log path of its own; it counts as finished when its `msiexec` verbose log
+  ends, and the exit code is the last client (`MSI (c)`) `MainEngineThread is
+returning N` line (parser fixtures for 0, 3010, 1603, server-only and
+  missing). Only 0 is accepted (3010, success with a restart pending, fails
+  the test):
+  - quiet upgrade 1.0.0 → 2.0.0 through the SDK with a mocked server: files,
+    HKCU version and one installed-apps entry; the state directory has spaces
+    and non-ASCII letters; the UTF-16 log names the product; the next launch
+    reports `UpdateSucceeded` and the four attempt reports arrive;
+  - passive upgrade with spaces and non-ASCII letters in the install path
+    and log path;
+  - a failing package (deferred action after `InstallFiles`) is seen writing
+    its files, ends with 1603 and is rolled back completely to 1.0.0 (files,
+    registry, single installed-apps entry, no `.rbf` or pending rename); the
+    next launch reports `UpdateFailed` and queues `update.install.failed` with
+    `not_installed`;
+  - a program keeps `app.txt` open through the update, in both UI modes:
+    Restart Manager closes it without its own 120 s limit running out, only
+    2.0.0 is in place, no restart pending;
+  - `install_waiting_for`: a missing pid starts at once, the own pid is
+    refused, a helper is confirmed released and already exited when the
+    adapter returns, and a helper still running at the timeout yields
+    `ProcessesRunning` with no `msiexec` log written (the installer was not
+    started);
+  - products and holders are removed by guards also when an assertion fails;
+    cleanup paths do not panic (a panic while unwinding would abort the test)
+    and refuse a relative or missing `%LOCALAPPDATA%`.
+- **CI:** new `Windows MSI` job on `windows-latest` (WiX 5 through the dotnet
+  tool; `cargo test -p shipmap-updater` runs the Windows-only updater tests;
+  the suite is launched via `runas /trustlevel:0x20000` so it runs without an
+  administrator, the `runas` result and the wrapper's exit code (written
+  atomically) are checked, 20-minute job timeout; the suite requires a
+  medium-integrity token). `Images` waits for it.
+- **Review fixes:** four independent read-only reviews (Codex on
+  gpt-6.3-astra) found the residual Restart Manager risk, the unchecked and
+  unbounded `tasklist` lookup, the lock test that could pass without proving
+  the lock, completion inferred from intermediate state, the unchecked
+  `SystemRoot`, cleanup skipped on failure, CI wrapper gaps and Windows-only
+  tests not run in CI; the second pass found a non-portable expectation in
+  the command test (Unix path separator), a PowerShell property-access bug in
+  the CI wrapper, a lookup still accepted after the deadline, partial stdout
+  reads passing for a snapshot, natural holder expiry and reused logs, and
+  panicking cleanup; the third pass found the relative cleanup directory
+  without `LOCALAPPDATA`, the deadline checked before filtering, the passive
+  test checking a log path it had not used, a second log read after
+  validation, and doc wording that overstated the timeout and Restart
+  Manager; the fourth pass found no high or medium defect and asked for the
+  helper-release test to prove the ordering (release file present and the
+  helper already exited right after the call returns), XML escaping of the
+  payload path in the generated WiX, strict startup removal errors and two
+  left-over timeout descriptions. All were addressed the same day (ADR 0010,
+  "Review fixes"). The
+  absolute guarantee against mixed files for a holder Restart Manager cannot
+  close is not something the detached adapter can give; it is documented as
+  the host's and package's responsibility.
+- **Verified here:** Windows 11, non-elevated: the suite passed 7 of 7 in
+  about 62 s (started from a copy outside the workspace, because this
+  development environment labels files Low integrity and Windows Installer
+  refuses such a client with 1601); `cargo test --workspace` passes (CLI 14,
+  SDK 32 + 42 client flow, updater 40 + 18; the five installer tests of
+  `windows_msi` skip without the variable, its two fixtures run always); `cargo fmt --check` and
+  `cargo clippy --workspace --all-targets -- -D warnings` are clean.
+- **Not verified:** the new CI job has not run on GitHub; a Windows account
+  name with spaces and non-ASCII letters (paths, log and state directory
+  have them; creating such an account needs an administrator); cancellation
+  through a real UI; a holder that Restart Manager cannot close (a service or
+  another session; needs an administrator to set up, documented as the
+  host's risk); a real application's package other than the demo recipe and
+  the test packages.
 
 ## Release v0.1.3 (2026-12-24): release notes, SDK fixes, license
 
@@ -1829,9 +1951,12 @@ branches (ADRs 0014–0017, 0019, 0021); items fixed since M6 were removed.
 
 **Never run for real**
 
-- The Windows MSI adapter has not been run against a real Windows Installer
-  in automated tests (its command line and pre-install re-verification are
-  tested). The macOS adapters have not been run on a Mac: the bundle swap
+- The Windows MSI path is tested against the real Windows Installer on
+  Windows 11 (`crates/shipmap-sdk/tests/windows_msi.rs`, `TEST_WINDOWS_MSI=1`,
+  and the `Windows MSI` CI job; see above). Not covered there: an account
+  name with spaces and non-ASCII letters, cancellation through a real UI,
+  and the new CI job had not run on GitHub when this was written. The macOS
+  adapters have not been run on a Mac: the bundle swap
   script ran only under a POSIX shell, and its Unix tests ran only on Linux
   (WSL). The Linux `deb` / `rpm` adapter has not run `pkexec` with apt-get or
   dnf, and no Linux adapter has updated a real application.
@@ -1876,13 +2001,13 @@ branches (ADRs 0014–0017, 0019, 0021); items fixed since M6 were removed.
 - Audit log: filtering by application or time range exists in the API
   (ADR 0020) but the dashboard does not offer it yet.
 
-- Open from the security review (low): the Windows MSI adapter starts
-  `msiexec.exe` by name and msiexec re-reads the file after re-verification,
-  and the threat model's claim that Windows enforces the MSI's Authenticode
-  signature is unverified; the macOS `pkg` adapter does not compare the
-  signer with the installed application's team. (The missing rate limits on
-  invitation email, token redemption and webhook pings were fixed the same
-  day; see below.)
+- Open from the security review (low): msiexec re-reads the file after
+  re-verification (the adapter now starts `msiexec.exe` by absolute path from
+  the system directory), and the threat model's claim that Windows enforces
+  the MSI's Authenticode signature is unverified; the macOS `pkg` adapter
+  does not compare the signer with the installed application's team. (The
+  missing rate limits on invitation email, token redemption and webhook
+  pings were fixed the same day; see below.)
 
 **Accepted behavior to keep in mind**
 
