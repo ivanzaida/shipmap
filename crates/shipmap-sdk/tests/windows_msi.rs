@@ -1,4 +1,4 @@
-#![cfg(windows)]
+﻿#![cfg(windows)]
 //! The Windows path against the real Windows Installer (issue #1): two small
 //! per-user MSI packages are built with WiX 5 and updated through
 //! `WindowsMsiAdapter`, quietly and with the progress bar, with the next
@@ -500,7 +500,7 @@ fn install_through(
         Some(0),
         "{}: msiexec did not end with success (3010 would mean a restart is required); log tail:\n{}",
         product.name,
-        log_tail(&log, 1500)
+        log_tail(&log, 30000)
     );
     wait_until_installed(product, version);
     (used, log)
