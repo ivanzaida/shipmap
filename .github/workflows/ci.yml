@@ -160,7 +160,8 @@ jobs:
     # WiX builds per-user MSI packages, the SDK updates an installation
     # through them and reports the outcome on the next launch, also with a
     # program holding a file open. Runs without an administrator
-    # (runas /trustlevel); the suite refuses an elevated token.
+    # (runas /trustlevel:0x20000, a restricted Basic User token); the suite
+    # refuses a token whose Administrators group is enabled.
     name: Windows MSI
     runs-on: windows-latest
     timeout-minutes: 20

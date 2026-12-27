@@ -96,8 +96,12 @@ returning N` line (parser fixtures for 0, 3010, 1603, server-only and
   tool; `cargo test -p shipmap-updater` runs the Windows-only updater tests;
   the suite is launched via `runas /trustlevel:0x20000` so it runs without an
   administrator, the `runas` result and the wrapper's exit code (written
-  atomically) are checked, 20-minute job timeout; the suite requires a
-  medium-integrity token). `Images` waits for it.
+  atomically) are checked, 20-minute job timeout; the suite refuses a token
+  whose Administrators group is enabled, while a restricted Basic User token
+  of the elevated runner keeps its high integrity label and passes). The
+  Windows job also runs the Windows-only updater tests, and the integration
+  suite's executable is located through cargo's JSON messages (newer cargo no
+  longer puts it in `target/debug/deps`). `Images` waits for it.
 - **Review fixes:** four independent read-only reviews (Codex on
   gpt-6.3-astra) found the residual Restart Manager risk, the unchecked and
   unbounded `tasklist` lookup, the lock test that could pass without proving

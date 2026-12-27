@@ -102,21 +102,26 @@ fn run_powershell(script: &str, envs: &[(&str, String)]) -> String {
     powershell_run(script, envs).unwrap_or_else(|error| panic!("{error}"))
 }
 
-fn assert_not_elevated() {
+/// The tests must run without administrator rights: the token's
+/// Administrators group (`S-1-5-32-544`) must be absent or marked "deny
+/// only". `runas /trustlevel:0x20000` gives such a restricted Basic User
+/// token; on an elevated CI runner its integrity label stays high, which
+/// grants nothing without the administrator group.
+fn assert_without_administrator() {
     let groups = Command::new(system32().join("whoami.exe"))
         .args(["/groups", "/fo", "csv", "/nh"])
         .output()
         .expect("whoami runs");
     assert!(groups.status.success(), "whoami failed: {groups:?}");
     let text = String::from_utf8_lossy(&groups.stdout);
-    // High or System integrity: the process holds an administrator's token.
+    let enabled_admin = text.lines().any(|line| {
+        line.contains("S-1-5-32-544")
+            && !line.to_ascii_lowercase().contains("deny only")
+            && !line.contains("Group used for deny only")
+    });
     assert!(
-        !text.contains("S-1-16-12288") && !text.contains("S-1-16-16384"),
-        "run the Windows MSI tests without an administrator"
-    );
-    assert!(
-        text.contains("S-1-16-8192"),
-        "the tests need a medium-integrity token; whoami listed: {text}"
+        !enabled_admin,
+        "run the Windows MSI tests without an administrator; whoami listed: {text}"
     );
 }
 
@@ -955,7 +960,7 @@ async fn updates_quietly_and_the_next_launch_reports_it_installed() {
         return;
     }
     let _serial = lock_serial().await;
-    assert_not_elevated();
+    assert_without_administrator();
     require_wix();
     let work = tempfile::Builder::new()
         .prefix("shipmap msi quiet ")
@@ -1049,7 +1054,7 @@ async fn updates_with_the_progress_bar_and_paths_with_spaces_and_non_ascii() {
         return;
     }
     let _serial = lock_serial().await;
-    assert_not_elevated();
+    assert_without_administrator();
     require_wix();
     let work = tempfile::Builder::new()
         .prefix("shipmap msi passive ")
@@ -1090,7 +1095,7 @@ async fn a_failed_install_keeps_the_old_version_whole_and_reports_it_failed() {
         return;
     }
     let _serial = lock_serial().await;
-    assert_not_elevated();
+    assert_without_administrator();
     require_wix();
     let work = tempfile::Builder::new()
         .prefix("shipmap msi failed ")
@@ -1203,7 +1208,7 @@ async fn a_program_kept_open_during_the_update_never_causes_a_reboot_or_mixed_fi
         return;
     }
     let _serial = lock_serial().await;
-    assert_not_elevated();
+    assert_without_administrator();
     require_wix();
     let work = tempfile::Builder::new()
         .prefix("shipmap msi busy ")
@@ -1256,7 +1261,7 @@ async fn waits_for_given_processes_and_gives_up_without_starting_the_installer()
         return;
     }
     let _serial = lock_serial().await;
-    assert_not_elevated();
+    assert_without_administrator();
     require_wix();
     let work = tempfile::Builder::new()
         .prefix("shipmap msi wait ")
